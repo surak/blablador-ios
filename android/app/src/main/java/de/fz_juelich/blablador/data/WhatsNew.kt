@@ -15,6 +15,13 @@ data class WhatsNewItem(val icon: String, val title: String, val text: String, v
 
 object WhatsNew {
     val releases: List<Pair<String, List<WhatsNewItem>>> = listOf(
+        "3.15.1" to listOf(
+            WhatsNewItem("groups", "Swarm workers start again",
+                "Workers that a swarm or a subagent started all failed with \"No such file or directory\" after the " +
+                    "app updated itself: a running bla kept looking for the copy it had been started from, which the " +
+                    "update deleted. bla now starts them from a program that is really there. Explore subagents can also " +
+                    "search again instead of reading whole files, and still change nothing."),
+        ),
         "3.15.0" to listOf(
             WhatsNewItem("terminal", "A swarm on the command line",
                 "In bla, /swarm TASK puts a team on it: named workers split the work and a verifier checks it, all " +

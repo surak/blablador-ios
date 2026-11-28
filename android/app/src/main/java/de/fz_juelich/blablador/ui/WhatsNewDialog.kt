@@ -20,6 +20,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
 import androidx.compose.material.icons.outlined.AlternateEmail
+import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Biotech
@@ -96,6 +97,7 @@ fun WhatsNewDialog(version: String, items: List<WhatsNewItem>, onTry: (WhatsNewI
                                         "scroll" -> Icons.Outlined.SwapVert
                                         "cube" -> Icons.Outlined.ViewInAr
                                         "terminal" -> Icons.Outlined.Terminal
+                                        "groups" -> Icons.Outlined.Groups
                                         "atom" -> Icons.Outlined.Biotech
                                         "check" -> Icons.Outlined.VerifiedUser
                                         "answer" -> Icons.Outlined.QuestionAnswer

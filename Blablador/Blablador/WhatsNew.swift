@@ -12,6 +12,13 @@ struct WhatsNewItem: Identifiable, Hashable {
 
 enum WhatsNew {
     static let releases: [(version: String, items: [WhatsNewItem])] = [
+        ("3.15.1", [
+            WhatsNewItem(icon: "person.2.wave.2", title: "Swarm workers start again",
+                         text: "The workers a swarm or a subagent started all failed with \"No such file or directory\" "
+                         + "after the app updated itself: a running bla kept looking for the copy it had been started from, "
+                         + "which the update deleted. bla now starts them from a program that is really there. Explore "
+                         + "subagents can also search again instead of reading whole files, and still change nothing."),
+        ]),
         ("3.15.0", [
             WhatsNewItem(icon: "terminal", title: "A swarm on the command line",
                          text: "In bla, /swarm TASK puts a team on it: named workers split the work and a verifier checks "

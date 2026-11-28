@@ -17,6 +17,7 @@
 //! keeps the branch, and refuses while there are uncommitted changes unless told to discard them.
 
 use crate::plugin::{CommandResult, CommandSpec, Ctx, Kind, Plugin, Session, Tool, ToolCtx, ToolOutput};
+use crate::util;
 use crate::llm::Message;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -42,6 +43,8 @@ with a short name (parser, api-tests, docs; a pool of similar workers as fix-1, 
 brief that says what it owns, what it must not touch, and what done means. Read-only investigators get mode plan.\n\
 3. Add a verifier (name verifier, or verifier-1…) for every 2 to 4 workers: it reads the diffs, runs the tests and reports \
 problems to the worker that wrote the code, which fixes them. It can run on another model.\n\
+Members share one web search service, which refuses everyone for minutes when it is asked too fast: tell researchers \
+to search a few times, read the pages they find, and report what they couldn't check rather than keep searching.\n\
 4. When several workers edit or build at once, give each worktree: true, and have them commit before you remove them; \
 then merge their branches.\n\
 5. swarm_wait for the board, judge what comes back, swarm_post corrections, and repeat until the work is done and verified. \
@@ -51,10 +54,10 @@ When swarm_wait says everyone is idle, the work has stalled: restart it with a p
 /// Blablador's models and what each is for, so every member runs on the one its job needs.
 pub const MODELS: &[(&str, &str)] = &[
     ("alias-code", "writing and fixing code: the default for workers that edit or build"),
-    ("alias-fast", "quick, cheap, read-only jobs: searching, listing, investigating, small mechanical edits"),
+    ("alias-fast", "tiny, single-step jobs only (list files, one lookup); it loops on anything longer, research included"),
     ("alias-large", "careful reasoning and review: the default for verifiers, so they don't share the workers' blind spots"),
     ("alias-huge", "the hardest pieces only (design, subtle bugs, races): the strongest and the slowest"),
-    (blablador_models::DEFAULT_MODEL, "long documents and broad reading, writing docs, and general work"),
+    (blablador_models::DEFAULT_MODEL, "the default: research, long documents and broad reading, writing, and general work"),
 ];
 
 /// The models a member tries in order: the one asked for (deepseek at HZDR when none is), then the aliases that
@@ -63,7 +66,7 @@ pub fn models_for(name: &str, mode: &str, asked: Option<&str>) -> Vec<String> {
     let by_role: &[&str] = if name == "verifier" || group(name) == Some("verifier") {
         &["alias-large", "alias-huge", "alias-code", "alias-fast"]
     } else if mode == "plan" {
-        &["alias-fast", "alias-large", "alias-code", "alias-huge"]
+        &["alias-large", "alias-code", "alias-huge", "alias-fast"]
     } else {
         &["alias-code", "alias-large", "alias-huge", "alias-fast"]
     };
@@ -82,7 +85,7 @@ pub fn models_for(name: &str, mode: &str, asked: Option<&str>) -> Vec<String> {
 
 fn models_guide() -> String {
     let lines: Vec<String> = MODELS.iter().map(|(m, what)| format!("- {m}: {what}")).collect();
-    format!("Pick each member's model by its job (swarm_add model):\n{}\nWithout one, every member runs on deepseek-v4.1-flash-at-hzdr; when a model fails, the member falls back to the aliases for its job (verifiers alias-large, read-only members alias-fast, the others alias-code, then the rest).", lines.join("\n"))
+    format!("Pick each member's model by its job (swarm_add model):\n{}\nUsually leave it out: without one, every member runs on deepseek-v4.1-flash-at-hzdr; when a model fails, the member falls back to the aliases for its job (verifiers and read-only members alias-large, the others alias-code, then the rest).", lines.join("\n"))
 }
 
 const MEMBER_GUIDE: &str = "You are a member of a swarm, working with other agents on one task. You talk to them only on the \
@@ -371,7 +374,7 @@ impl Tool for Add {
             "name": {"type": "string", "description": "Lowercase, e.g. parser, api-tests, verifier, fix-1"},
             "brief": {"type": "string", "description": "What it owns, what it must not touch, what done means"},
             "mode": {"type": "string", "enum": ["plan", "accept-edits", "yolo"]},
-            "model": {"type": "string", "description": "By its job: alias-code (edits code), alias-fast (quick read-only), alias-large (review, verifiers), alias-huge (hardest pieces), deepseek-v4.1-flash-at-hzdr (long reading, docs). Default by role"},
+            "model": {"type": "string", "description": "By its job: alias-code (edits code), alias-fast (tiny single-step jobs only), alias-large (review, verifiers), alias-huge (hardest pieces), deepseek-v4.1-flash-at-hzdr (long reading, docs). Default by role"},
             "worktree": {"type": "boolean", "description": "Its own git worktree and branch, for members that edit or build at the same time"}
         }, "required": ["name", "brief"]})
     }
@@ -539,7 +542,11 @@ fn run_member(
     doing: &Mutex<String>,
     tokens: &Mutex<u64>,
 ) -> Result<String, String> {
-    let me = std::env::current_exe().map_err(|_| "can't find bla's own program".to_string())?;
+    let me = util::own_exe().ok_or_else(|| {
+        "can't find bla's own program to start the worker from: it was moved or deleted under this session, as an \
+         upgrade does. Start bla again from its installed path."
+            .to_string()
+    })?;
     let mut command = Command::new(me);
     command.args(["--json", "--quiet", "--mode", mode, "--no-plugin", "agents", "-m", model, "-s", MEMBER_GUIDE]);
     if let Some(id) = session.as_deref() {
@@ -561,6 +568,8 @@ fn run_member(
     let shared = outcome.clone();
     let (doing_line, token_count) = (Arc::new(Mutex::new(String::new())), Arc::new(Mutex::new(0u64)));
     let (d2, t2) = (doing_line.clone(), token_count.clone());
+    // The model it is really on, also after a fallback.
+    board.set_state(name, "working", model, "");
     let mut log = std::fs::create_dir_all(board.dir.join("logs"))
         .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(board.log(name)))
         .ok();
@@ -979,7 +988,7 @@ mod tests {
         assert_eq!(group("verifier-1"), Some("verifier"));
         let d = blablador_models::DEFAULT_MODEL;
         assert_eq!(models_for("verifier-2", "yolo", None), [d, "alias-large", "alias-huge", "alias-code", "alias-fast"]);
-        assert_eq!(models_for("scout", "plan", None)[..2], [d, "alias-fast"]);
+        assert_eq!(models_for("scout", "plan", None)[..2], [d, "alias-large"]);
         assert_eq!(models_for("parser", "accept-edits", Some("alias-huge")), ["alias-huge", d, "alias-code", "alias-large", "alias-fast"]);
         assert!(!valid_name("All") && !valid_name("coordinator") && valid_name("fix-1"));
     }

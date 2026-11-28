@@ -733,8 +733,12 @@ mod tests {
         assert!(matches!(p.decide(write.as_ref(), &json!({"path": "a.txt"}), &cwd), Decision::Ask(_)));
         // Careful asks for more: only looking commands run.
         assert_eq!(decide("ls -la | wc -l"), Decision::Allow);
+        // What an explore subagent lives on: a child has no one to ask, so these have to be allowed outright.
+        assert_eq!(decide("rg -n secret src/"), Decision::Allow);
+        assert_eq!(decide("sed -n '1,40p' src/main.rs"), Decision::Allow);
         assert!(matches!(decide("make"), Decision::Ask(_)));
         assert!(matches!(decide("ls > out.txt"), Decision::Ask(_)));
+        assert!(matches!(decide("sed -i s/a/b/ src/main.rs"), Decision::Ask(_)), "writing in place is not looking");
         *p.mode.lock().unwrap() = Mode::Default;
         // Outside the project and not scratch: the home folder, say.
         assert!(matches!(p.decide(write.as_ref(), &json!({"path": "~/notes/x.md"}), &cwd), Decision::Ask(_)));

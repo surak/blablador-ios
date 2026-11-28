@@ -445,6 +445,51 @@ pub fn readable_text(html: &str) -> String {
 
 struct WebSearch;
 
+/// The fewest milliseconds between two searches from any bla on this machine. SearXNG's engines suspend a client that
+/// asks too fast (Brave: "too many requests"), and then every search comes back empty: a swarm of four researchers, or
+/// subagents in parallel, got there in a minute. Shared through a locked file, so separate processes take turns.
+const SEARCH_GAP_MS: u64 = 1500;
+
+/// Empty searches in a row in this process; after a few the model is told to stop rather than rephrase again.
+static EMPTY_IN_A_ROW: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn take_turn() {
+    let home = crate::util::bla_home();
+    let _ = std::fs::create_dir_all(&home);
+    // Making a directory is atomic: whoever made it has the turn. One left behind by a bla that died is old.
+    let lock = home.join("search.lock");
+    let start = std::time::Instant::now();
+    loop {
+        if std::fs::create_dir(&lock).is_ok() {
+            break;
+        }
+        let stale = std::fs::metadata(&lock).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() > 10);
+        if stale {
+            let _ = std::fs::remove_dir(&lock);
+        } else if start.elapsed().as_secs() > 20 {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    let now = || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
+    let last_file = home.join("search.last");
+    let last: u64 = std::fs::read_to_string(&last_file).ok().and_then(|t| t.trim().parse().ok()).unwrap_or(0);
+    let wait = (last + SEARCH_GAP_MS).saturating_sub(now()).min(SEARCH_GAP_MS);
+    std::thread::sleep(std::time::Duration::from_millis(wait));
+    let _ = std::fs::write(&last_file, now().to_string());
+    let _ = std::fs::remove_dir(&lock);
+}
+
+/// Why SearXNG found nothing, when it says: its engines that are suspended or failing.
+fn refusing(v: &Value) -> Vec<String> {
+    v["unresponsive_engines"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|e| Some(format!("{} ({})", e.get(0)?.as_str()?, e.get(1)?.as_str()?)))
+        .collect()
+}
+
 impl Tool for WebSearch {
     fn name(&self) -> &str {
         "web_search"
@@ -475,6 +520,7 @@ impl Tool for WebSearch {
         if let Some(t) = args["time_range"].as_str().filter(|t| ["day", "week", "month", "year"].contains(t)) {
             url.push_str(&format!("&time_range={t}"));
         }
+        take_turn();
         let response = match agent().get(&url).call() {
             Ok(r) => r,
             Err(ureq::Error::Status(code, _)) => return ToolOutput::err(format!("HTTP {code}: the web search failed.")),
@@ -504,10 +550,25 @@ impl Tool for WebSearch {
                 s
             })
             .collect();
-        if results.is_empty() {
-            ToolOutput::ok(format!("No results for \"{query}\"."))
+        if !results.is_empty() {
+            EMPTY_IN_A_ROW.store(0, std::sync::atomic::Ordering::Relaxed);
+            return ToolOutput::ok(results.join("\n\n"));
+        }
+        let empty = EMPTY_IN_A_ROW.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let engines = refusing(&v);
+        if !engines.is_empty() {
+            ToolOutput::err(format!(
+                "No results for \"{query}\": the search engines are refusing for now ({}). Searching again won't help for a few \
+                 minutes: read pages you already know with read_page, or go on with what you have and say what you couldn't check.",
+                engines.join(", ")
+            ))
+        } else if empty >= 3 {
+            ToolOutput::err(format!(
+                "No results for \"{query}\", the {empty}th empty search in a row. Stop rephrasing: read pages you already know with \
+                 read_page, or go on with what you have and say what you couldn't check."
+            ))
         } else {
-            ToolOutput::ok(results.join("\n\n"))
+            ToolOutput::ok(format!("No results for \"{query}\"."))
         }
     }
 }

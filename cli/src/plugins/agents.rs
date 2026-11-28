@@ -1,9 +1,11 @@
 //! Subagents: the `task` tool runs bla itself as a child process with its own, fresh context, and hands back only
-//! the child's final answer. Explore subagents run read-only (plan mode) and several run at once; general ones may
-//! edit files (accept-edits mode) and go through the parent's permission check first. A child can't ask the user
-//! anything: its stdin is closed and --json mode declines whatever would ask.
+//! the child's final answer. Explore subagents run read-only (careful mode: looking commands run, anything that
+//! changes a file is declined) and several run at once; general ones may edit files (accept-edits mode) and go
+//! through the parent's permission check first. A child can't ask the user anything: its stdin is closed and --json
+//! mode declines whatever would ask.
 
 use crate::plugin::{Kind, Plugin, Session, Tool, ToolCtx, ToolOutput};
+use crate::util;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
 use std::process::{Command, Stdio};
@@ -67,6 +69,16 @@ fn parse(lines: &str) -> Outcome {
     outcome
 }
 
+/// The permission mode a child runs in. Explore has to be able to grep, so it gets careful mode: looking commands
+/// run, anything that changes a file is declined (a child has no one to ask).
+fn mode_for(args: &Value) -> &'static str {
+    if args["kind"].as_str() == Some("general") {
+        "accept-edits"
+    } else {
+        "careful"
+    }
+}
+
 struct TaskTool {
     model: String,
 }
@@ -101,8 +113,13 @@ impl Tool for TaskTool {
     }
     fn run(&self, args: &Value, ctx: &ToolCtx) -> ToolOutput {
         let Some(prompt) = args["prompt"].as_str().filter(|p| !p.trim().is_empty()) else { return ToolOutput::err("Give a prompt.") };
-        let mode = if args["kind"].as_str() == Some("general") { "accept-edits" } else { "plan" };
-        let Ok(me) = std::env::current_exe() else { return ToolOutput::err("Can't find bla's own program.") };
+        let mode = mode_for(args);
+        let Some(me) = util::own_exe() else {
+            return ToolOutput::err(
+                "Can't find bla's own program to start the subagent from: it was moved or deleted under this \
+                 session, as an upgrade does. Start bla again from its installed path.",
+            );
+        };
         let mut child = match Command::new(me)
             .args(["--json", "--mode", mode, "--no-plugin", "agents", "-m", &self.model, "--", prompt])
             .current_dir(ctx.cwd)
@@ -215,5 +232,15 @@ mod tests {
         assert_eq!(o.tools, 1);
         assert_eq!(o.tokens, 2800);
         assert_eq!(o.tally(), "(1 tool call, 2.8k tokens)");
+    }
+
+    /// An explore subagent has to be able to grep: plan mode refuses every command, so it would read whole files and
+    /// learn nothing else. Careful mode runs looking commands and declines everything that changes a file.
+    #[test]
+    fn explore_may_look_but_not_change() {
+        assert_eq!(mode_for(&json!({"kind": "explore"})), "careful");
+        assert_eq!(mode_for(&json!({})), "careful");
+        assert_eq!(mode_for(&json!({"kind": "general"})), "accept-edits");
+        assert_ne!(mode_for(&json!({"kind": "explore"})), "plan", "plan refuses the bash a search needs");
     }
 }

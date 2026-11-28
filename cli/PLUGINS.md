@@ -64,6 +64,10 @@ Only the hooks listed are called. A tool's `kind` decides how permissions treat 
 | `exec` (default) | asks | no | refused |
 | `internal` | allowed without asking | no | allowed |
 
+Careful mode is the read-only mode to give a subagent (`task` with `kind: explore`): looking commands such as `rg`,
+`sed -n` or `git log` run, while anything that changes a file is declined. Plan mode refuses every command, so an
+explore subagent there cannot grep at all.
+
 A tool whose name another plugin already provides is skipped, with a warning.
 
 ### Requests

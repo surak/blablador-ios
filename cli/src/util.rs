@@ -290,6 +290,57 @@ pub fn kill_group(pid: u32) {
     let _ = pid;
 }
 
+/// The program to start for a subagent or a swarm member.
+///
+/// `current_exe` is not enough. It answers a deleted path while the running image lives on, which is what happens
+/// after an upgrade: the old file is unlinked, this process keeps running from it, and every child started from it
+/// fails with ENOENT. macOS makes it worse, because the live path carries a ` (deleted)` suffix. So each candidate is
+/// checked for being a file that still exists, and the PATH `bla` is the last resort.
+pub fn own_exe() -> Option<PathBuf> {
+    pick_exe(std::env::current_exe().ok(), std::env::args_os().next().map(PathBuf::from), &which("bla"))
+}
+
+/// The first candidate that is a file that still exists. Split from `own_exe` so a test can drive it without
+/// reaching into this process.
+fn pick_exe(current: Option<PathBuf>, arg0: Option<PathBuf>, on_path: &[PathBuf]) -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Some(exe) = current {
+        // macOS spells the unlinked file's live path this way; the plain name beside it is tried next.
+        let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or_default().to_string();
+        candidates.push(exe.clone());
+        if let Some(stem) = name.strip_suffix(" (deleted)") {
+            candidates.push(exe.with_file_name(stem));
+        }
+    }
+    // A program named with no directory in it is found on PATH, not here.
+    if let Some(arg0) = arg0.filter(|a| a.components().count() > 1) {
+        candidates.push(arg0);
+    }
+    candidates.extend(on_path.iter().cloned());
+    candidates.into_iter().find(|p| p.is_file())
+}
+
+/// The `bla` programs named on PATH, in the order PATH has them.
+fn which(name: &str) -> Vec<PathBuf> {
+    let exts: Vec<String> = if cfg!(windows) {
+        std::env::var("PATHEXT").unwrap_or_else(|_| ".EXE;.CMD;.BAT".into()).split(';').map(|e| e.to_lowercase()).collect()
+    } else {
+        vec![String::new()]
+    };
+    let Some(path) = std::env::var_os("PATH") else { return Vec::new() };
+    let mut found = Vec::new();
+    for dir in std::env::split_paths(&path) {
+        for ext in &exts {
+            let candidate = dir.join(format!("{name}{ext}"));
+            if candidate.is_file() {
+                found.push(candidate);
+                break;
+            }
+        }
+    }
+    found
+}
+
 /// Opens `url` in the user's browser. Best effort, and never fatal: a machine with no browser, a headless server or
 /// a locked-down session must still be able to paste a key, so the caller prints the address either way.
 /// Windows goes through ShellExecute via `start`, which needs `cmd /C` to exist as a built-in.
@@ -386,6 +437,30 @@ mod tests {
         assert_eq!(resolve(cwd, "../other"), PathBuf::from("/work/other"));
         assert_eq!(resolve(cwd, "/etc/hosts"), PathBuf::from("/etc/hosts"));
         assert_eq!(display_path(cwd, Path::new("/work/project/a/b")), "a/b");
+    }
+
+    /// After an upgrade the running image answers a path that no longer exists; a child started from it fails with
+    /// ENOENT, which is what broke every subagent and swarm worker of a long-lived session.
+    #[test]
+    fn skips_an_exe_that_was_replaced() {
+        let dir = std::env::temp_dir().join(format!("bla-exe-{}", random_hex(8)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let gone = dir.join("bla");
+        let there = dir.join("bla-new");
+        std::fs::write(&there, "x").unwrap();
+        // current_exe points at the deleted file; the one that exists wins.
+        assert_eq!(pick_exe(Some(gone.clone()), None, std::slice::from_ref(&there)), Some(there.clone()));
+        // Nothing of ours exists, and nothing is on PATH either: the caller has to say so instead of failing later.
+        assert_eq!(pick_exe(Some(gone.clone()), None, &[]), None);
+        // macOS spells the live path this way; the plain name beside it is tried next.
+        std::fs::write(&gone, "y").unwrap();
+        assert_eq!(pick_exe(Some(dir.join("bla (deleted)")), None, &[]), Some(gone.clone()));
+        std::fs::remove_file(&gone).unwrap();
+        // A bare `bla` in argv[0] is a PATH lookup, not a file here.
+        assert_eq!(pick_exe(None, Some(PathBuf::from("bla")), std::slice::from_ref(&there)), Some(there.clone()));
+        // An argv[0] with a directory in it is a real candidate.
+        assert_eq!(pick_exe(None, Some(there.clone()), &[]), Some(there.clone()));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
