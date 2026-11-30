@@ -3,7 +3,11 @@ import CryptoKit
 import Security
 
 enum KeychainHelper {
-    private static let service = "de.fz-juelich.blablador"
+
+    /// Another service than the app's own. The app never passes one; a test does, so that it can neither read
+    /// nor overwrite what the app keeps: a test that saved its fake key under "de.fz-juelich.blablador" emptied the
+    /// user's API key and its storage key, and the app asked for the key again.
+    nonisolated(unsafe) static var service = "de.fz-juelich.blablador"
 
     static func read(_ account: String) -> String? {
         let query: [String: Any] = [
@@ -17,18 +21,28 @@ enum KeychainHelper {
         return String(data: data, encoding: .utf8)
     }
 
+    /// Writes the value over the entry of that account, or removes it when the value is empty.
+    ///
+    /// The new value goes in **before** anything is deleted: emptying the slot first leaves the key gone whenever
+    /// the write can't reach where the read looks — a failed `SecItemAdd`, or an entry in the file keychain while
+    /// the write lands in the data protection one — and the app then starts with no key and asks for it again,
+    /// with nothing the user did to blame. In place where it can be, which never leaves a moment without an entry.
     static func save(_ value: String, for account: String) {
-        let query: [String: Any] = [
+        var attributes: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
             kSecAttrService as String: service,
             kSecAttrAccount as String: account
         ]
-        Keychain.delete(query)
-        guard !value.isEmpty else { return }
-        var attributes = query
+        guard !value.isEmpty else {
+            Keychain.delete(attributes)
+            return
+        }
         attributes[kSecValueData as String] = Data(value.utf8)
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-        Keychain.add(attributes)
+        // In place where the entry already is — which keeps the one that is there readable, ACL and all. A new one
+        // where there is none. If both refuse, the old value is left where it is: a key that did not change is a
+        // hundred times better than a key that is gone, and the next save updates in place.
+        if Keychain.update(attributes) != errSecSuccess { _ = Keychain.add(attributes) }
     }
 }
 
@@ -132,6 +146,33 @@ enum Keychain {
         return SecItemAdd(attributes as CFDictionary, nil)
 #endif
         return SecItemAdd(attributes as CFDictionary, nil)
+    }
+
+    /// Changes an existing entry in place. `errSecItemNotFound` when there is none — never a gap where the entry used
+    /// to be. `errSecSuccess` means the new value is where the read looks.
+    static func update(_ attributes: [String: Any]) -> OSStatus {
+        var changes = attributes
+        var lookup = attributes
+        // kSecAttrAccessible is not searchable: it can be changed, not used to find the entry.
+        changes.removeValue(forKey: kSecAttrAccessible as String)
+        lookup.removeValue(forKey: kSecAttrAccessible as String)
+        lookup.removeValue(forKey: kSecValueData as String)
+#if os(macOS)
+        guard useKeychain else {
+            guard let data = attributes[kSecValueData as String] as? Data else { return errSecParam }
+            memory.lock()
+            defer { memory.unlock() }
+            guard memoryItems[name(lookup)] != nil else { return errSecItemNotFound }
+            memoryItems[name(lookup)] = data
+            return errSecSuccess
+        }
+        let status = SecItemUpdate(modern(lookup) as CFDictionary, changes as CFDictionary)
+        if status != errSecItemNotFound && status != errSecMissingEntitlement { return status }
+        // Not in the data protection keychain this moment: the item an older version left in the file keychain.
+        return SecItemUpdate(lookup as CFDictionary, changes as CFDictionary)
+#else
+        return SecItemUpdate(lookup as CFDictionary, changes as CFDictionary)
+#endif
     }
 
     static func delete(_ query: [String: Any]) {
@@ -280,14 +321,17 @@ enum EncryptedStorage {
     }
 
     /// Saves the key. Not "ThisDeviceOnly": the key moves with encrypted backups, so restored history stays readable.
+    ///
+    /// Nothing is deleted before the new key is in place: an entry emptied by a write that could not land is the
+    /// storage key gone, which asks no question — it makes every chat, memory and picture unreadable.
     @discardableResult
     private static func store(_ key: SymmetricKey) -> Bool {
         var attributes = query(returnData: false)
         attributes.removeValue(forKey: kSecMatchLimit as String)
         attributes[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        // An entry left behind (by a failed write or by the desktop app) is replaced, not added next to.
-        Keychain.delete(attributes)
+        if Keychain.update(attributes) == errSecSuccess { return true }
+        // A key that could not be written leaves the entry as it was, so the files it opens stay readable.
         return Keychain.add(attributes) == errSecSuccess
     }
 

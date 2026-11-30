@@ -524,9 +524,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         mentions.filter { it.kind == Mention.Kind.knowledge && it.value !in activeKnowledge && knowledge.base(it.value) != null }.forEach { toggleKnowledge(it.value) }
 
         when {
-            speak && trimmed.isNotEmpty() -> makeSpeech(trimmed)
-            createVideo && (trimmed.isNotEmpty() || names.isNotEmpty()) -> makeVideo(trimmed.ifEmpty { CONTINUE_PROMPT }, names.lastOrNull())
-            createImage -> makeImage(trimmed, names.lastOrNull())
+            speak && trimmed.isNotEmpty() -> makeSpeech(trimmed, trimmed)
+            createVideo && (trimmed.isNotEmpty() || names.isNotEmpty()) -> makeVideo(trimmed.ifEmpty { CONTINUE_PROMPT }, names.lastOrNull(), trimmed.ifEmpty { CONTINUE_PROMPT })
+            createImage -> makeImage(trimmed, names.lastOrNull(), trimmed)
             else -> respond()
         }
     }
@@ -728,9 +728,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val messages = current?.messages ?: return
         if (isStreaming || messages.lastOrNull()?.role != ChatRole.assistant) return
         if (model != null) selectModel(model)
+        val last = messages.last()
         val (alternatives, version) = versions(messages.takeLast(1))
         update { dropSummary(it.copy(messages = it.messages.dropLast(1)), it.messages.size - 1) }
-        respond(alternatives, version)
+        val before = messages.dropLast(1)
+        when (last.task) {
+            // A picture, a voice or a video is made again the same way; only a reply in words is answered again.
+            "generate_image", "edit_image" -> {
+                val source = before.lastOrNull { it.role == ChatRole.user && it.images.isNotEmpty() }?.images?.lastOrNull()
+                val request = last.request ?: before.lastOrNull { it.role == ChatRole.user && it.content.isNotEmpty() }?.content ?: ""
+                makeImage(Tools.imagePrompt(request), source, request)
+            }
+            "generate_speech" -> {
+                val script = last.request ?: before.lastOrNull { it.role == ChatRole.user && it.content.isNotEmpty() }?.content ?: ""
+                makeSpeech(script, script)
+            }
+            "generate_video" -> {
+                val prompt = last.request ?: before.lastOrNull { it.role == ChatRole.user && it.content.isNotEmpty() }?.content ?: ""
+                makeVideo(prompt, null, prompt)
+            }
+            else -> respond(alternatives, version)
+        }
     }
 
     /**
@@ -745,8 +763,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val (alternatives, version) = versions(messages.drop(index))
         val edited = ChatMessage(role = ChatRole.user, content = trimmed, images = messages[index].images,
             documents = messages[index].documents, mentions = messages[index].mentions, alternatives = alternatives, version = version)
+        // What the question was answered with tells what it was: fixing the ask of a picture draws it again with
+        // the fix, instead of turning it into a question the model writes about.
+        val answer = messages.getOrNull(index + 1)?.task
         update { dropSummary(it.copy(messages = it.messages.take(index) + edited), index) }
-        respond()
+        when (answer) {
+            "generate_image", "edit_image" -> makeImage(Tools.imagePrompt(trimmed), edited.images.lastOrNull(), trimmed)
+            "generate_speech" -> makeSpeech(trimmed, trimmed)
+            "generate_video" -> makeVideo(trimmed, edited.images.lastOrNull(), trimmed)
+            else -> respond()
+        }
     }
 
     /** Shows the previous (-1) or next (+1) version of the chat from this message on. */
@@ -780,6 +806,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val attachments: List<ByteArray> = emptyList(),
         val documents: List<DocumentAttachment> = emptyList(),
         val mentions: List<Mention> = emptyList(),
+        /** Image, video or speech mode when it was sent, so it is still one when its turn comes. */
+        val createImage: Boolean = false,
+        val createVideo: Boolean = false,
+        val speak: Boolean = false,
         val id: String = java.util.UUID.randomUUID().toString(),
     )
 
@@ -788,9 +818,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Messages waiting in the open chat. */
     val queued: List<QueuedMessage> get() = queue.filter { it.chat == currentId }
 
-    fun enqueue(text: String, attachments: List<ByteArray> = emptyList(), documents: List<DocumentAttachment> = emptyList(), mentions: List<Mention> = emptyList()) {
+    fun enqueue(text: String, attachments: List<ByteArray> = emptyList(), documents: List<DocumentAttachment> = emptyList(), mentions: List<Mention> = emptyList(),
+                createImage: Boolean = false, createVideo: Boolean = false, speak: Boolean = false) {
         val chat = currentId ?: return
-        queue.add(QueuedMessage(chat, text, attachments, documents, mentions))
+        queue.add(QueuedMessage(chat, text, attachments, documents, mentions, createImage, createVideo, speak))
     }
 
     fun removeQueued(id: String) { queue.removeAll { it.id == id } }
@@ -806,7 +837,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val item = takeQueued(id) ?: return
         if (item.chat != currentId) return
         if (isStreaming) stop()
-        send(item.text, item.attachments, item.documents, item.mentions)
+        send(item.text, item.attachments, item.documents, item.mentions, item.createImage, item.createVideo, item.speak)
     }
 
     /** Sends the open chat's next waiting message once it isn't writing a reply. */
@@ -816,7 +847,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val index = queue.indexOfFirst { it.chat == chat }
         if (index < 0) return
         val item = queue.removeAt(index)
-        send(item.text, item.attachments, item.documents, item.mentions)
+        send(item.text, item.attachments, item.documents, item.mentions, item.createImage, item.createVideo, item.speak)
     }
 
     // MARK: Reasoning effort
@@ -842,8 +873,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         approvals.filter { it.chat == id }.forEach { answer(it, ApprovalChoice.Deny) }
     }
 
-    private fun makeImage(prompt: String, source: String?) {
-        val reply = ChatMessage(role = ChatRole.assistant, content = "")
+    private fun makeImage(prompt: String, source: String?, request: String = "") {
+        // What the composer starts from: for an edit the ask and the change, so both can be straightened out.
+        val asked = if (source == null) prompt else if (request.isEmpty()) prompt else "$request\n$prompt"
+        val reply = ChatMessage(role = ChatRole.assistant, content = "", request = asked,
+            task = if (source == null) "generate_image" else "edit_image")
         update { it.copy(messages = it.messages + reply) }
         start(currentId) {
             try {
@@ -882,8 +916,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Video mode: makes a clip with sound from the prompt. */
-    private fun makeVideo(prompt: String, firstFrame: String?) {
-        val reply = ChatMessage(role = ChatRole.assistant, content = "")
+    private fun makeVideo(prompt: String, firstFrame: String?, request: String = "") {
+        val reply = ChatMessage(role = ChatRole.assistant, content = "", request = request.ifEmpty { prompt }, task = "generate_video")
         update { it.copy(messages = it.messages + reply) }
         val seconds = videoSeconds
         val aspect = videoAspect
@@ -906,8 +940,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Speech mode: speaks the user's text with the selected voice and delivery settings. */
-    private fun makeSpeech(script: String) {
-        val reply = ChatMessage(role = ChatRole.assistant, content = "")
+    private fun makeSpeech(script: String, request: String = "") {
+        val reply = ChatMessage(role = ChatRole.assistant, content = "", request = request.ifEmpty { script }, task = "generate_speech")
         update { it.copy(messages = it.messages + reply) }
         start(currentId) {
             try {

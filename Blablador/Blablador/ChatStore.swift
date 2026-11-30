@@ -409,7 +409,7 @@ final class ChatStore: ObservableObject {
 
     /// Sends a chat message. With `createImage`, the text is used directly as an image prompt;
     /// with `speak`, it is read aloud with Drama 3.
-    func send(_ text: String, attachments: [Data] = [], documents: [DocumentAttachment] = [], mentions: [Mention] = [], createImage: Bool = false, createVideo: Bool = false, speak: Bool = false) {
+    func send(_ text: String, attachments: [Data] = [], documents: [DocumentAttachment] = [], mentions: [Mention] = [], createImage: Bool = false, createVideo: Bool = false, speak: Bool = false, request: String? = nil) {
         var trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
         var mentions = mentions
         let goal = GoalTools.command(trimmed)
@@ -454,19 +454,22 @@ final class ChatStore: ObservableObject {
         }
 
         if speak, !trimmed.isEmpty {
-            makeSpeech(script: trimmed)
+            makeSpeech(script: trimmed, request: request ?? trimmed)
         } else if createVideo, !trimmed.isEmpty || !images.isEmpty {
-            makeVideo(prompt: trimmed.isEmpty ? Self.continuePrompt : trimmed, firstFrame: images.last)
+            makeVideo(prompt: trimmed.isEmpty ? Self.continuePrompt : trimmed, firstFrame: images.last, request: request ?? trimmed)
         } else if createImage {
-            makeImage(prompt: trimmed, editing: images.last)
+            makeImage(prompt: trimmed, editing: images.last, request: request ?? trimmed)
         } else {
             respond()
         }
     }
 
     /// Image mode: generate a new image, or edit the attached one with Qwen-Image.
-    private func makeImage(prompt: String, editing source: String?) {
-        let reply = ChatMessage(role: .assistant, content: "")
+    private func makeImage(prompt: String, editing source: String?, request: String) {
+        var reply = ChatMessage(role: .assistant, content: "")
+        // What the composer starts from: for an edit the ask and the change, so both can be straightened out.
+        reply.request = source == nil ? prompt : (request.isEmpty ? prompt : request + "\n" + prompt)
+        reply.task = source == nil ? "generate_image" : "edit_image"
         update { $0.messages.append(reply) }
         start(currentID) { [self] in
             do {
@@ -516,8 +519,10 @@ final class ChatStore: ObservableObject {
     }
 
     /// Video mode: make a clip with sound from the prompt.
-    private func makeVideo(prompt: String, firstFrame: String?) {
-        let reply = ChatMessage(role: .assistant, content: "")
+    private func makeVideo(prompt: String, firstFrame: String?, request: String? = nil) {
+        var reply = ChatMessage(role: .assistant, content: "")
+        reply.request = request ?? prompt
+        reply.task = "generate_video"
         update { $0.messages.append(reply) }
         let seconds = videoSeconds, aspect = videoAspect
         start(currentID) { [self] in
@@ -541,8 +546,10 @@ final class ChatStore: ObservableObject {
     }
 
     /// Speech mode: speak the user's text with the selected voice and delivery settings.
-    private func makeSpeech(script: String) {
-        let reply = ChatMessage(role: .assistant, content: "")
+    private func makeSpeech(script: String, request: String? = nil) {
+        var reply = ChatMessage(role: .assistant, content: "")
+        reply.request = request ?? script
+        reply.task = "generate_speech"
         update { $0.messages.append(reply) }
         start(currentID) { [self] in
             do {
@@ -586,7 +593,32 @@ final class ChatStore: ObservableObject {
             conversation.messages.removeLast()
             Self.dropSummary(of: &conversation, from: conversation.messages.count)
         }
-        respond(alternatives: alternatives, version: version)
+        // A picture, a voice or a video is made again the same way; only a reply in words is answered again.
+        switch last.task {
+        case "generate_image", "edit_image":
+            let source = Self.lastImage(before: messages.count - 1, in: current)
+            let request = last.request ?? Self.lastQuestion(before: messages.count - 1, in: current) ?? ""
+            makeImage(prompt: ImageTools.prompt(from: request), editing: source, request: request)
+        case "generate_speech":
+            let script = last.request ?? Self.lastQuestion(before: messages.count - 1, in: current) ?? ""
+            makeSpeech(script: script, request: script)
+        case "generate_video":
+            let prompt = last.request ?? Self.lastQuestion(before: messages.count - 1, in: current) ?? ""
+            makeVideo(prompt: prompt, firstFrame: nil, request: prompt)
+        default:
+            respond(alternatives: alternatives, version: version)
+        }
+    }
+
+    /// The image a message at `index` was attached with, the one image mode edits.
+    private static func lastImage(before index: Int, in conversation: Conversation?) -> String? {
+        guard let messages = conversation?.messages, index > 0 else { return nil }
+        return messages[..<index].last { $0.role == .user && !$0.images.isEmpty }?.images.last
+    }
+
+    private static func lastQuestion(before index: Int, in conversation: Conversation?) -> String? {
+        guard let messages = conversation?.messages, index > 0 else { return nil }
+        return messages[..<index].last { $0.role == .user && !$0.content.isEmpty }?.content
     }
 
     // MARK: - Edit and versions
@@ -600,11 +632,23 @@ final class ChatStore: ObservableObject {
         var edited = ChatMessage(role: .user, content: text, images: messages[index].images, documents: messages[index].documents)
         edited.mentions = messages[index].mentions
         (edited.alternatives, edited.version) = Self.versions(replacing: Array(messages[index...]))
+        // What the question was answered with tells what it was: fixing the ask of a picture draws it again with
+        // the fix, instead of turning it into a question the model writes about.
+        let answer = index + 1 < messages.count ? messages[index + 1].task : nil
         update { conversation in
             conversation.messages = Array(conversation.messages[..<index]) + [edited]
             Self.dropSummary(of: &conversation, from: index)
         }
-        respond()
+        switch answer {
+        case "generate_image", "edit_image":
+            makeImage(prompt: ImageTools.prompt(from: text), editing: edited.images.last, request: text)
+        case "generate_speech":
+            makeSpeech(script: text, request: text)
+        case "generate_video":
+            makeVideo(prompt: text, firstFrame: edited.images.last, request: text)
+        default:
+            respond()
+        }
     }
 
     /// Shows the previous (-1) or next (+1) version of the chat from this message on.
@@ -714,6 +758,10 @@ final class ChatStore: ObservableObject {
         var attachments: [Data] = []
         var documents: [DocumentAttachment] = []
         var mentions: [Mention] = []
+        /// Image, video or speech mode when it was sent, so it is still one when its turn comes.
+        var createImage = false
+        var createVideo = false
+        var speak = false
     }
 
     @Published private(set) var queue: [QueuedMessage] = []
@@ -721,9 +769,10 @@ final class ChatStore: ObservableObject {
     /// Messages waiting in the open chat.
     var queued: [QueuedMessage] { queue.filter { $0.chat == currentID } }
 
-    func enqueue(_ text: String, attachments: [Data] = [], documents: [DocumentAttachment] = [], mentions: [Mention] = []) {
+    func enqueue(_ text: String, attachments: [Data] = [], documents: [DocumentAttachment] = [], mentions: [Mention] = [], createImage: Bool = false, createVideo: Bool = false, speak: Bool = false) {
         guard let currentID else { return }
-        queue.append(QueuedMessage(chat: currentID, text: text, attachments: attachments, documents: documents, mentions: mentions))
+        queue.append(QueuedMessage(chat: currentID, text: text, attachments: attachments, documents: documents, mentions: mentions,
+                                   createImage: createImage, createVideo: createVideo, speak: speak))
     }
 
     func removeQueued(_ id: UUID) {
@@ -741,7 +790,8 @@ final class ChatStore: ObservableObject {
     func steer(_ id: UUID) {
         guard let item = takeQueued(id), item.chat == currentID else { return }
         if isStreaming { stop() }
-        send(item.text, attachments: item.attachments, documents: item.documents, mentions: item.mentions)
+        send(item.text, attachments: item.attachments, documents: item.documents, mentions: item.mentions,
+             createImage: item.createImage, createVideo: item.createVideo, speak: item.speak)
     }
 
     /// Sends the open chat's next waiting message once it isn't writing a reply.
@@ -749,7 +799,8 @@ final class ChatStore: ObservableObject {
         guard let currentID, running[currentID] == nil,
               let index = queue.firstIndex(where: { $0.chat == currentID }) else { return }
         let item = queue.remove(at: index)
-        send(item.text, attachments: item.attachments, documents: item.documents, mentions: item.mentions)
+        send(item.text, attachments: item.attachments, documents: item.documents, mentions: item.mentions,
+             createImage: item.createImage, createVideo: item.createVideo, speak: item.speak)
     }
 
     // MARK: - Aside (/btw)

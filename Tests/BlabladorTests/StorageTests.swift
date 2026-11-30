@@ -208,6 +208,59 @@ final class KeychainFallbackTests: XCTestCase {
         // And the login keychain was left alone: the item is not there for another process either.
         XCTAssertEqual(SecItemCopyMatching(entry, nil), errSecItemNotFound)
     }
+
+    /// Saving a new key must never leave the app without one: the value goes in before anything is deleted.
+    /// Saving used to delete first, so a write that could not land — a keychain momentarily refusing, or an entry
+    /// sitting in the file keychain while the write went to the data protection one — emptied the slot, and the app
+    /// came up with no key and asked the user to type it again.
+    func testSavingAKeyNeverEmptiesTheSlot() {
+        let service = "de.fz-juelich.blablador.tests"
+        defer { EncryptedStorage.keychainService = "de.fz-juelich.blablador" }
+        EncryptedStorage.keychainService = service
+        KeychainHelper.save("first-key", for: "apiKey")
+        XCTAssertEqual(KeychainHelper.read("apiKey"), "first-key")
+
+        // An update in place, and the entry is there the whole way.
+        KeychainHelper.save("second-key", for: "apiKey")
+        XCTAssertEqual(KeychainHelper.read("apiKey"), "second-key")
+
+        // A key that differs only in case is a different key.
+        KeychainHelper.save("Second-Key", for: "apiKey")
+        XCTAssertEqual(KeychainHelper.read("apiKey"), "Second-Key")
+
+        // Only an empty value clears it — the user's own doing, never a failed write.
+        KeychainHelper.save("", for: "apiKey")
+        XCTAssertNil(KeychainHelper.read("apiKey"))
+    }
+
+    /// The storage key changes too (a restore, an adopted legacy key), and the old one must not be traded for none.
+    func testAnUpdateInPlaceKeepsTheEntryReadable() {
+        let service = "de.fz-juelich.blablador.tests"
+        defer { EncryptedStorage.keychainService = "de.fz-juelich.blablador" }
+        EncryptedStorage.keychainService = service
+        let query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service,
+                                    kSecAttrAccount as String: "probe"]
+        var attributes = query
+        attributes[kSecValueData as String] = Data("one".utf8)
+        XCTAssertEqual(Keychain.add(attributes), errSecSuccess)
+        XCTAssertEqual(Keychain.update(attributes), errSecSuccess, "an entry that is there is changed in place")
+
+        var changed = query
+        changed[kSecValueData as String] = Data("two".utf8)
+        XCTAssertEqual(Keychain.update(changed), errSecSuccess)
+        var read = query
+        read[kSecReturnData as String] = true
+        XCTAssertEqual(Keychain.copy(read, accessible: kSecAttrAccessibleAfterFirstUnlock).data, Data("two".utf8))
+
+        // Updating an account that isn't there says so instead of inventing one.
+        var missing = query
+        missing[kSecAttrAccount as String] = "nothing-here"
+        missing[kSecValueData as String] = Data("x".utf8)
+        XCTAssertEqual(Keychain.update(missing), errSecItemNotFound)
+        XCTAssertEqual(Keychain.copy(missing, accessible: kSecAttrAccessibleAfterFirstUnlock).data, nil)
+        Keychain.delete(query)
+    }
 }
 
 final class DataFileTests: XCTestCase {

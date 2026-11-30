@@ -80,6 +80,14 @@ data class ChatMessage(
     @kotlinx.serialization.Transient val status: String? = null,
     /** On the question of a chat that was asked aside (/btw): the title of the chat it was asked in. */
     val asideOf: String? = null,
+    /**
+     * What this reply was asked for: the text typed and the picture attached in image mode, the script in speech
+     * mode, the prompt in video mode. A picture shows it under itself, and it is what asking again repeats.
+     */
+    val request: String? = null,
+    /** What made this reply — generate_image, edit_image, generate_speech or generate_video — so that asking again
+     * makes another one instead of answering it as a question. */
+    val task: String? = null,
 )
 
 /** The title of the disappearing chat, which is never saved. */

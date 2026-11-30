@@ -379,7 +379,12 @@ fun ChatScreen(vm: ChatViewModel) {
                     navigationIcon = { IconButton(onClick = { scope.launch { drawer.open() } }) { Icon(Icons.Outlined.Menu, "Chats") } },
                     title = { ModelMenu(vm) },
                     actions = {
-                        IconButton(onClick = { vm.newChat(); draft = ""; attachments.clear(); documents.clear() }, enabled = vm.currentId != null) {
+                        // A new chat is a conversation: image mode's prepared ask would otherwise appear in it,
+                        // and its picture would be drawn as if it were the question.
+                        IconButton(onClick = {
+                            vm.newChat(); draft = ""; attachments.clear(); documents.clear()
+                            imageMode = false; videoMode = false; speechMode = false
+                        }, enabled = vm.currentId != null) {
                             Icon(Icons.Outlined.EditNote, "New chat")
                         }
                         IconButton(onClick = { open(Page.Settings) }) { Icon(Icons.Outlined.Settings, "Settings") }
@@ -459,8 +464,15 @@ fun ChatScreen(vm: ChatViewModel) {
                     val mentioned = mentions.toList()
                     draft = ""; attachments.clear(); documents.clear(); mentions.clear()
                     // /btw goes through send even while a reply streams: the store answers it aside.
-                    if (vm.isStreaming && AsideTools.command(text) == null) vm.enqueue(text, images, docs, mentioned)
+                    if (vm.isStreaming && AsideTools.command(text) == null) vm.enqueue(text, images, docs, mentioned, imageMode, videoMode, speechMode)
                     else vm.send(text, images, docs, mentioned, createImage = imageMode, createVideo = videoMode, speak = speechMode)
+                    // Making a picture, a voice or a video is a mode, not one message: the ask stays in the composer
+                    // and, for an edit, the picture it changes, so the next one does the same instead of becoming a chat.
+                    if (imageMode || videoMode || speechMode) {
+                        draft = text
+                        val source = images.lastOrNull()
+                        if (imageMode && source != null) attachments.add(source)
+                    }
                 }
             }
         }

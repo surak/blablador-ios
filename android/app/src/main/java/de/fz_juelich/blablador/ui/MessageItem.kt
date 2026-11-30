@@ -180,6 +180,7 @@ fun MessageItem(
                 if (message.reasoning.isNotEmpty()) Thinking(message.reasoning, isLast && isStreaming && message.content.isEmpty())
                 if (message.webImages.isNotEmpty()) WebImages(message.webImages)
                 message.images.forEach { ChatImage(imageFile(it), 420, square = false) { onEditImage(it) } }
+                ImageRequest(message.request)
                 message.documents.forEach { document ->
                     if (document.name.lowercase().endsWith(".ply")) SavedRoomModel(document) { madeFile(document) } else DocumentChip(document)
                 }
@@ -420,6 +421,15 @@ private fun MemoryNote(text: String, icon: androidx.compose.ui.graphics.vector.I
 }
 
 /** Pictures found online, each opening the page it is on. */
+/** What a picture, voice or video was asked for, under it: it can be read, and asking again repeats it. */
+@Composable
+private fun ImageRequest(request: String?) {
+    if (request.isNullOrBlank()) return
+    Text(request.split("\n").filter { it.isNotBlank() }.joinToString(" · "),
+        style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant,
+        maxLines = 3, overflow = TextOverflow.Ellipsis, modifier = Modifier.padding(start = 4.dp))
+}
+
 @Composable
 private fun WebImages(images: List<WebImage>) {
     val context = LocalContext.current
@@ -497,10 +507,13 @@ private fun Actions(message: ChatMessage, isLast: Boolean, speaking: Boolean, on
         }) { Icon(Icons.Outlined.Share, if (audio.isEmpty()) "Share" else "Share audio", Modifier.size(18.dp), tint = tint) }
         if (audio.isEmpty()) DocumentButton(message.content, tint)
         if (isLast) Box {
+            // A picture, a voice or a video is asked for again, not regenerated: the same request makes a new one,
+            // on the same picture for an edit. Regenerate, and with it another model, stays for replies in words.
+            val again = againLabel(message)
             // Tap regenerates; long-press picks another model.
-            Box(Modifier.size(48.dp).clip(CircleShape).combinedClickable(onClick = { onRegenerate(null) }, onLongClick = { choosingModel = true },
-                onLongClickLabel = "Regenerate with another model"), contentAlignment = Alignment.Center) {
-                Icon(Icons.Outlined.Refresh, "Regenerate", Modifier.size(18.dp), tint = tint)
+            Box(Modifier.size(48.dp).clip(CircleShape).combinedClickable(onClick = { onRegenerate(null) }, onLongClick = { if (again == null) choosingModel = true },
+                onLongClickLabel = if (again == null) "Regenerate with another model" else again), contentAlignment = Alignment.Center) {
+                Icon(Icons.Outlined.Refresh, again ?: "Regenerate", Modifier.size(18.dp), tint = tint)
             }
             DropdownMenu(expanded = choosingModel, onDismissRequest = { choosingModel = false }) {
                 DropdownMenuItem(text = { Text("Regenerate") }, onClick = { choosingModel = false; onRegenerate(null) })
@@ -513,6 +526,15 @@ private fun Actions(message: ChatMessage, isLast: Boolean, speaking: Boolean, on
             }
         }
     }
+}
+
+/** What asking again does for a reply: makes the picture, voice or video again — or nothing for words, which is regenerated. */
+private fun againLabel(message: ChatMessage): String? = when (message.task) {
+    "generate_image" -> "Draw it again"
+    "edit_image" -> "Edit it again"
+    "generate_speech" -> "Say it again"
+    "generate_video" -> "Make it again"
+    else -> null
 }
 
 /** "‹ 2/3 ›" for a message with earlier or later versions. */

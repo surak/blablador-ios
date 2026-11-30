@@ -48,6 +48,18 @@ private struct EditImageButton: View {
 
 struct MessageView: View {
     let message: ChatMessage
+
+    /// "Draw it again", "Edit it again", "Say it again", "Make it again" — what asking again does for this reply,
+    /// or nil for a reply in words, which is regenerated.
+    static func againTitle(for message: ChatMessage) -> String? {
+        switch message.task {
+        case "generate_image": return "Draw it again"
+        case "edit_image": return "Edit it again"
+        case "generate_speech": return "Say it again"
+        case "generate_video": return "Make it again"
+        default: return nil
+        }
+    }
     let isLast: Bool
     let isStreaming: Bool
     @ObservedObject var synthesizer: SpeechSynthesizer
@@ -165,7 +177,7 @@ struct MessageView: View {
                         WebImagesView(images: message.webImages)
                     }
                     ForEach(message.images, id: \.self) { name in
-                        GeneratedImage(name: name)
+                        GeneratedImage(name: name, request: message.request)
                     }
                     ForEach(message.documents) { document in
                         if document.name.lowercased().hasSuffix(".ply") {
@@ -332,12 +344,18 @@ struct MessageView: View {
             }
 
             if isLast {
+                // A picture, a voice or a video is asked for again, not regenerated: the same request makes a new
+                // one, on the same picture for an edit. Regenerate stays for replies in words.
                 Menu {
-                    Button { onRegenerate(nil) } label: { Label("Regenerate", systemImage: "arrow.clockwise") }
-                    if !models.isEmpty {
-                        Section("Regenerate with") {
-                            ForEach(models) { model in
-                                Button(model.displayName) { onRegenerate(model.id) }
+                    if let title = MessageView.againTitle(for: message) {
+                        Button { onRegenerate(nil) } label: { Label(title, systemImage: "arrow.clockwise") }
+                    } else {
+                        Button { onRegenerate(nil) } label: { Label("Regenerate", systemImage: "arrow.clockwise") }
+                        if !models.isEmpty {
+                            Section("Regenerate with") {
+                                ForEach(models) { model in
+                                    Button(model.displayName) { onRegenerate(model.id) }
+                                }
                             }
                         }
                     }
@@ -348,7 +366,8 @@ struct MessageView: View {
                 }
                 .menuIndicator(.hidden)
                 .fixedSize()
-                .accessibilityLabel("Regenerate")
+                .accessibilityLabel(MessageView.againTitle(for: message) ?? "Regenerate")
+                .help(MessageView.againTitle(for: message) ?? "Answer again")
             }
 
             if !message.alternatives.isEmpty {
@@ -455,6 +474,8 @@ private struct ImageThumbnail: View {
 
 private struct GeneratedImage: View {
     let name: String
+    /// What the picture was asked for, shown under it so it can be read and changed.
+    let request: String?
     @State private var showViewer = false
     @Environment(\.editImage) private var editImage
 
@@ -473,6 +494,15 @@ private struct GeneratedImage: View {
             .buttonStyle(.borderless)
             .foregroundStyle(.secondary)
             .padding(.leading, 4)
+            if let request, !request.isEmpty {
+                Text(request.split(separator: "\n").joined(separator: " · "))
+                    .scaledFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(3)
+                    .textSelection(.enabled)
+                    .padding(.leading, 4)
+                    .accessibilityLabel("Asked for: \(request)")
+            }
         }
     }
 }

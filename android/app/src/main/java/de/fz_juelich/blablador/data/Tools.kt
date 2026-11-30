@@ -113,6 +113,15 @@ object Tools {
         listOf("code"),
     )
 
+    /**
+     * The text to draw from, for a reply asked again. A generate prompt is the request itself; an edit prompt is the
+     * change, written on the line after the ask the picture was drawn from.
+     */
+    fun imagePrompt(request: String): String {
+        val lines = request.split("\n").filter { it.isNotBlank() }
+        return if (lines.size > 1) lines.drop(1).joinToString("\n") else request
+    }
+
     val generateImage = function(
         "generate_image",
         "Create a new image from a text description. Use when the user asks to draw, create, generate or imagine a picture.",

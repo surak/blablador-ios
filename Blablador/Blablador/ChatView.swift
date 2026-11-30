@@ -18,6 +18,10 @@ struct ChatView: View {
     @State private var documents: [DocumentAttachment] = []
     @State private var mentions: [Mention] = []
     @State private var imageMode = false
+    /// The ask a picture, voice or video was just made from, so the composer can offer it again.
+    @State private var lastRequest = ""
+    /// The picture an edit changed, kept so the next ask changes the same one again.
+    @State private var lastSource: Data?
     @State private var videoMode = false
     @State private var speechMode = false
     @State private var showHistory = false
@@ -333,6 +337,13 @@ struct ChatView: View {
                 draft = ""
                 attachments = []
                 documents = []
+                // A new chat is a conversation: image mode's prepared ask would otherwise appear in it, and its
+                // picture would be drawn as if it were the question.
+                imageMode = false
+                videoMode = false
+                speechMode = false
+                lastRequest = ""
+                lastSource = nil
             } label: {
                 Label("New chat", systemImage: "square.and.pencil")
             }
@@ -536,7 +547,9 @@ struct ChatView: View {
         if speech.isRecording { speech.stop() }
         inputFocused = false
         let text = draft
+        lastRequest = text
         let images = attachments
+        lastSource = images.last
         let pdfs = documents
         let mentioned = mentions
         draft = ""
@@ -544,12 +557,27 @@ struct ChatView: View {
         documents = []
         mentions = []
         if store.isStreaming, AsideTools.command(text) == nil {
-            // Waits above the composer until the reply ends, unless the user steers with it.
-            store.enqueue(text, attachments: images, documents: pdfs, mentions: mentioned)
+            // Waits above the composer until the reply ends, unless the user steers with it — still as a picture,
+            // a voice or a video if that is what it was sent as.
+            store.enqueue(text, attachments: images, documents: pdfs, mentions: mentioned,
+                          createImage: imageMode, createVideo: videoMode, speak: speechMode)
+            keepModeForTheNextAsk()
             return
         }
         // /btw goes through send even while a reply streams: the store answers it aside.
-        store.send(text, attachments: images, documents: pdfs, mentions: mentioned, createImage: imageMode, createVideo: videoMode, speak: speechMode)
+        store.send(text, attachments: images, documents: pdfs, mentions: mentioned,
+                   createImage: imageMode, createVideo: videoMode, speak: speechMode)
+        keepModeForTheNextAsk()
+    }
+
+    /// Making a picture, a voice or a video is a mode, not one message: after it is sent, the composer is ready to
+    /// make another, with the same ask in it. Typing into that turns the ask into the next version — the bug this
+    /// fixes was an edit that quietly came back as a normal chat, because the mode was gone after the first send.
+    private func keepModeForTheNextAsk() {
+        guard imageMode || videoMode || speechMode else { return }
+        draft = lastRequest
+        // An edit goes on changing the picture it started from: without it here the next ask would draw a new one.
+        if imageMode, let source = lastSource { attachments = [source] }
     }
 
     /// Something shared with or opened in Blablador: a new chat with it in the composer, ready to ask about.

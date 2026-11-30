@@ -123,6 +123,13 @@ extension WebSearch {
 
 /// Image tools the chat model can call.
 enum ImageTools {
+    /// The text to draw from, for a reply asked again. A generate prompt is the request itself; an edit prompt is
+    /// the change written on the next line, after the request the picture was drawn from.
+    static func prompt(from request: String) -> String {
+        let lines = request.split(separator: "\n", omittingEmptySubsequences: true)
+        return lines.count > 1 ? lines.dropFirst().joined(separator: "\n") : request
+    }
+
     static let generate: [String: Any] = [
         "type": "function",
         "function": [

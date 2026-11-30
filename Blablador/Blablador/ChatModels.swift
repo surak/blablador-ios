@@ -47,10 +47,18 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var mentions: [Mention] = []
     /// Transient status shown while tools run, e.g. "Searching the web…"
     var status: String?
+    /// The question this reply was made for, in a chat where the answers are not answers in words: the text the
+    /// user typed and the picture they attached in image mode, the script in speech mode, the prompt in video mode.
+    /// A reply shows it until it is answered again, and the composer starts from it, so asking twice for the same
+    /// picture — "make it, now fix the prompt" — does the same thing twice instead of quietly becoming a chat.
+    var request: String?
+    /// What made this reply: `generate_image`, `edit_image`, `generate_speech` or `generate_video`, so asking again
+    /// repeats it on the image or voice the first reply made rather than starting over as a chat.
+    var task: String?
     /// On the question of a chat that was asked aside (/btw): the title of the chat it was asked in.
     var asideOf: String?
 
-    private enum CodingKeys: String, CodingKey { case id, role, content, date, isError, sources, webImages, remembered, forgotten, skillsUsed, suggestedSkills, alternatives, version, images, documents, audio, videos, citations, steps, reasoning, plan, trace, mentions, asideOf }
+    private enum CodingKeys: String, CodingKey { case id, role, content, date, isError, sources, webImages, remembered, forgotten, skillsUsed, suggestedSkills, alternatives, version, images, documents, audio, videos, citations, steps, reasoning, plan, trace, mentions, asideOf, request, task }
 
     init(role: ChatRole, content: String, images: [String] = [], documents: [DocumentAttachment] = []) {
         self.role = role
@@ -85,6 +93,8 @@ struct ChatMessage: Identifiable, Codable, Equatable {
         trace = try c.decodeIfPresent(Trace.self, forKey: .trace)
         mentions = try c.decodeIfPresent([Mention].self, forKey: .mentions) ?? []
         asideOf = try c.decodeIfPresent(String.self, forKey: .asideOf)
+        request = try c.decodeIfPresent(String.self, forKey: .request)
+        task = try c.decodeIfPresent(String.self, forKey: .task)
     }
 }
 
