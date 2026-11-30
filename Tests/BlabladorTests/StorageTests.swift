@@ -15,8 +15,8 @@ final class StorageTests: XCTestCase {
 
     override func tearDown() {
         try? FileManager.default.removeItem(at: folder)
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword,
-                       kSecAttrService as String: "de.fz-juelich.blablador.tests"] as CFDictionary)
+        Keychain.delete([kSecClass as String: kSecClassGenericPassword,
+                         kSecAttrService as String: "de.fz-juelich.blablador.tests"] as [String: Any])
     }
 
     func testRoundTripIsEncryptedOnDisk() throws {
@@ -80,22 +80,28 @@ final class StorageKeyTests: XCTestCase {
         deleteItems()
     }
 
+    // Seeding goes through `Keychain`, the way the storage reads it: this test binary has no app group, so the
+    // keychain here is in memory (and the login keychain is not touched), and raw SecItem calls would miss it.
+    private func query(_ account: String? = nil, returnsData: Bool = false) -> [String: Any] {
+        var query: [String: Any] = [kSecClass as String: kSecClassGenericPassword,
+                                    kSecAttrService as String: service]
+        if let account { query[kSecAttrAccount as String] = account }
+        if returnsData { query[kSecReturnData as String] = true }
+        return query
+    }
+
     private func deleteItems() {
-        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+        Keychain.delete(query())
     }
 
     private func put(_ data: Data, account: String) {
-        SecItemAdd([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
-                    kSecAttrAccount as String: account, kSecValueData as String: data] as CFDictionary, nil)
+        var attributes = query(account)
+        attributes[kSecValueData as String] = data
+        Keychain.add(attributes)
     }
 
     private func get(_ account: String) -> Data? {
-        var item: CFTypeRef?
-        let status = SecItemCopyMatching([kSecClass as String: kSecClassGenericPassword,
-                                          kSecAttrService as String: service, kSecAttrAccount as String: account,
-                                          kSecReturnData as String: true,
-                                          kSecMatchLimit as String: kSecMatchLimitOne] as CFDictionary, &item)
-        return status == errSecSuccess ? item as? Data : nil
+        Keychain.copy(query(account, returnsData: true), accessible: kSecAttrAccessibleAfterFirstUnlock).data
     }
 
     /// A key of the desktop app's shape (base64 text, 44 bytes) used to make every save fail silently.
@@ -128,6 +134,53 @@ final class StorageKeyTests: XCTestCase {
         XCTAssertEqual(EncryptedStorage.read(file), Data("[]".utf8))
         XCTAssertEqual(get("appStorageKey")?.count, 32)
         XCTAssertNotEqual(get("appStorageKey"), get("storageKey"))
+    }
+}
+
+/// A process without the app group — this test binary — cannot reach the data protection keychain, and the file-based
+/// one mints an ACL bound to xctest's ad-hoc signature on every write, so every read asked for the login password:
+/// the prompt that came up again and again while testing. Such a process keeps its entries in memory instead.
+final class KeychainFallbackTests: XCTestCase {
+    private let service = "de.fz-juelich.blablador.tests"
+
+    override func setUp() {
+        EncryptedStorage.keychainService = service
+    }
+
+    func testAProcessWithoutTheKeychainKeepsItsKeyInMemory() {
+        // Read, write and delete as the storage does, with the keychain out of reach, and nothing may be created
+        // in the login keychain (which would ask for the password) or fail.
+        let entry = [kSecClass as String: kSecClassGenericPassword,
+                     kSecAttrService as String: service,
+                     kSecAttrAccount as String: "appStorageKey"] as CFDictionary
+        SecItemDelete(entry)
+        Keychain.useKeychain = false
+        defer { Keychain.useKeychain = true }
+
+        let attributes = [kSecClass as String: kSecClassGenericPassword,
+                          kSecAttrService as String: service,
+                          kSecAttrAccount as String: "appStorageKey",
+                          kSecValueData as String: Data("a key".utf8)] as [String: Any]
+        XCTAssertEqual(Keychain.add(attributes), errSecSuccess, "saving has to work without the keychain")
+
+        let read = Keychain.copy([kSecClass as String: kSecClassGenericPassword,
+                                  kSecAttrService as String: service,
+                                  kSecAttrAccount as String: "appStorageKey",
+                                  kSecReturnData as String: true] as [String: Any],
+                                 accessible: kSecAttrAccessibleAfterFirstUnlock)
+        XCTAssertEqual(read.status, errSecSuccess)
+        XCTAssertEqual(read.data, Data("a key".utf8))
+
+        Keychain.delete([kSecClass as String: kSecClassGenericPassword,
+                         kSecAttrService as String: service,
+                         kSecAttrAccount as String: "appStorageKey"] as [String: Any])
+        XCTAssertEqual(Keychain.copy([kSecClass as String: kSecClassGenericPassword,
+                                      kSecAttrService as String: service,
+                                      kSecAttrAccount as String: "appStorageKey"] as [String: Any],
+                                     accessible: kSecAttrAccessibleAfterFirstUnlock).status, errSecItemNotFound)
+
+        // And the login keychain was left alone: the item is not there for another process either.
+        XCTAssertEqual(SecItemCopyMatching(entry, nil), errSecItemNotFound)
     }
 }
 

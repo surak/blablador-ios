@@ -34,11 +34,40 @@ enum KeychainHelper {
 
 /// SecItem calls that, on the Mac, use the data protection keychain (the iOS-style one, shared through the app
 /// group): the old file-based keychain asks for the login password after every update and doesn't take Touch ID.
-/// Items from older versions are moved over the first time they are read. Without the entitlement (`swift test`)
-/// everything stays in the file-based keychain.
+/// Items from older versions are moved over the first time they are read.
+///
+/// A process without the entitlement — `swift test`, whose xctest binary is signed by the ad-hoc signature of the
+/// moment — cannot reach the data protection keychain at all, and the file-based one then mints a new ACL bound to
+/// that signature with every write, so every read asked for the login password: the password prompt that came up
+/// again and again during the tests. Such a process now keeps its entries in memory instead, which is all a test
+/// needs and leaves the login keychain alone.
 enum Keychain {
 #if os(macOS)
     private static let accessGroup = "4Q84Z7RZ3Z.de.fz-juelich.blablador"
+
+    /// Entries of a process that has no keychain of its own; guarded because tests read it from their own threads.
+    private static let memory = NSLock()
+    nonisolated(unsafe) private static var memoryItems: [String: Data] = [:]
+    /// Whether this process reaches the data protection keychain; decided once, by the first call, and only when
+    /// the system says the entitlement is missing. A test can set it to false to keep the login keychain untouched.
+    nonisolated(unsafe) static var useKeychain = true
+
+    /// A stable name for an entry, of the parts of its query that identify it.
+    private static func name(_ query: [String: Any]) -> String {
+        let service = query[kSecAttrService as String] as? String ?? ""
+        let account = query[kSecAttrAccount as String] as? String ?? ""
+        return service + "\u{0}" + account
+    }
+
+    /// Whether an entry is the one a query names: `SecItemDelete` works on the whole service when no account is
+    /// given, and the storage empties a service that way.
+    private static func matches(_ name: String, _ query: [String: Any]) -> Bool {
+        guard let account = query[kSecAttrAccount as String] as? String else {
+            let service = query[kSecAttrService as String] as? String ?? ""
+            return name.hasPrefix(service + "\u{0}")
+        }
+        return name == self.name(query)
+    }
 
     private static func modern(_ query: [String: Any]) -> [String: Any] {
         var query = query
@@ -51,8 +80,19 @@ enum Keychain {
     static func copy(_ query: [String: Any], accessible: CFString) -> (status: OSStatus, data: Data?) {
         var item: CFTypeRef?
 #if os(macOS)
+        guard useKeychain else {
+            memory.lock()
+            defer { memory.unlock() }
+            let data = memoryItems[name(query)]
+            return (data != nil ? errSecSuccess : errSecItemNotFound, data)
+        }
         let status = SecItemCopyMatching(modern(query) as CFDictionary, &item)
         if status != errSecItemNotFound && status != errSecMissingEntitlement { return (status, item as? Data) }
+        if status == errSecMissingEntitlement {
+            // No app group here (a test binary): stay out of the file-based keychain, see the type's comment.
+            useKeychain = false
+            return copy(query, accessible: accessible)
+        }
         item = nil
         let legacy = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound, legacy == errSecSuccess, let data = item as? Data {
@@ -76,14 +116,29 @@ enum Keychain {
     @discardableResult
     static func add(_ attributes: [String: Any]) -> OSStatus {
 #if os(macOS)
+        guard useKeychain else {
+            guard let data = attributes[kSecValueData as String] as? Data else { return errSecParam }
+            memory.lock()
+            memoryItems[name(attributes)] = data
+            memory.unlock()
+            return errSecSuccess
+        }
         let status = SecItemAdd(modern(attributes) as CFDictionary, nil)
         if status != errSecMissingEntitlement { return status }
+        useKeychain = false
+        return add(attributes)
 #endif
         return SecItemAdd(attributes as CFDictionary, nil)
     }
 
     static func delete(_ query: [String: Any]) {
 #if os(macOS)
+        guard useKeychain else {
+            memory.lock()
+            for key in memoryItems.keys where matches(key, query) { memoryItems.removeValue(forKey: key) }
+            memory.unlock()
+            return
+        }
         SecItemDelete(modern(query) as CFDictionary)
 #endif
         SecItemDelete(query as CFDictionary)
