@@ -211,12 +211,19 @@ jobs:
         run: |
           cd assets
           gh release upload "$TAG" * --clobber -R "$GITHUB_REPOSITORY"
-          mkdir -p sums
+          # The Mac DMG/zip and the Android APK are uploaded by hand before this job runs, so the checksums
+          # are computed over every asset of the release, not only over what this workflow built: otherwise
+          # SHA256SUMS.txt has 16 lines and lacks the three files most people download.
+          mkdir -p sums/all
           gh release download "$TAG" -p SHA256SUMS.txt -R "$GITHUB_REPOSITORY" -D sums || true
           touch sums/SHA256SUMS.txt
-          for file in Blablador-* bla-*; do
-            grep -v " $file\$" sums/SHA256SUMS.txt > sums/next.txt || true
-            sha256sum "$file" >> sums/next.txt
-            mv sums/next.txt sums/SHA256SUMS.txt
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D sums/all
+          cd sums/all
+          for file in *; do
+            [ "$file" = SHA256SUMS.txt ] && continue
+            grep -v " $file\$" ../SHA256SUMS.txt > ../next.txt || true
+            sha256sum "$file" >> ../next.txt
+            mv ../next.txt ../SHA256SUMS.txt
           done
-          gh release upload "$TAG" sums/SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"
+          cd ..
+          gh release upload "$TAG" SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"
