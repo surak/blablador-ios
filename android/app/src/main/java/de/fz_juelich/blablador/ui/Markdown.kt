@@ -349,12 +349,29 @@ private fun MarkdownTable(table: Block.Table, codeBackground: androidx.compose.u
         val density = LocalDensity.current
         val wordWidths: List<Float> = remember(table, style, density) {
             table.header.indices.map { column ->
-                fun width(text: String, bold: Boolean): Float =
-                    measurer.measure(text, style.copy(fontWeight = if (bold) FontWeight.SemiBold else null),
-                                     density = density).size.width.toFloat()
+                fun width(text: String, bold: Boolean = false, code: Boolean = false): Float =
+                    measurer.measure(text, style.copy(
+                        fontWeight = if (bold) FontWeight.SemiBold else null,
+                        fontFamily = if (code) FontFamily.Monospace else null,
+                    ), density = density).size.width.toFloat()
                 // The header is semibold, so its words measure a little wider.
-                maxOf(measuredWordWidth(listOf(table.header[column])) { width(it, true) },
-                      measuredWordWidth(table.rows.map { it[column] }) { width(it, false) })
+                val header = measuredWordWidth(listOf(table.header[column])) { width(it, true) }
+                // So is a word a cell marks **bold**, and a `code` word is drawn monospaced, which is wider:
+                // measured at the plain weight the column came out too narrow and the word broke in two.
+                val cells = table.rows.map { row ->
+                    val cell = row[column]
+                    val bold = boldWords(cell)
+                    val code = codeWords(cell)
+                    plainCell(cell).split(Regex("\\s+")).filter { it.isNotEmpty() }
+                        .maxOfOrNull { word ->
+                            when {
+                                code.contains(word) -> width(word, code = true)
+                                bold.contains(word) -> width(word, true)
+                                else -> width(word)
+                            }
+                        } ?: 0f
+                }.maxOrNull() ?: 0f
+                maxOf(header, cells)
             }
         }
         val widths = remember(table, maxWidth, wordWidths) {
@@ -456,6 +473,20 @@ internal fun measuredWordWidth(cells: List<String>, width: (String) -> Float): F
     cells.flatMap { plainCell(it).split(Regex("\\s+")) }
         .filter { it.isNotEmpty() }
         .maxOfOrNull(width) ?: 0f
+
+/** The words a cell marks semibold with `**…**` or `__…__`, as [plainCell] leaves them. */
+internal fun boldWords(cell: String): Set<String> =
+    Regex("""\*\*(.+?)\*\*|__(.+?)__""").findAll(cell)
+        .flatMap { plainCell(it.groupValues[1].ifEmpty { it.groupValues[2] }).split(Regex("\\s+")) }
+        .filter { it.isNotEmpty() }
+        .toSet()
+
+/** The words a cell sets in code with backticks, which Compose draws monospaced and wider. */
+internal fun codeWords(cell: String): Set<String> =
+    Regex("""`([^`]+)`""").findAll(cell)
+        .flatMap { it.groupValues[1].split(Regex("\\s+")) }
+        .filter { it.isNotEmpty() }
+        .toSet()
 
 /** A cell without the markdown around it, so a marker is not counted as part of a word. */
 internal fun plainCell(cell: String): String =

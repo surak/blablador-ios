@@ -55,6 +55,40 @@ final class TableWidthTests: XCTestCase {
             }
         }
     }
+    /// A word a cell marks bold is drawn wider than the same word in regular weight, and a column measured at the
+    /// regular weight was too narrow for it: on the iPhone "**PWABuilder**" came out as "PWABuilde" and "r".
+    func testABoldWordIsMeasuredBold() {
+        let header = ["Route", "What you do"]
+        let rows = [["**PWABuilder**", "Go to pwabuilder.com and pick the Microsoft Store card."]]
+        let regular = NSFont.preferredFont(forTextStyle: .subheadline)
+        let bold = NSFontManager.shared.convert(regular, toHaveTrait: .boldFontMask)
+        let boldWidth = ("PWABuilder" as NSString).size(withAttributes: [.font: bold]).width
+        let regularWidth = ("PWABuilder" as NSString).size(withAttributes: [.font: regular]).width
+        XCTAssertGreaterThan(boldWidth, regularWidth, "the two weights must differ for this test to mean anything")
+        for width in [320.0, 393.0] {
+            let widths = MarkdownText.columnWidths(header: header, rows: rows, width: width)
+            XCTAssertGreaterThanOrEqual(widths[0] - 20, boldWidth, "width \(width): \(widths) leaves the bold word no room")
+        }
+    }
+
+    /// The fade follows the scroll: it says there is more only while there is, and on the side where it is.
+    func testTheFadeFollowsTheScroll() {
+        // A table of 500 points in 360 of room.
+        XCTAssertEqual(MarkdownText.tableEdges(content: 500, room: 360, offset: 0).left, false)
+        XCTAssertEqual(MarkdownText.tableEdges(content: 500, room: 360, offset: 0).right, true)
+        // Scrolled into the middle: more on both sides.
+        XCTAssertTrue(MarkdownText.tableEdges(content: 500, room: 360, offset: -70).left)
+        XCTAssertTrue(MarkdownText.tableEdges(content: 500, room: 360, offset: -70).right)
+        // At the end: nothing more, and no fade on the right saying there is.
+        XCTAssertTrue(MarkdownText.tableEdges(content: 500, room: 360, offset: -140).left)
+        XCTAssertFalse(MarkdownText.tableEdges(content: 500, room: 360, offset: -140).right)
+        // A table that fits has no fade at either edge, however it is scrolled.
+        XCTAssertFalse(MarkdownText.tableEdges(content: 300, room: 360, offset: 0).left)
+        XCTAssertFalse(MarkdownText.tableEdges(content: 300, room: 360, offset: 0).right)
+        // Before the width is known there is nothing to fade.
+        XCTAssertFalse(MarkdownText.tableEdges(content: 500, room: 0, offset: 0).right)
+    }
+
     func testOneColumn() {
         let widths = MarkdownText.columnWidths(header: ["Only"], rows: [["a very long cell that has to wrap somewhere"]], width: 300)
         XCTAssertEqual(widths, [300])

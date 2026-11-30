@@ -3,6 +3,8 @@ package de.fz_juelich.blablador
 import de.fz_juelich.blablador.ui.CELL_PADDING
 import de.fz_juelich.blablador.ui.FLOOR
 import de.fz_juelich.blablador.ui.columnWidths
+import de.fz_juelich.blablador.ui.boldWords
+import de.fz_juelich.blablador.ui.codeWords
 import de.fz_juelich.blablador.ui.measuredWordWidth
 import de.fz_juelich.blablador.ui.plainCell
 import org.junit.Assert.assertEquals
@@ -73,4 +75,37 @@ class MarkdownTableTest {
         assertEquals("[bold link]", plainCell("[**bold** link](https://example.org)"))
         assertEquals("a b", plainCell("a<br>b"))
     }
+    /** A cell's **bold** words are drawn semibold, and monospaced `code`, so they must be measured that way. */
+    @Test
+    fun boldAndCodeWordsAreFound() {
+        assertEquals(setOf("PWABuilder"), boldWords("**PWABuilder**"))
+        assertEquals(setOf("reserve", "the", "name,", "first"), boldWords("you **reserve the name, first**"))
+        assertEquals(setOf("needle"), boldWords("__needle__"))
+        // A marker must not end up in the word.
+        assertTrue(boldWords("**PWABuilder**").none { it.contains('*') })
+        assertEquals(setOf(".msixupload"), codeWords("the `.msixupload` file"))
+        assertEquals(emptySet<String>(), boldWords("plain words"))
+        assertEquals(emptySet<String>(), codeWords("plain words"))
+    }
+
+    /**
+     * The reported bug on the phone: a column measured at the plain weight was too narrow for the semibold word it
+     * draws, and "PWABuilder" came out as "PWABuilde" and "r".
+     */
+    @Test
+    fun aBoldWordGetsRoomForItsBoldWidth() {
+        val header = listOf("Route", "What you do")
+        val rows = listOf(listOf("**PWABuilder**", "Go to the Microsoft Store card."))
+        val regular = 7f
+        val semibold = 8f
+        val measured = header.indices.map { column ->
+            val bold = rows.map { boldWords(it[column]) }.flatten().toSet()
+            maxOf(measuredWordWidth(listOf(header[column])) { semibold * it.length },
+                  measuredWordWidth(rows.map { it[column] }) { if (bold.contains(it)) semibold * it.length else regular * it.length })
+        }
+        // "PWABuilde" is what the column would fit at the plain weight.
+        val widths = columnWidths(header, rows, 393f) { measured[it] }
+        assertTrue("the bold word needs ${semibold * 10 + 20}, got ${widths[0]}", widths[0] >= semibold * 10 + 2 * 10 - 1)
+    }
+
 }

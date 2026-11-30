@@ -723,6 +723,12 @@ private struct TypingIndicator: View {
 }
 
 /// Lightweight markdown renderer: fenced code blocks, headings, bullets and inline styles.
+/// How far a table's content has been scrolled sideways.
+private struct TableOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
+}
+
 struct MarkdownText: View, Equatable {
     @Environment(\.textScale) private var textScale
     @Environment(\.dynamicTypeSize) private var textType
@@ -735,6 +741,8 @@ struct MarkdownText: View, Equatable {
     /// The room a table has, measured by its own background: columns are sized from it. Not part of `==`,
     /// which only looks at the text.
     @State private var tableWidth: CGFloat = 0
+    /// How far the table has been scrolled sideways, to fade the edge it still continues past.
+    @State private var tableOffset: CGFloat = 0
 
     init(text: String) {
         self.text = text
@@ -908,7 +916,9 @@ struct MarkdownText: View, Equatable {
         // it would otherwise push the last columns off the screen, where nothing hinted that they were there.
         let widths = Self.columnWidths(header: header, rows: rows, width: tableWidth > 0 ? tableWidth : 340,
                                        scale: textScale, type: textType)
-        let overflowing = tableWidth > 0 && widths.reduce(0, +) > tableWidth + 1
+        let content = widths.reduce(0, +)
+        let edges = Self.tableEdges(content: content, room: tableWidth, offset: tableOffset)
+        let moreLeft = edges.left, moreRight = edges.right
         return ScrollView(.horizontal, showsIndicators: false) {
             // Top-aligned: `.leading` alone would centre a one-line cell against a three-line one.
             Grid(alignment: Alignment(horizontal: .leading, vertical: .top), horizontalSpacing: 0, verticalSpacing: 0) {
@@ -929,10 +939,18 @@ struct MarkdownText: View, Equatable {
             }
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.secondary.opacity(0.3)))
             .clipShape(RoundedRectangle(cornerRadius: 10))
+            .background {
+                GeometryReader { proxy in
+                    Color.clear.preference(key: TableOffsetKey.self,
+                                           value: proxy.frame(in: .named("tableScroll")).minX)
+                }
+            }
         }
         // Only a table whose columns cannot all be as wide as their longest words scrolls sideways, and then it
-        // fades out at the right edge so it is plain that there is more of it.
+        // fades out where it continues, so it is plain both that there is more of it and when it has reached its end.
         .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .coordinateSpace(name: "tableScroll")
+        .onPreferenceChange(TableOffsetKey.self) { tableOffset = $0 }
         .background {
             GeometryReader { proxy in
                 Color.clear
@@ -940,14 +958,25 @@ struct MarkdownText: View, Equatable {
                     .onChange(of: proxy.size.width) { _, width in tableWidth = width }
             }
         }
-        .mask(alignment: .leading) {
+        .mask {
             HStack(spacing: 0) {
+                LinearGradient(colors: [.black.opacity(moreLeft ? 0 : 1), .black],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: moreLeft ? 28 : 0)
                 Rectangle()
-                // A clear strip along the right edge, but only when the table continues past it.
-                LinearGradient(colors: [.black, .black.opacity(overflowing ? 0 : 1)], startPoint: .leading, endPoint: .trailing)
-                    .frame(width: overflowing ? 28 : 0)
+                LinearGradient(colors: [.black, .black.opacity(moreRight ? 0 : 1)],
+                               startPoint: .leading, endPoint: .trailing)
+                    .frame(width: moreRight ? 28 : 0)
             }
         }
+    }
+
+    /// Which edges of a table still run past the room it has, so the fade goes where the table continues: the
+    /// right one at first, both while it is scrolled, the left one at its end, neither when it all fits.
+    static func tableEdges(content: CGFloat, room: CGFloat, offset: CGFloat) -> (left: Bool, right: Bool) {
+        guard room > 0, content > room + 1 else { return (false, false) }
+        // The offset is where the content starts, so it is at most zero and falls as the table scrolls right.
+        return (left: offset < -1, right: offset + content > room + 1)
     }
 
     /// How wide each column is in `width` (the room the table has): by how much text the column holds, so a
@@ -1034,17 +1063,29 @@ struct MarkdownText: View, Equatable {
     }
 
     /// The widest word in a cell, as it is drawn: a column narrower than this breaks the word in two, which no
-    /// table should do. The header is bold, so its words measure wider. Markdown markers and citation superscripts
-    /// are not part of the word.
+    /// table should do. The header is bold, so its words measure wider — and so do words the cell marks bold with
+    /// `**…**`: measuring those at the regular weight left a column too narrow for them, and "PWABuilder" came out
+    /// as "PWABuilde / r". Markdown markers and citation superscripts are not part of the word.
     private static func widestWord(_ markdown: String, bold: Bool, scale: CGFloat, type: DynamicTypeSize) -> CGFloat {
         let plain = markdown
             .replacingOccurrences(of: #"<br\s*/?>"#, with: " ", options: [.regularExpression, .caseInsensitive])
-            .replacingOccurrences(of: #"[\*_`~#]"#, with: "", options: [.regularExpression])
             .replacingOccurrences(of: #"\]\([^)]*\)"#, with: "]", options: [.regularExpression])
-        let font = Self.cellFont(bold: bold, scale: scale, type: type)
-        return plain.split(whereSeparator: \.isWhitespace).reduce(0) { widest, word in
-            let width = (String(word) as NSString).size(withAttributes: [.font: font as Any]).width
-            return max(widest, width)
+        // Which of the cell's words are drawn bold: the whole cell when it's a header, and each `**…**` span.
+        var boldWords = Set<Substring>()
+        if let strong = try? NSRegularExpression(pattern: #"\*\*(.+?)\*\*"#, options: [.dotMatchesLineSeparators]) {
+            let whole = String(plain)
+            for match in strong.matches(in: whole, range: NSRange(whole.startIndex..., in: whole)) {
+                guard let range = Range(match.range(at: 1), in: whole) else { continue }
+                for word in whole[range].split(whereSeparator: \.isWhitespace) { boldWords.insert(word) }
+            }
+        }
+        let stripped = plain.replacingOccurrences(of: #"[\*_`~#]"#, with: "", options: [.regularExpression])
+        let regular = Self.cellFont(bold: bold, scale: scale, type: type)
+        let heavy = Self.cellFont(bold: true, scale: scale, type: type)
+        return stripped.split(whereSeparator: \.isWhitespace).reduce(0) { widest, word in
+            let word = word.trimmingCharacters(in: CharacterSet(charactersIn: "*_`~#"))
+            let font = bold || boldWords.contains(Substring(word)) ? heavy : regular
+            return max(widest, (String(word) as NSString).size(withAttributes: [.font: font as Any]).width)
         }
     }
 
