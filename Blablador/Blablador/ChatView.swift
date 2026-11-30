@@ -131,10 +131,13 @@ struct ChatView: View {
             store.select(chat)
         }
         .onAppear { handleShare() }
+        .task { focusComposer() }
 #if os(macOS)
-        .onChange(of: windowState) { _, _ in
+        .onChange(of: windowState) { _, state in
             handleShare()
             handleSiri(siri.pendingCommand)
+            // Back in this window: the keyboard goes to the composer again, not wherever it was left.
+            if state == .key { inputFocused = true }
         }
 #endif
         .onChange(of: speech.transcript) { _, text in
@@ -186,6 +189,19 @@ struct ChatView: View {
                     showWhatsNew = true
                 }
             }
+    }
+
+    /// The composer has the keyboard as soon as the window appears, so typing, pasting an image and choosing a
+    /// suggestion all go there without a click. A label that holds the focus while the Mac window opens would keep
+    /// it, so the focus is asked for again once the window is really there.
+    private func focusComposer() {
+        for delay in [0, 250, 700] {
+            Task { @MainActor in
+                try? await Task.sleep(for: .milliseconds(delay))
+                guard isFrontWindow else { return }
+                inputFocused = true
+            }
+        }
     }
 
     private var chatContent: some View {
@@ -1116,7 +1132,8 @@ private struct ComposerView: View {
 #endif
 #if os(macOS)
         .onReceive(NotificationCenter.default.publisher(for: .pasteAttachment)) { note in
-            guard controlActiveState == .key else { return }
+            // Any window of the app may take it: the picture goes into the composer either way, and refusing it
+            // because this window isn't the key one is how a ⌘V on a screenshot did nothing at all.
             if pasteImage() { (note.object as? PasteRequest)?.handled = true }
         }
 #endif
@@ -1538,15 +1555,18 @@ extension Notification.Name {
 final class PasteRequest {
     var handled = false
 
-    /// An image without text (a screenshot, a copied picture), or copied image/PDF files from Finder.
+    /// An image (a screenshot, a copied picture), or copied image/PDF files from Finder.
+    ///
+    /// Text alongside the picture doesn't change that: web pages and many apps put a plain-text fallback on the
+    /// clipboard next to the image, and insisting there be no text made ⌘V paste only that text and quietly lose the
+    /// picture.
     static var clipboardHasAttachment: Bool {
         let board = NSPasteboard.general
         let files = board.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
         if files.contains(where: { ["png", "jpg", "jpeg", "heic", "gif", "tiff", "webp", "bmp", "pdf"].contains($0.pathExtension.lowercased()) }) {
             return true
         }
-        let types = board.types ?? []
-        return !types.contains(.string) && NSImage.canInit(with: board)
+        return NSImage.canInit(with: board)
     }
 }
 #endif

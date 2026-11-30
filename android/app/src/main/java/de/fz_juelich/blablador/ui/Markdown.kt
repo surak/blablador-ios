@@ -4,6 +4,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
@@ -26,18 +28,27 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withLink
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlin.math.pow
 
 private sealed interface Block {
     data class Text(val body: String) : Block
@@ -328,21 +339,132 @@ private fun CodeBlock(language: String, code: String) {
 @Composable
 private fun MarkdownTable(table: Block.Table, codeBackground: androidx.compose.ui.graphics.Color) {
     val border = MaterialTheme.colorScheme.outlineVariant
-    Column(
-        Modifier.horizontalScroll(rememberScrollState())
-            .clip(RoundedCornerShape(10.dp)).border(1.dp, border, RoundedCornerShape(10.dp))
-            .width(IntrinsicSize.Max)
-    ) {
-        TableRow(table.header, table.alignments, codeBackground, header = true)
-        table.rows.forEach {
-            HorizontalDivider(color = border)
-            TableRow(it, table.alignments, codeBackground, header = false)
+    // Columns share the room the reply has instead of taking their natural width, so that a long cell cannot
+    // push the last columns off the screen.
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        // The widest word of a column, measured in the font the cells are drawn in: a column narrower than that
+        // breaks the word in two.
+        val measurer = rememberTextMeasurer()
+        val style = MaterialTheme.typography.bodyMedium
+        val density = LocalDensity.current
+        val wordWidths: List<Float> = remember(table, style, density) {
+            table.header.indices.map { column ->
+                fun width(text: String, bold: Boolean): Float =
+                    measurer.measure(text, style.copy(fontWeight = if (bold) FontWeight.SemiBold else null),
+                                     density = density).size.width.toFloat()
+                // The header is semibold, so its words measure a little wider.
+                maxOf(measuredWordWidth(listOf(table.header[column])) { width(it, true) },
+                      measuredWordWidth(table.rows.map { it[column] }) { width(it, false) })
+            }
+        }
+        val widths = remember(table, maxWidth, wordWidths) {
+            columnWidths(table.header, table.rows, maxWidth.value) { wordWidths[it] }
+        }
+        val overflowing = widths.sum() > maxWidth.value + 1
+        // The fade belongs to the view the table is seen through, not to the table itself, or it would sit at the
+        // far end of the scroll.
+        Box(Modifier.then(if (overflowing) Modifier.fadeRightEdge() else Modifier)) {
+            Column(
+                Modifier.horizontalScroll(rememberScrollState())
+                    .clip(RoundedCornerShape(10.dp)).border(1.dp, border, RoundedCornerShape(10.dp))
+            ) {
+                TableRow(table.header, table.alignments, widths, codeBackground, header = true)
+                table.rows.forEach {
+                    HorizontalDivider(color = border)
+                    TableRow(it, table.alignments, widths, codeBackground, header = false)
+                }
+            }
         }
     }
 }
 
+/** Fades the right edge of a table that continues sideways, so it is plain that it can be scrolled. */
+private fun Modifier.fadeRightEdge() = drawWithContent {
+    drawContent()
+    val fade = 24.dp.toPx()
+    if (size.width > fade) {
+        drawRect(
+            brush = Brush.horizontalGradient(
+                colors = listOf(Color.Transparent, Color.Black),
+                startX = size.width - fade,
+                endX = size.width,
+            ),
+            size = Size(fade, size.height),
+            topLeft = Offset(size.width - fade, 0f),
+            blendMode = BlendMode.DstIn,
+        )
+    }
+}
+
+/**
+ * How wide each column is in a table [width] points wide: by how much text the column holds, so a column of short
+ * values stays narrow and the one with sentences in it gets the room. Every column gets [FLOOR] at least and the
+ * table fits, unless there are too many columns for that and it scrolls instead.
+ */
+internal fun columnWidths(
+    header: List<String>,
+    rows: List<List<String>>,
+    width: Float,
+    /** How wide the longest word in a cell is drawn, per column. */
+    wordWidths: (column: Int) -> Float = { 0f },
+): List<Float> {
+    val count = maxOf(header.size, 1)
+    // A cell has 10 points of padding on either side, and a column narrower than its longest word breaks that
+    // word in two ("Registrati / on fee"): no column is narrower than that.
+    val floors = (0 until count).map { column -> maxOf(FLOOR, wordWidths(column) + 2 * CELL_PADDING) }
+    val weights = (0 until count).map { column ->
+        val longest = (listOf(header[column]) + rows.map { it[column] }).maxOf { it.length }
+        minOf(60f, maxOf(4f, longest.toFloat().pow(0.7f)))
+    }
+    if (count == 1) return listOf(maxOf(width, floors[0]))
+    val ceiling = maxOf(floors.max(), width * 0.6f)
+    val widths = FloatArray(count)
+    var open = (0 until count).toMutableList()
+    var left = maxOf(width, floors.sum())
+    while (open.isNotEmpty()) {
+        val total = open.sumOf { weights[it].toDouble() }.toFloat()
+        val done = mutableListOf<Int>()
+        for (column in open) {
+            val share = left * weights[column] / total
+            if (share < floors[column]) { widths[column] = floors[column]; done += column }
+            else if (share > ceiling) { widths[column] = ceiling; done += column }
+        }
+        if (done.isEmpty()) {
+            for (column in open) widths[column] = left * weights[column] / total
+            return widths.toList()
+        }
+        for (column in done) left -= widths[column]
+        open = open.filterNot { it in done }.toMutableList()
+        // What is left would give some column less than its own minimum again: stop here, and the table is wider
+        // than the room it has, so it scrolls.
+        if (left < open.sumOf { floors[it].toDouble() }) {
+            for (column in open) widths[column] = floors[column]
+            return widths.toList()
+        }
+    }
+    return widths.toList()
+}
+
+/** What a column's cells are padded by on each side, inside the width [columnWidths] gives it. */
+internal const val CELL_PADDING = 10f
+
+/** A column narrower than this holds one letter per line, and wider than any word is still one word a line. */
+internal const val FLOOR = 76f
+
+/** The widest word in these cells, as [width] measures it. */
+internal fun measuredWordWidth(cells: List<String>, width: (String) -> Float): Float =
+    cells.flatMap { plainCell(it).split(Regex("\\s+")) }
+        .filter { it.isNotEmpty() }
+        .maxOfOrNull(width) ?: 0f
+
+/** A cell without the markdown around it, so a marker is not counted as part of a word. */
+internal fun plainCell(cell: String): String =
+    cell.replace(Regex("""<br\s*/?>""", RegexOption.IGNORE_CASE), " ")
+        .replace(Regex("""[*_`~#]"""), "")
+        .replace(Regex("""\]\([^)]*\)"""), "]")
+
 @Composable
-private fun TableRow(cells: List<String>, alignments: List<TextAlign>, codeBackground: androidx.compose.ui.graphics.Color, header: Boolean) {
+private fun TableRow(cells: List<String>, alignments: List<TextAlign>, widths: List<Float>, codeBackground: androidx.compose.ui.graphics.Color, header: Boolean) {
     Row(
         Modifier.height(IntrinsicSize.Min).fillMaxWidth()
             .then(if (header) Modifier.background(MaterialTheme.colorScheme.surfaceVariant) else Modifier)
@@ -353,7 +475,7 @@ private fun TableRow(cells: List<String>, alignments: List<TextAlign>, codeBackg
                 style = MaterialTheme.typography.bodyMedium,
                 fontWeight = if (header) FontWeight.SemiBold else null,
                 textAlign = alignments[column],
-                modifier = Modifier.weight(1f, fill = true).widthIn(min = 64.dp, max = 260.dp).padding(horizontal = 10.dp, vertical = 7.dp),
+                modifier = Modifier.width(widths[column].dp).padding(horizontal = 10.dp, vertical = 7.dp),
             )
         }
     }

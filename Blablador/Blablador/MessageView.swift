@@ -725,12 +725,16 @@ private struct TypingIndicator: View {
 /// Lightweight markdown renderer: fenced code blocks, headings, bullets and inline styles.
 struct MarkdownText: View, Equatable {
     @Environment(\.textScale) private var textScale
+    @Environment(\.dynamicTypeSize) private var textType
     let text: String
     /// One block of the text, drawn on its own: while a reply streams only its last block changes, so the
     /// blocks before it are not parsed and laid out again.
     private var single: Block?
     /// One heading, paragraph, list or quote of a text block, for the same reason.
     private var part: Part?
+    /// The room a table has, measured by its own background: columns are sized from it. Not part of `==`,
+    /// which only looks at the text.
+    @State private var tableWidth: CGFloat = 0
 
     init(text: String) {
         self.text = text
@@ -900,11 +904,17 @@ struct MarkdownText: View, Equatable {
     }
 
     private func table(header: [String], alignments: [HorizontalAlignment], rows: [[String]]) -> some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            Grid(alignment: .leading, horizontalSpacing: 0, verticalSpacing: 0) {
+        // Columns share the room the reply has instead of taking their natural width: a cell with a sentence in
+        // it would otherwise push the last columns off the screen, where nothing hinted that they were there.
+        let widths = Self.columnWidths(header: header, rows: rows, width: tableWidth > 0 ? tableWidth : 340,
+                                       scale: textScale, type: textType)
+        let overflowing = tableWidth > 0 && widths.reduce(0, +) > tableWidth + 1
+        return ScrollView(.horizontal, showsIndicators: false) {
+            // Top-aligned: `.leading` alone would centre a one-line cell against a three-line one.
+            Grid(alignment: Alignment(horizontal: .leading, vertical: .top), horizontalSpacing: 0, verticalSpacing: 0) {
                 GridRow {
                     ForEach(header.indices, id: \.self) { column in
-                        cell(header[column], alignment: alignments[column]).bold()
+                        cell(header[column], alignment: alignments[column], width: widths[column]).bold()
                     }
                 }
                 .background(Theme.surface)
@@ -912,7 +922,7 @@ struct MarkdownText: View, Equatable {
                     Divider().gridCellUnsizedAxes(.horizontal)
                     GridRow {
                         ForEach(header.indices, id: \.self) { column in
-                            cell(rows[row][column], alignment: alignments[column])
+                            cell(rows[row][column], alignment: alignments[column], width: widths[column])
                         }
                     }
                 }
@@ -920,15 +930,133 @@ struct MarkdownText: View, Equatable {
             .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(.secondary.opacity(0.3)))
             .clipShape(RoundedRectangle(cornerRadius: 10))
         }
+        // Only a table whose columns cannot all be as wide as their longest words scrolls sideways, and then it
+        // fades out at the right edge so it is plain that there is more of it.
+        .scrollBounceBehavior(.basedOnSize, axes: .horizontal)
+        .background {
+            GeometryReader { proxy in
+                Color.clear
+                    .onAppear { tableWidth = proxy.size.width }
+                    .onChange(of: proxy.size.width) { _, width in tableWidth = width }
+            }
+        }
+        .mask(alignment: .leading) {
+            HStack(spacing: 0) {
+                Rectangle()
+                // A clear strip along the right edge, but only when the table continues past it.
+                LinearGradient(colors: [.black, .black.opacity(overflowing ? 0 : 1)], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: overflowing ? 28 : 0)
+            }
+        }
     }
 
-    private func cell(_ markdown: String, alignment: HorizontalAlignment) -> some View {
+    /// How wide each column is in `width` (the room the table has): by how much text the column holds, so a
+    /// column of short values stays narrow and the one with sentences in it gets the room. No column is narrower
+    /// than its longest word, which SwiftUI would otherwise break in the middle ("Registrati / on fee"); the whole
+    /// table fits in `width` unless even those widths do not, and then it scrolls sideways instead.
+    static func columnWidths(header: [String], rows: [[String]], width: CGFloat, scale: CGFloat = 1,
+                             type: DynamicTypeSize = .large) -> [CGFloat] {
+        let count = max(header.count, 1)
+        // A cell has 10 points of padding on either side, which the grid adds to its width.
+        let padding: CGFloat = 20
+        // Narrower than this is a column of one letter per line, and wider than any word is still one word a line.
+        let bare: CGFloat = 56
+        let floors = (0..<count).map { column -> CGFloat in
+            let widest = max(widestWord(header[column], bold: true, scale: scale, type: type),
+                             rows.map { widestWord($0[column], bold: false, scale: scale, type: type) }.max() ?? 0)
+            // A point of slack: the cell is drawn with the same rounding, and a word half a point too wide
+            // breaks anyway.
+            return max(bare, ceil(widest) + 1) + padding
+        }
+        // Longer columns weigh more, but not in proportion: a cell of 60 characters needs about five times the
+        // room of one of 5, not twelve.
+        let weights = (0..<count).map { column -> CGFloat in
+            let longest = ([header[column]] + rows.map { $0[column] }).map(\.count).max() ?? 1
+            return min(60, max(4, pow(CGFloat(longest), 0.7)))
+        }
+        if count == 1 { return [max(width, floors[0])] }
+        // No column takes more than this while another has room for one line more.
+        let ceiling = max(floors.max() ?? bare, width * 0.6)
+        var widths = [CGFloat](repeating: 0, count: count)
+        var open = Array(0..<count)
+        var left = max(width, floors.reduce(0, +))
+        while !open.isEmpty {
+            let total = open.reduce(CGFloat(0)) { $0 + weights[$1] }
+            var done: [Int] = []
+            for column in open {
+                let share = left * weights[column] / total
+                if share < floors[column] { widths[column] = floors[column]; done.append(column) }
+                else if share > ceiling { widths[column] = ceiling; done.append(column) }
+            }
+            if done.isEmpty {
+                // The rest share what is left in proportion, and so it all fits.
+                for column in open { widths[column] = left * weights[column] / total }
+                return widths
+            }
+            for column in done { left -= widths[column] }
+            open.removeAll { done.contains($0) }
+            // What is left would give some column less than its own minimum again: stop here, and the table is
+            // wider than the room it has, so it scrolls.
+            if left < open.reduce(CGFloat(0)) { $0 + floors[$1] } {
+                for column in open { widths[column] = floors[column] }
+                return widths
+            }
+        }
+        return widths
+    }
+
+    /// The font a table cell is drawn in: `ScaledFont`'s `.subheadline`, at the size the user chose. On the Mac
+    /// that is 11 points times the text scale; on a phone Dynamic Type, which is not a plain multiplier.
+    private static func cellFont(bold: Bool, scale: CGFloat, type: DynamicTypeSize) -> CTFont {
+#if os(macOS)
+        return NSFont.systemFont(ofSize: 11 * scale, weight: bold ? .bold : .regular)
+#else
+        let category: UIContentSizeCategory
+        switch type {
+        case .xSmall: category = .extraSmall
+        case .small: category = .small
+        case .medium: category = .medium
+        case .large: category = .large
+        case .xLarge: category = .extraLarge
+        case .xxLarge: category = .extraExtraLarge
+        case .xxxLarge: category = .extraExtraExtraLarge
+        case .accessibility1: category = .accessibilityMedium
+        case .accessibility2: category = .accessibilityLarge
+        case .accessibility3: category = .accessibilityExtraLarge
+        case .accessibility4: category = .accessibilityExtraExtraLarge
+        case .accessibility5: category = .accessibilityExtraExtraExtraLarge
+        @unknown default: category = .large
+        }
+        let metrics = UIFontMetrics(forTextStyle: .subheadline)
+        return metrics.scaledFont(for: .systemFont(ofSize: 15, weight: bold ? .bold : .regular),
+                                  compatibleWith: UITraitCollection(preferredContentSizeCategory: category))
+#endif
+    }
+
+    /// The widest word in a cell, as it is drawn: a column narrower than this breaks the word in two, which no
+    /// table should do. The header is bold, so its words measure wider. Markdown markers and citation superscripts
+    /// are not part of the word.
+    private static func widestWord(_ markdown: String, bold: Bool, scale: CGFloat, type: DynamicTypeSize) -> CGFloat {
+        let plain = markdown
+            .replacingOccurrences(of: #"<br\s*/?>"#, with: " ", options: [.regularExpression, .caseInsensitive])
+            .replacingOccurrences(of: #"[\*_`~#]"#, with: "", options: [.regularExpression])
+            .replacingOccurrences(of: #"\]\([^)]*\)"#, with: "]", options: [.regularExpression])
+        let font = Self.cellFont(bold: bold, scale: scale, type: type)
+        return plain.split(whereSeparator: \.isWhitespace).reduce(0) { widest, word in
+            let width = (String(word) as NSString).size(withAttributes: [.font: font as Any]).width
+            return max(widest, width)
+        }
+    }
+
+    private func cell(_ markdown: String, alignment: HorizontalAlignment, width: CGFloat) -> some View {
         // Models put <br> in cells for line breaks.
         let text = markdown.replacingOccurrences(of: #"<br\s*/?>"#, with: "\n", options: [.regularExpression, .caseInsensitive])
         return Text(inline(text))
             .scaledFont(.subheadline)
             .multilineTextAlignment(alignment == .trailing ? .trailing : alignment == .center ? .center : .leading)
-            .frame(minWidth: 40, maxWidth: 320, alignment: Alignment(horizontal: alignment, vertical: .top))
+            // `width` counts the cell's padding, which goes inside. A word that still does not fit shrinks a
+            // little rather than being broken in two.
+            .frame(width: max(width - 20, 1), alignment: Alignment(horizontal: alignment, vertical: .top))
             .fixedSize(horizontal: false, vertical: true)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)

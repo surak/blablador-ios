@@ -1,4 +1,6 @@
 import XCTest
+import CryptoKit
+import Security
 @testable import BlabladorCore
 
 /// Encrypted storage, with a Keychain entry of its own so the app's key is never touched.
@@ -57,6 +59,75 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: copy), png)
         EncryptedStorage.delete(file)
         XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+    }
+}
+
+/// The key this app saves with is its own: the desktop app keeps a key under the same service and account, encoded
+/// differently (base64 instead of raw bytes), and each app overwrote the other's, so nothing could be read back.
+final class StorageKeyTests: XCTestCase {
+    private let service = "de.fz-juelich.blablador.tests"
+    private var folder: URL!
+
+    override func setUp() {
+        EncryptedStorage.keychainService = service
+        deleteItems()
+        folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: folder)
+        deleteItems()
+    }
+
+    private func deleteItems() {
+        SecItemDelete([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service] as CFDictionary)
+    }
+
+    private func put(_ data: Data, account: String) {
+        SecItemAdd([kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: service,
+                    kSecAttrAccount as String: account, kSecValueData as String: data] as CFDictionary, nil)
+    }
+
+    private func get(_ account: String) -> Data? {
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching([kSecClass as String: kSecClassGenericPassword,
+                                          kSecAttrService as String: service, kSecAttrAccount as String: account,
+                                          kSecReturnData as String: true,
+                                          kSecMatchLimit as String: kSecMatchLimitOne] as CFDictionary, &item)
+        return status == errSecSuccess ? item as? Data : nil
+    }
+
+    /// A key of the desktop app's shape (base64 text, 44 bytes) used to make every save fail silently.
+    func testAKeyInTheWrongShapeIsReplacedAndSavingWorks() throws {
+        put(Data("EX0XALFaU6XgBL00lwy0KBd07KUoNLO9mHQNSEu22Tk=".utf8), account: "appStorageKey")
+        let file = folder.appendingPathComponent("conversations.json")
+        EncryptedStorage.write(Data("[]".utf8), to: file)
+        XCTAssertEqual(EncryptedStorage.read(file), Data("[]".utf8), "writing failed quietly")
+        XCTAssertEqual(get("appStorageKey")?.count, 32)
+    }
+
+    /// Files saved by this app before it had an account of its own stay readable.
+    func testAKeyUnderTheOldAccountIsTakenOver() throws {
+        let key = Data((0..<32).map { UInt8($0) })
+        put(key, account: "storageKey")
+        let secret = Data(#"[{"title":"a chat"}]"#.utf8)
+        let sealed = try XCTUnwrap(try AES.GCM.seal(secret, using: SymmetricKey(data: key)).combined)
+        let file = folder.appendingPathComponent("conversations.json")
+        try sealed.write(to: file)
+
+        XCTAssertEqual(EncryptedStorage.read(file), secret)
+        XCTAssertEqual(get("appStorageKey"), key, "the old key was not adopted")
+    }
+
+    /// The desktop app's base64 key belongs to the desktop app and is not mistaken for ours.
+    func testTheDesktopAppsKeyIsNotTakenOver() throws {
+        put(Data("EX0XALFaU6XgBL00lwy0KBd07KUoNLO9mHQNSEu22Tk=".utf8), account: "storageKey")
+        let file = folder.appendingPathComponent("conversations.json")
+        EncryptedStorage.write(Data("[]".utf8), to: file)
+        XCTAssertEqual(EncryptedStorage.read(file), Data("[]".utf8))
+        XCTAssertEqual(get("appStorageKey")?.count, 32)
+        XCTAssertNotEqual(get("appStorageKey"), get("storageKey"))
     }
 }
 

@@ -5,10 +5,11 @@ use crate::api::Api;
 use crate::chat::{self, Approval, Event, Events, Turn};
 use crate::effort;
 use crate::knowledge::{self, KnowledgeBase};
+use crate::markdown;
 use crate::model::{self, Attachment, Conversation, Message, MemoryStore, Role, Settings, StepState};
-use crate::{extract, storage};
+use crate::{clipboard, extract, storage};
 use eframe::egui::{self, Color32, Key, RichText};
-use egui_commonmark::{CommonMarkCache, CommonMarkViewer};
+use egui_commonmark::CommonMarkCache;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
@@ -43,6 +44,8 @@ pub struct App {
     models: Vec<String>,
     input: String,
     attachments: Vec<Attachment>,
+    /// A ⌘V with an attachment on the clipboard was seen by `raw_input_hook`, before egui-winit dropped it.
+    pasted: bool,
     memory: Arc<Mutex<MemoryStore>>,
     bases: Vec<KnowledgeBase>,
     knowledge_progress: HashMap<Uuid, String>,
@@ -91,6 +94,7 @@ impl App {
             models: vec![],
             input: String::new(),
             attachments: vec![],
+            pasted: false,
             memory: Arc::new(Mutex::new(MemoryStore::load())),
             bases: knowledge::load_bases(),
             knowledge_progress: HashMap::new(),
@@ -469,7 +473,7 @@ impl App {
             let name = path.file_name().unwrap_or_default().to_string_lossy().to_string();
             if let Ok(bytes) = std::fs::read(&path) {
                 if extract::is_picture(&bytes) {
-                    self.read_picture(name, bytes);
+                    self.attach_picture(name, bytes);
                     continue;
                 }
             }
@@ -483,9 +487,35 @@ impl App {
         }
     }
 
+    /// ⌘V: attach what was copied, if it was a picture or files, and say so. `false` means it was text after all,
+    /// which egui pastes itself.
+    fn paste_attachment(&mut self) -> bool {
+        let existing: Vec<String> = self.attachments.iter().map(|a| a.name.clone()).collect();
+        match clipboard::attachment() {
+            Ok(Some(clipboard::Contents::Files(paths))) => {
+                self.attach(paths);
+                true
+            }
+            Ok(Some(clipboard::Contents::Picture(bytes))) => {
+                // Named here rather than in `clipboard`, which knows nothing of the composer's attachments.
+                let name = clipboard::picture_name(&existing);
+                self.attach_picture(name, bytes);
+                true
+            }
+            Ok(None) => false,
+            Err(error) => {
+                self.error = Some(error);
+                // Taken as ours anyway: the clipboard held a picture the app couldn't read, and pasting whatever text
+                // came with it would answer a question the user didn't ask.
+                true
+            }
+        }
+    }
+
     /// A picture becomes text the chat model can read: a vision model describes it and copies out any text in it.
     /// The chat's own model is asked first, then Blablador's default, which can see.
-    fn read_picture(&mut self, name: String, bytes: Vec<u8>) {
+    /// The bytes are a picture file: what a file holds, or a pasted or dropped picture as `clipboard` encodes it.
+    fn attach_picture(&mut self, name: String, bytes: Vec<u8>) {
         self.attachments.push(Attachment { name: name.clone(), text: PICTURE_PENDING.into() });
         let api = self.api();
         let events = self.events.clone();
@@ -1208,7 +1238,7 @@ fn assistant_message(ui: &mut egui::Ui, message: &Message, cache: &mut CommonMar
         });
     }
     if !message.content.is_empty() {
-        CommonMarkViewer::new().show(ui, cache, &message.content);
+        markdown::show(ui, cache, &message.content, egui::Id::new(("answer", message.id)));
     }
     if let Some(status) = &message.status {
         ui.horizontal(|ui| {
@@ -1231,6 +1261,23 @@ fn assistant_message(ui: &mut egui::Ui, message: &Message, cache: &mut CommonMar
 }
 
 impl eframe::App for App {
+    /// ⌘V carrying a picture, or files copied in Finder, never reaches `update`: `egui-winit` turns ⌘V into the
+    /// clipboard's *text* and, when there is none, returns without pushing any event at all — not even the keypress.
+    /// So the keystroke is caught here, from the raw input, and the attachment made on the next frame.
+    fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
+        let pasted = raw_input.events.iter().any(|event| match event {
+            egui::Event::Paste(text) => text.is_empty(),
+            egui::Event::Key { key: Key::V, pressed: true, modifiers, .. } => modifiers.command,
+            _ => false,
+        });
+        if pasted && !self.pasted && clipboard::has_attachment() {
+            self.pasted = true;
+            // The text of a copied file ("/Users/…/shot.png") must not be pasted as well, into whatever has focus.
+            raw_input.events.retain(|event| !matches!(event, egui::Event::Paste(_) | egui::Event::Key { key: Key::V, .. }));
+        }
+        let _ = ctx;
+    }
+
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
         // CI types into the window and reads back what reached the composer.
@@ -1259,6 +1306,12 @@ impl eframe::App for App {
         let dropped: Vec<PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().filter_map(|f| f.path.clone()).collect());
         if !dropped.is_empty() {
             self.attach(dropped);
+        }
+        // ⌘V with a picture or with files is taken from `raw_input_hook`, which sees the keystroke before egui-winit
+        // does: egui-winit turns ⌘V into the clipboard's *text* and, finding none, hands egui no event at all.
+        if self.pasted {
+            self.pasted = false;
+            self.paste_attachment();
         }
         if ctx.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::N)) {
             self.new_chat();

@@ -93,7 +93,12 @@ enum Keychain {
 /// App files encrypted with AES-GCM; the key is kept in the Keychain. Used for chats, memories, images, audio,
 /// videos, voice samples, knowledge bases and custom instructions.
 enum EncryptedStorage {
-    private static let keyAccount = "storageKey"
+    /// The app's own account, not the desktop app's "storageKey": the two kept the key in the same Keychain item
+    /// with different encodings (raw bytes here, base64 there), so each wrote the other's key out of shape and
+    /// neither could read what it had saved.
+    private static let keyAccount = "appStorageKey"
+    /// The account older versions used, next to the desktop app's; adopted when it holds raw bytes.
+    private static let legacyKeyAccount = "storageKey"
     /// Keychain service of the key; tests use their own.
     nonisolated(unsafe) static var keychainService = "de.fz-juelich.blablador"
 
@@ -196,16 +201,36 @@ enum EncryptedStorage {
 
     private static func key(create: Bool) -> SymmetricKey? {
         let (status, data) = Keychain.copy(query(returnData: true), accessible: kSecAttrAccessibleAfterFirstUnlock)
+        if status == errSecItemNotFound, let adopted = legacyKey() {
+            // A key this app saved before it had an account of its own: keep the files it can still read.
+            store(adopted)
+            return adopted
+        }
         if status == errSecSuccess, let data, data.count == 32 { return SymmetricKey(data: data) }
-        // Only make a new key when there is none; any other error keeps the existing files readable later.
-        guard create, status == errSecItemNotFound else { return nil }
+        // Nothing usable under our account: make a new key, so saving works instead of failing quietly for good.
+        // (Anything already saved is only readable with the key that is gone.)
+        guard create, status == errSecSuccess || status == errSecItemNotFound else { return nil }
         let key = SymmetricKey(size: .bits256)
+        return store(key) ? key : nil
+    }
+
+    /// The key in the old account, if it holds raw 32 bytes. A base64 value there is the desktop app's, not ours.
+    private static func legacyKey() -> SymmetricKey? {
+        guard let data = Keychain.copy(legacyQuery(), accessible: kSecAttrAccessibleAfterFirstUnlock).data,
+              data.count == 32 else { return nil }
+        return SymmetricKey(data: data)
+    }
+
+    /// Saves the key. Not "ThisDeviceOnly": the key moves with encrypted backups, so restored history stays readable.
+    @discardableResult
+    private static func store(_ key: SymmetricKey) -> Bool {
         var attributes = query(returnData: false)
         attributes.removeValue(forKey: kSecMatchLimit as String)
         attributes[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
-        // Not "ThisDeviceOnly": the key moves with encrypted backups, so restored history stays readable.
         attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        return Keychain.add(attributes) == errSecSuccess ? key : nil
+        // An entry left behind (by a failed write or by the desktop app) is replaced, not added next to.
+        Keychain.delete(attributes)
+        return Keychain.add(attributes) == errSecSuccess
     }
 
     private static func query(returnData: Bool) -> [String: Any] {
@@ -214,6 +239,16 @@ enum EncryptedStorage {
             kSecAttrService as String: keychainService,
             kSecAttrAccount as String: keyAccount,
             kSecReturnData as String: returnData,
+            kSecMatchLimit as String: kSecMatchLimitOne
+        ]
+    }
+
+    private static func legacyQuery() -> [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: keychainService,
+            kSecAttrAccount as String: legacyKeyAccount,
+            kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitOne
         ]
     }

@@ -5,6 +5,27 @@ import XCTest
 /// Renders views to PNG for a look (RENDER_DIR=… swift test --filter RenderPreview).
 @MainActor
 final class RenderPreview: XCTestCase {
+    /// A real window is needed for anything with a ScrollView in it (tables among them): ImageRenderer, and a
+    /// hosting view on its own, leave a scroll view's content blank.
+    func saveInWindow<V: View>(_ view: V, _ name: String, size: CGSize, dir: String) {
+        let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .darkAqua)
+        window.contentView = NSHostingView(rootView: view.frame(width: size.width, height: size.height)
+            .background(Color(white: 0.12)).environment(\.colorScheme, .dark))
+        window.orderFront(nil)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.6))
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.displayIfNeeded()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        if let content = window.contentView, let rep = content.bitmapImageRepForCachingDisplay(in: content.bounds) {
+            content.cacheDisplay(in: content.bounds, to: rep)
+            try? rep.representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: dir).appendingPathComponent(name + ".png"))
+        }
+        window.orderOut(nil)
+    }
+
     func testRender() throws {
         guard let dir = ProcessInfo.processInfo.environment["RENDER_DIR"] else { throw XCTSkip("Set RENDER_DIR") }
         func save<V: View>(_ view: V, _ name: String, size: CGSize) {
@@ -78,5 +99,49 @@ final class RenderPreview: XCTestCase {
             MentionChips(mentions: Array(MentionCatalog.tools.prefix(3))) { _ in }
             MentionSuggestions(query: "") { _ in }
         }.padding(), "parts", size: CGSize(width: 440, height: 600))
+        // Tables at phone and Mac width: every column has to be on screen and wrap inside it.
+        let table = """
+        ## Comparison
+
+        | Model | Context | Best for |
+        |:------|:-------:|---------:|
+        | DeepSeek V4.1 Flash | 128k | Fast chat, coding and long documents in many languages |
+        | Kimi K3.1 Pro | 1M | Very large code bases and 3D modelling work |
+        | Qwen 3.8 27B | 128k | General help with images and video |
+        | alias-fast | small | Titles, summaries and tiny single-step jobs |
+
+        The third column is the one that grows.
+        """
+        saveInWindow(MarkdownText(text: table).padding(), "table-phone", size: CGSize(width: 360, height: 700), dir: dir)
+        saveInWindow(MarkdownText(text: table).padding(), "table-mac", size: CGSize(width: 680, height: 560), dir: dir)
+        // More columns than fit: it may scroll sideways, but each cell keeps a readable minimum.
+        let wide = """
+        | Model | Ctx | Speed | Cost | Languages | Notes |
+        |:--|:--|:--|:--|:--|:--|
+        | DeepSeek V4.1 Flash | 128k | very fast | cheap | many | good at code |
+        | Kimi K3.1 Pro | 1M | slow | pricey | many | huge context |
+        """
+        saveInWindow(MarkdownText(text: wide).padding(), "table-wide", size: CGSize(width: 360, height: 400), dir: dir)
+        // The reported one: a fee table whose Notes column holds sentences and citations.
+        let fees = """
+        | Registration fee | Recurring | Notes |
+        | ---------------- | --------- | ----- |
+        | included in membership | $99 / year ≈ €98.99 in Germany | Per membership year, individual or company, same price[6,2] |
+        | $25 one-time (~€22) | €0 | Never expires; no renewal[10] |
+        | free now | €0 | The old $19 (individual) / $99 (company) fees are unified in the new onboarding flow.[14,18] |
+        """
+        saveInWindow(MarkdownText(text: fees).padding(), "table-fees-phone", size: CGSize(width: 375, height: 340), dir: dir)
+        saveInWindow(MarkdownText(text: fees).padding(), "table-fees-mac", size: CGSize(width: 760, height: 260), dir: dir)
+        // The one in the user's screenshot: three rows whose last column holds two to four lines each.
+        let storeTable = """
+        | Your app is... | Route | What you do |
+        | --- | --- | --- |
+        | A web app / PWA | PWABuilder — no code changes | pwabuilder.com → enter your URL → choose the Microsoft Store card → Package for Stores → Windows → download a .msixupload |
+        | Native Windows (WinUI 3, WPF, .NET MAUI) | MSIX | Build an MSIX package using the PWABuilder or Visual Studio with the Windows Application Packaging Project → paste Package ID / Publisher name / Publisher ID (from Partner Center → Account settings → Partner Center management → Product identity) → download the .msixupload |
+        | Classic desktop (.exe, MSI, Electron, Java) | EXE/MSI submission | Host the installer at a URL and submit that URL in Partner Center, or upload a package which contains both .msixbundle and .exe |
+        """
+        saveInWindow(MarkdownText(text: storeTable).padding(), "table-store-mac", size: CGSize(width: 700, height: 620), dir: dir)
+        saveInWindow(MarkdownText(text: storeTable).padding(), "table-store-wide", size: CGSize(width: 1100, height: 500), dir: dir)
+        saveInWindow(MarkdownText(text: storeTable).padding(), "table-store-narrow", size: CGSize(width: 380, height: 620), dir: dir)
     }
 }
