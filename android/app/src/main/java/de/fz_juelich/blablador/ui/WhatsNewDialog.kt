@@ -23,6 +23,7 @@ import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Groups
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.TableChart
+import androidx.compose.material.icons.outlined.VpnKey
 import androidx.compose.material.icons.outlined.VisibilityOff
 import androidx.compose.material.icons.outlined.Biotech
 import androidx.compose.material.icons.outlined.VerifiedUser
@@ -100,6 +101,7 @@ fun WhatsNewDialog(version: String, items: List<WhatsNewItem>, onTry: (WhatsNewI
                                         "terminal" -> Icons.Outlined.Terminal
                                         "groups" -> Icons.Outlined.Groups
                                         "table" -> Icons.Outlined.TableChart
+                                        "key" -> Icons.Outlined.VpnKey
                                         "atom" -> Icons.Outlined.Biotech
                                         "check" -> Icons.Outlined.VerifiedUser
                                         "answer" -> Icons.Outlined.QuestionAnswer

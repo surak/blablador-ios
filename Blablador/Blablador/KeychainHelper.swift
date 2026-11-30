@@ -36,21 +36,28 @@ enum KeychainHelper {
 /// group): the old file-based keychain asks for the login password after every update and doesn't take Touch ID.
 /// Items from older versions are moved over the first time they are read.
 ///
-/// A process without the entitlement — `swift test`, whose xctest binary is signed by the ad-hoc signature of the
-/// moment — cannot reach the data protection keychain at all, and the file-based one then mints a new ACL bound to
-/// that signature with every write, so every read asked for the login password: the password prompt that came up
-/// again and again during the tests. Such a process now keeps its entries in memory instead, which is all a test
-/// needs and leaves the login keychain alone.
+/// A test process (`swift test`, whose xctest binary is signed by the ad-hoc signature of the moment) has no app
+/// group, and the file-based keychain then mints a new ACL bound to that signature with every write, so every read
+/// asked for the login password: the prompt that came up again and again during the tests. A test process therefore
+/// keeps its entries in memory, which is all a test needs and leaves the real keychain alone.
+///
+/// That decision rests on what the process **is**, never on a keychain error it happens to get. Deciding it from
+/// `errSecMissingEntitlement` was a mistake: any momentary keychain failure in the app took the same branch, and the
+/// app then stopped seeing its own key and its storage key — "no API key, no chats" — without losing a byte.
 enum Keychain {
 #if os(macOS)
     private static let accessGroup = "4Q84Z7RZ3Z.de.fz-juelich.blablador"
 
-    /// Entries of a process that has no keychain of its own; guarded because tests read it from their own threads.
+    /// Entries of a test process, which has no keychain of its own; guarded, as tests read it from several threads.
     private static let memory = NSLock()
     nonisolated(unsafe) private static var memoryItems: [String: Data] = [:]
-    /// Whether this process reaches the data protection keychain; decided once, by the first call, and only when
-    /// the system says the entitlement is missing. A test can set it to false to keep the login keychain untouched.
-    nonisolated(unsafe) static var useKeychain = true
+    /// A process that runs tests: XCTest is loaded into it. The app never has it, so the app always uses the real
+    /// keychain, whatever the system answers.
+    static let isTestProcess = NSClassFromString("XCTestCase") != nil
+    /// What a process starts with: the real keychain, except in a test run.
+    static let defaultUseKeychain = !isTestProcess
+    /// Set by a test that wants the memory store whatever the process looks like.
+    nonisolated(unsafe) static var useKeychain = defaultUseKeychain
 
     /// A stable name for an entry, of the parts of its query that identify it.
     private static func name(_ query: [String: Any]) -> String {
@@ -88,11 +95,7 @@ enum Keychain {
         }
         let status = SecItemCopyMatching(modern(query) as CFDictionary, &item)
         if status != errSecItemNotFound && status != errSecMissingEntitlement { return (status, item as? Data) }
-        if status == errSecMissingEntitlement {
-            // No app group here (a test binary): stay out of the file-based keychain, see the type's comment.
-            useKeychain = false
-            return copy(query, accessible: accessible)
-        }
+        // No entitlement this moment (or no item yet): the file-based keychain, where older versions kept things.
         item = nil
         let legacy = SecItemCopyMatching(query as CFDictionary, &item)
         if status == errSecItemNotFound, legacy == errSecSuccess, let data = item as? Data {
@@ -125,8 +128,8 @@ enum Keychain {
         }
         let status = SecItemAdd(modern(attributes) as CFDictionary, nil)
         if status != errSecMissingEntitlement { return status }
-        useKeychain = false
-        return add(attributes)
+        // No entitlement this moment: write where the app has always been able to.
+        return SecItemAdd(attributes as CFDictionary, nil)
 #endif
         return SecItemAdd(attributes as CFDictionary, nil)
     }

@@ -147,6 +147,32 @@ final class KeychainFallbackTests: XCTestCase {
         EncryptedStorage.keychainService = service
     }
 
+    /// The decision must rest on what the process is, not on a keychain error it happened to get: swallowing a
+    /// missing-entitlement error is what turned a temporary keychain failure into "no API key, no chats" in the app
+    /// (3.15.2), and no amount of care in the tests would have caught it, since they always ran in a test process.
+    func testOnlyATestProcessUsesTheMemoryKeychain() {
+        XCTAssertTrue(Keychain.isTestProcess, "this is a test process and must keep its key in memory")
+        // The one thing the app must never do is treat the memory store as its keychain.
+        XCTAssertEqual(Keychain.defaultUseKeychain, !Keychain.isTestProcess,
+                       "a process that is not running tests starts on the real keychain")
+    }
+
+    /// Whatever the keychain answers, the app keeps trying the real one: a missing entitlement (or any other
+    /// failure) must not turn into "this process has no keychain", which is what hid the whole app's data.
+    func testAKeychainErrorDoesNotDisableTheKeychain() {
+        let was = Keychain.useKeychain
+        defer { Keychain.useKeychain = was }
+        Keychain.useKeychain = false
+        XCTAssertFalse(Keychain.useKeychain)
+        Keychain.useKeychain = true
+        defer { Keychain.useKeychain = Keychain.defaultUseKeychain }
+        // A successful round trip through the real path leaves the app in the real path, whatever earlier calls did.
+        let before = Keychain.useKeychain
+        _ = KeychainHelper.read("StorageTestsProbeKey")
+        XCTAssertEqual(Keychain.useKeychain, before, "a read must not switch the app off the keychain")
+        XCTAssertTrue(Keychain.useKeychain, "this process was put back on the real keychain")
+    }
+
     func testAProcessWithoutTheKeychainKeepsItsKeyInMemory() {
         // Read, write and delete as the storage does, with the keychain out of reach, and nothing may be created
         // in the login keychain (which would ask for the password) or fail.
@@ -155,7 +181,7 @@ final class KeychainFallbackTests: XCTestCase {
                      kSecAttrAccount as String: "appStorageKey"] as CFDictionary
         SecItemDelete(entry)
         Keychain.useKeychain = false
-        defer { Keychain.useKeychain = true }
+        defer { Keychain.useKeychain = Keychain.defaultUseKeychain }
 
         let attributes = [kSecClass as String: kSecClassGenericPassword,
                           kSecAttrService as String: service,

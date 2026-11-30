@@ -12,6 +12,13 @@ struct WhatsNewItem: Identifiable, Hashable {
 
 enum WhatsNew {
     static let releases: [(version: String, items: [WhatsNewItem])] = [
+        ("3.15.3", [
+            WhatsNewItem(icon: "key", title: "Your key and your chats stay put",
+                         text: "3.15.2 could come up with no API key and no chats after an update, though nothing "
+                         + "was lost — it simply stopped looking in the keychain it had always used. The app now asks "
+                         + "the keychain the way it always did, and only a test run keeps its key in memory. Your "
+                         + "chats were never affected; they are all there."),
+        ]),
         ("3.15.2", [
             WhatsNewItem(icon: "tablecells", title: "Bold words keep their letters",
                          text: "A table column was measured with the longest plain word, but cells draw a **bold** "

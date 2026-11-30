@@ -15,6 +15,12 @@ data class WhatsNewItem(val icon: String, val title: String, val text: String, v
 
 object WhatsNew {
     val releases: List<Pair<String, List<WhatsNewItem>>> = listOf(
+        "3.15.3" to listOf(
+            WhatsNewItem("key", "Your key and your chats stay put",
+                "3.15.2 could come up with no API key and no chats after an update, though nothing was lost — it " +
+                    "simply stopped looking in the keychain it had always used. Only a test run keeps its key in " +
+                    "memory now. Your chats were never affected; they are all there."),
+        ),
         "3.15.2" to listOf(
             WhatsNewItem("table", "Bold words keep their letters",
                 "A table column was measured with the longest plain word, but cells draw a **bold** word wider, so a " +
