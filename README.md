@@ -118,6 +118,22 @@ user enters, kept in the Keychain.
 
 ## Building
 
+`make` in the repository root does the everyday things; `make help` lists them all.
+
+```bash
+make                 # the targets
+make build           # Debug build for the Mac
+make run             # build if anything changed, then open the Mac app
+make sim             # build, install and start on the simulator (SIM="iPhone 17 Pro")
+make phone           # the same on the connected iPhone/iPad (DEVICE=<UDID>, make devices lists them)
+make release         # Blablador-<version>-macOS.dmg, -macOS.zip and -android.apk in dist/
+make test            # swift test (test-all: Android, cli and desktop too)
+make clean           # the build products; distclean also the caches and cargo/gradle targets
+```
+
+Anything can be a Release build with `CONFIG=Release` (`make install-phone CONFIG=Release`). The Makefile keeps
+Xcode's products in `build/`, one folder per platform (`mac`, `sim`, `device`, `dd` for releases).
+
 ### Development Build
 
 ```bash

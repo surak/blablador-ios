@@ -83,9 +83,10 @@ release tagged `v<version>` with the Mac DMG and zip, the Android APK and `SHA25
 - Keep app types the tests need out of `BlabladorApp.swift`.
 
 Before making changes:
-1. Build the project: `xcodebuild -project Blablador/Blablador.xcodeproj -scheme Blablador -sdk iphonesimulator -configuration Debug`
+1. Build the project: `make build-sim` (`make help` lists the targets; the Makefile in the repository root has
+   `xcodebuild` for the Mac, the simulator and the phone, the tests, the installers and the cleaning)
 2. Verify no compilation errors
-3. Test on simulator if making UI changes
+3. Test on simulator if making UI changes: `make sim` builds, installs and starts it (`make phone` for a device)
 
 ## Common Tasks
 
