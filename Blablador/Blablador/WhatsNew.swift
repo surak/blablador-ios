@@ -12,6 +12,13 @@ struct WhatsNewItem: Identifiable, Hashable {
 
 enum WhatsNew {
     static let releases: [(version: String, items: [WhatsNewItem])] = [
+        ("3.15.2", [
+            WhatsNewItem(icon: "tablecells", title: "Bold words keep their letters",
+                         text: "A table column was measured with the longest plain word, but cells draw a **bold** "
+                         + "word wider, so a long tool name in a narrow column was cut in two (\"PWABuilde\" and "
+                         + "\"r\"). The width now accounts for bold and code, and a table that is wider than the "
+                         + "screen fades at the edge it continues past, so it is clear it can be swiped."),
+        ]),
         ("3.15.1", [
             WhatsNewItem(icon: "person.2.wave.2", title: "Swarm workers start again",
                          text: "The workers a swarm or a subagent started all failed with \"No such file or directory\" "

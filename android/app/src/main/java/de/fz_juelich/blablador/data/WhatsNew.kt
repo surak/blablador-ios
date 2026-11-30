@@ -15,6 +15,12 @@ data class WhatsNewItem(val icon: String, val title: String, val text: String, v
 
 object WhatsNew {
     val releases: List<Pair<String, List<WhatsNewItem>>> = listOf(
+        "3.15.2" to listOf(
+            WhatsNewItem("table", "Bold words keep their letters",
+                "A table column was measured with the longest plain word, but cells draw a **bold** word wider, so a " +
+                    "long tool name in a narrow column was cut in two (\"PWABuilde\" and \"r\"). The width now accounts " +
+                    "for bold and code, so a table that is wider than the screen can be swiped without breaking words."),
+        ),
         "3.15.1" to listOf(
             WhatsNewItem("groups", "Swarm workers start again",
                 "Workers that a swarm or a subagent started all failed with \"No such file or directory\" after the " +
