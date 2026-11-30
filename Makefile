@@ -6,7 +6,8 @@
 #   make sim          build, install and start on the iOS simulator
 #   make phone        build, install and start on the connected iPhone/iPad
 #   make deploy       = make phone (the same target, for the name one reaches for)
-#   make release      Mac DMG, Mac zip and the Android APK into dist/
+#   make release      Mac DMG, Mac zip and the Android APK into dist/ (an installer already
+#                     there is left alone unless FORCE=1, so a released copy is never replaced)
 #   make clean        throw the build products away
 #
 # A few things can be pointed elsewhere:
@@ -289,19 +290,30 @@ release-app:
 
 release-mac: release-app dmg zip
 
+# An installer already in dist/ is never overwritten: it may be the copy that was released.
+# FORCE=1 replaces it. The check comes first, so a refused make has not spent the build either —
+# these are phony, so make would otherwise run `release-app` before it looks.
+guard = @if [ -e "$1" ] && [ -z "$(FORCE)" ]; then \
+	echo "$1 is already in dist/ — it may be the released copy; FORCE=1 replaces it." >&2; exit 1; fi
+
 # The installer DMG: scripts/make-dmg.sh draws the background and lays the window out.
-dmg: release-app
+dmg:
+	$(call guard,dist/Blablador-$(VERSION)-macOS.dmg)
+	$(MAKE) --no-print-directory release-app
 	mkdir -p dist
 	scripts/make-dmg.sh $(REL_APP) dist/Blablador-$(VERSION)-macOS.dmg
 	@cd dist && shasum -a 256 Blablador-$(VERSION)-macOS.dmg
 
 # The zip AppUpdater downloads: its name and checksum have to match the release exactly.
-zip: release-app
+zip:
+	$(call guard,dist/Blablador-$(VERSION)-macOS.zip)
+	$(MAKE) --no-print-directory release-app
 	mkdir -p dist
 	ditto -c -k --sequesterRsrc --keepParent $(REL_APP) dist/Blablador-$(VERSION)-macOS.zip
 	@cd dist && shasum -a 256 Blablador-$(VERSION)-macOS.zip
 
 apk-release:
+	$(call guard,dist/Blablador-$(VERSION)-android.apk)
 	mkdir -p dist
 	cd android && ./gradlew :app:assembleRelease
 	cp android/app/build/outputs/apk/release/app-release.apk dist/Blablador-$(VERSION)-android.apk
