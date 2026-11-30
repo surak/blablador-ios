@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Request formats and response handling for Blablador's specialized model APIs.">
+  <title>Model shim API · Blablador</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <style>
+    :root { color-scheme: light dark; --bg: #fff; --surface: #f3f3f5; --text: #111114; --muted: #5d5d66; --border: #e2e2e7; --link: #245bc4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #121214; --surface: #1d1d21; --text: #f3f3f5; --muted: #a1a1aa; --border: #2c2c32; --link: #8bb6ff; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    header { border-bottom: 1px solid var(--border); }
+    header a { display: inline-flex; align-items: center; gap: .6rem; padding: 1rem 0; font-weight: 650; text-decoration: none; color: var(--text); }
+    header img { width: 28px; height: 28px; }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 0 1.25rem; }
+    main { padding-bottom: 4rem !important; }
+    h1 { margin: 2.6rem 0 .45rem; font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.045em; line-height: 1.1; }
+    h2 { margin: 2.8rem 0 .55rem; border-top: 1px solid var(--border); padding-top: 1.2rem; }
+    h3 { margin: 1.4rem 0 .45rem; }
+    p { margin: .65rem 0; }
+    a { color: var(--link); }
+    code { font-size: .89em; overflow-wrap: anywhere; }
+    p code, li code, td code { padding: .1em .24em; border-radius: .2rem; background: var(--surface); }
+    pre { margin: .9rem 0; padding: 1rem; border-radius: .65rem; overflow-x: auto; background: #17171c; color: #f5f5f7; font: .875rem/1.6 ui-monospace, monospace; }
+    pre code { font-size: inherit; overflow-wrap: normal; }
+    .intro { color: var(--muted); max-width: 70ch; }
+    .table { overflow-x: auto; margin: 1rem 0; }
+    table { width: 100%; border-collapse: collapse; font-size: .94rem; }
+    caption { text-align: left; font-weight: 650; margin-bottom: .4rem; }
+    th, td { padding: .55rem .65rem; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
+    th { background: var(--surface); }
+  </style>
+</head>
+<body>
+<header><div class="wrap"><a href="index.html"><img src="logo.svg" alt="">Blablador</a></div></header>
+<main class="wrap">
+  <h1>Model shim API</h1>
+  <p class="intro">Use the specialized endpoints below for media, retrieval, scoring, room mapping, and asynchronous jobs. Use the model alias and endpoint together.</p>
+
+  <h2 id="authentication">Authentication</h2>
+  <p>The base URL is <code>https://api.blablador.fz-juelich.de/v1</code>. Pass your Blablador API key in <code>Authorization: Bearer …</code>. The examples assume <code>BLABLADOR_API_KEY</code> is set in your shell.</p>
+  <pre><code>API=https://api.blablador.fz-juelich.de/v1
+curl --fail-with-body -sS "$API/models" \
+  -H "Authorization: Bearer $BLABLADOR_API_KEY"</code></pre>
+  <p>Send JSON with <code>Content-Type: application/json</code>. For uploads, use <code>curl -F</code> so it supplies the multipart boundary. Check the HTTP status before decoding the body and allow longer timeouts for video rendering and room reconstruction.</p>
+
+  <div class="table">
+    <table>
+      <caption>Endpoints used by the Blablador clients</caption>
+      <thead><tr><th scope="col">Operation</th><th scope="col">Model</th><th scope="col">POST path under <code>/v1</code></th></tr></thead>
+      <tbody>
+        <tr><td><a href="#images">Generate image</a></td><td><code>alias-flux2</code>, <code>alias-image</code></td><td><code>/images/generations</code></td></tr>
+        <tr><td><a href="#images">Edit image</a></td><td><code>alias-image</code></td><td><code>/images/edits</code></td></tr>
+        <tr><td><a href="#video">Generate video</a></td><td><code>alias-video</code></td><td><code>/videos/sync</code></td></tr>
+        <tr><td><a href="#speech">Synthesize speech</a></td><td><code>alias-voice-drama3</code></td><td><code>/audio/speech</code></td></tr>
+        <tr><td><a href="#transcription">Transcribe audio</a></td><td><code>faster-whisper-large-v3</code></td><td><code>/audio/transcriptions</code></td></tr>
+        <tr><td><a href="#ocr">Extract page text</a></td><td><code>alias-ocr</code></td><td><code>/chat/completions</code></td></tr>
+        <tr><td><a href="#retrieval">Embed text</a></td><td><code>alias-qwen3-4b-embeddings</code></td><td><code>/embeddings</code></td></tr>
+        <tr><td><a href="#retrieval">Rerank documents</a></td><td><code>alias-qwen3-4b-reranker</code></td><td><code>/rerank</code></td></tr>
+        <tr><td><a href="#decisions">Score decisions</a></td><td><code>alias-clef</code></td><td><code>/systemone</code></td></tr>
+        <tr><td><a href="#room-mapper">Reconstruct a room</a></td><td><code>alias-visual-geometry</code></td><td><code>/chat/completions</code></td></tr>
+        <tr><td><a href="#jobs">Manage molecular jobs</a></td><td>Five model aliases</td><td><code>/responses</code></td></tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h2 id="images">Images</h2>
+  <p>Generate with either image alias. The apps request one 1024×1024 image. Base64-decode <code>data[0].b64_json</code> to get the image bytes.</p>
+  <pre><code>curl --fail-with-body -sS "$API/images/generations" \
+  -H "Authorization: Bearer $BLABLADOR_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"alias-flux2","prompt":"A watercolor lighthouse","n":1,"size":"1024x1024"}'</code></pre>
+  <p>For editing, upload a PNG or JPEG as <code>image</code> with a text <code>prompt</code>. Read the same base64 response field.</p>
+  <pre><code>curl --fail-with-body -sS "$API/images/edits" \
+  -H "Authorization: Bearer $BLABLADOR_API_KEY" \
+  -F 'model=alias-image' -F 'prompt=Make the sky overcast' \
+  -F 'image=@lighthouse.png;type=image/png'</code></pre>
+
+  <h2 id="video">Video</h2>
+  <p>The synchronous endpoint returns MP4 bytes with audio. The clients offer durations of 4, 6, 8, and 10 seconds in the JSON string <code>extra_params</code>. With a prompt alone, they send <code>aspect_ratio</code> and matching dimensions. Use 1344×768 for 16:9, 768×1344 for 9:16, or 768×768 for 1:1.</p>
+  <pre><code>curl --fail -sS "$API/videos/sync" \
+  -H "Authorization: Bearer $BLABLADOR_API_KEY" \
+  -F 'model=alias-video' -F 'prompt=Waves rolling under a pier' \
+  -F 'aspect_ratio=16:9' -F 'width=1344' -F 'height=768' \
+  -F 'extra_params={"duration":4}' -o waves.mp4</code></pre>
+  <p>To animate or continue from a PNG or JPEG, send <code>-F 'first_frame=@frame.png;type=image/png'</code> and omit the aspect ratio, width and height. Check that the successful response contains a valid MP4 before saving or playing it.</p>
+
+  <h2 id="speech">Speech synthesis</h2>
+  <p>Send text as <code>input</code> and request <code>response_format: "mp3"</code>. The response contains audio bytes.</p>
+  <pre><code>curl --fail -sS "$API/audio/speech" \
+  -H "Authorization: Bearer $BLABLADOR_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"alias-voice-drama3","input":"Welcome to Blablador.","response_format":"mp3","voice":"bf322df2096a46f18c579d0baa36f41d"}' \
+  -o welcome.mp3</code></pre>
+  <p>To use a reference recording you have permission to use, replace <code>voice</code> with <code>references</code>. Each reference object has <code>audio_path</code> containing the recording as a data URI and <code>text</code> containing its transcript.</p>
+
+  <h2 id="transcription">Audio transcription</h2>
+  <p>Upload the audio in the multipart <code>file</code> field. Read the transcript from the JSON <code>text</code> field. Omit the optional ISO 639-1 <code>language</code> field for automatic detection.</p>
+  <pre><code>curl --fail-with-body -sS "$API/audio/transcriptions" \
+  -H "Authorization: Bearer $BLABLADOR_API_KEY" \
+  -F 'model=faster-whisper-large-v3' -F 'language=en' \
+  -F 'file=@recording.wav;type=audio/wav'</code></pre>
+
+  <h2 id="ocr">OCR</h2>
+  <p>Send one JPEG page as an <code>image_url</code> data URI inside a user message. Parse <code>choices[0].message.content</code> as document text. It can contain Markdown and HTML tables. For PDFs, render and submit each page separately.</p>
+  <pre><code>{
+  "model": "alias-ocr",
+  "messages": [{"role":"user","content":[
+    {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,&lt;encoded page&gt;"}}
+  ]}],
+  "max_tokens": 4096,
+  "temperature": 0
+}</code></pre>
+
+  <h2 id="retrieval">Embeddings and reranking</h2>
+  <p>Send <code>{"model":"alias-qwen3-4b-embeddings","input":["first passage","second passage"]}</code> to <code>/embeddings</code>. Reassemble <code>data[].embedding</code> in <code>data[].index</code> order. The app may use <code>alias-embeddings</code> for a new index if the primary model is unavailable. Embed queries and their indexed documents with the same model.</p>
+  <p>Send <code>{"model":"alias-qwen3-4b-reranker","query":"opening hours","documents":["Open 9–5","Closed holidays"]}</code> to <code>/rerank</code>. Sort <code>results</code> by descending <code>relevance_score</code> and use each <code>index</code> to select from the original input.</p>
+
+  <h2 id="decisions">CLEF decisions</h2>
+  <p>Send a state string and a <code>questions</code> object keyed by your own question IDs. Every question has <code>type</code> and <code>instructions</code>. For <code>choice</code>, <code>criteria</code> maps option keys to descriptions. For <code>score</code>, it is an ordered array of level names. A <code>noul</code> question needs no criteria.</p>
+  <pre><code>curl --fail-with-body -sS "$API/systemone" \
+  -H "Authorization: Bearer $BLABLADOR_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"alias-clef","state":"The invoice is overdue.","questions":{"late":{"type":"noul","instructions":"Is the invoice overdue?"}}}'</code></pre>
+  <p>Read <code>answers</code> by the original question ID. A <code>noul</code> answer gives the probability of yes in <code>noul</code>. A <code>choice</code> answer supplies the selected key in <code>choice</code>. A <code>score</code> answer supplies the probability-weighted level in <code>score</code>. Use <code>probabilities</code> when present for the distribution across choices or levels.</p>
+
+  <h2 id="room-mapper">Room reconstruction</h2>
+  <p>Send commands as the first text item in the user message. Follow that item with JPEG <code>image_url</code> data URIs when uploading photos. Parse <code>choices[0].message.content</code> a second time as JSON. Keep the same <code>session</code> for all steps in one room.</p>
+  <pre><code>{
+  "model": "alias-visual-geometry",
+  "messages": [{"role":"user","content":[
+    {"type":"text","text":"step session=room-example camera_height_cm=150"},
+    {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,&lt;first photo&gt;"}},
+    {"type":"image_url","image_url":{"url":"data:image/jpeg;base64,&lt;second photo&gt;"}}
+  ]}]
+}</code></pre>
+  <ol>
+    <li>Use <code>step session=…</code> for batches of up to four photos. The apps resize their longest side to at most 1024 px. Add <code>camera_height_cm</code> if known. The response can include a top-down <code>map_png</code>.</li>
+    <li>After submitting at least two photos, send <code>finish session=…</code>. Read <code>parts</code>, <code>ply_bytes</code>, and the optional <code>receipt</code>.</li>
+    <li>Send <code>download session=… part=N</code> for each part, starting at zero. Decode each response’s <code>data</code> and append the bytes in order. Check the final size against <code>ply_bytes</code> when supplied, then save the PLY.</li>
+    <li>After confirming the file is saved, send <code>received session=… receipt=…</code> if a receipt was supplied. A response with <code>deleted: true</code> confirms server cleanup. Keep the receipt until cleanup is confirmed.</li>
+  </ol>
+  <p>Send <code>queue</code> for current queue information. If <code>finish</code> reports that it needs at least two photos, start a fresh session and upload the photos again.</p>
+
+  <h2 id="jobs">Molecular job lifecycle</h2>
+  <p>The clients use <code>alias-esmfold2</code>, <code>alias-bioemu2</code>, <code>alias-rfdiffusion3</code>, <code>alias-bindcraft</code>, and <code>alias-proteina-complexa</code>. Each action uses <code>POST /v1/responses</code> with <code>stream: false</code> and an <code>input</code> string containing serialized JSON.</p>
+  <pre><code>curl --fail-with-body -sS "$API/responses" \
+  -H "Authorization: Bearer $BLABLADOR_API_KEY" \
+  -H 'Content-Type: application/json' \
+  -d '{"model":"alias-esmfold2","stream":false,"input":"{\"action\":\"queue\"}"}'</code></pre>
+  <p>Read <code>molecular_job</code>, or parse the JSON string at <code>output[0].content[0].text</code> when that object is absent. The job’s <code>status</code> determines whether the computation finished. Keep the returned <code>id</code> and reuse it as <code>job_id</code> on later requests.</p>
+  <ul>
+    <li><code>submit</code> takes a client-generated <code>request_id</code> and model-specific <code>parameters</code>. After an ambiguous submission, repeat the same request ID and parameters to recover the original job.</li>
+    <li><code>status</code> and <code>cancel</code> take <code>job_id</code>. Poll no faster than the greater of 10 seconds and <code>poll_after_seconds</code>. A cancel request can race with completion. Treat queue position as ordering information.</li>
+    <li><code>artifact</code> takes <code>job_id</code>, a byte <code>offset</code> starting at zero, and a requested <code>length</code> of up to 1,048,576 bytes. Decode <code>data_base64</code>, append it, and advance by the decoded byte count until you reach <code>total_bytes</code>. Retry transient failures at the same offset.</li>
+  </ul>
+  <p>Download the ZIP promptly after completion. Clients use the returned <code>retention_seconds</code> when available and otherwise assume 48 hours after the job finishes. For a failed job, display its returned <code>stage</code>, <code>message</code>, or <code>error</code> when present.</p>
+</main>
+</body>
+</html>
