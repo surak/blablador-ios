@@ -838,11 +838,6 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
-            if ui.button("Attach").on_hover_text("Add PDFs, text files or pictures").clicked() {
-                if let Some(paths) = rfd::FileDialog::new().pick_files() {
-                    self.attach(paths);
-                }
-            }
             let button_width = 70.0;
             // Focus the composer whenever nothing else has focus and the window itself is focused, and before it
             // reads this frame's keys: taking focus every frame stole it from other fields, focusing before Windows
@@ -853,21 +848,41 @@ impl App {
             if window_focused && nothing_focused && self.approvals.is_empty() && !self.show_settings {
                 ui.memory_mut(|m| m.request_focus(editor_id));
             }
-            let editor = egui::TextEdit::multiline(&mut self.input)
-                .id(editor_id)
-                .hint_text("Message Blablador")
-                .desired_rows(2)
-                .desired_width(ui.available_width() - button_width - 8.0);
-            ui.add(editor);
-            if busy {
-                if ui.add_sized([button_width, 32.0], egui::Button::new("Stop")).clicked() {
-                    if let Some(id) = self.current {
-                        self.stop(id);
+            // The box grows with what is in it up to COMPOSER_MAX_ROWS lines and scrolls inside itself after
+            // that, keeping the caret in view, as the composer does on iOS and Android.
+            let row = ui.text_style_height(&egui::TextStyle::Body);
+            let gap = ui.spacing().item_spacing.x;
+            let text_width = (ui.available_width() - 2.0 * button_width - 2.0 * gap).max(80.0);
+            let lines = wrapped_lines(ui, &self.input, text_width - TEXT_MARGIN * 2.0 - SCROLLBAR);
+            let height = lines.min(COMPOSER_MAX_ROWS) as f32 * row + 2.0 * TEXT_MARGIN;
+            ui.allocate_ui_with_layout(egui::vec2(button_width, height), egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                if ui.button("Attach").on_hover_text("Add PDFs, text files or pictures").clicked() {
+                    if let Some(paths) = rfd::FileDialog::new().pick_files() {
+                        self.attach(paths);
                     }
                 }
-            } else if ui.add_sized([button_width, 32.0], egui::Button::new("Send")).clicked() || enter {
-                self.send();
-            }
+            });
+            ui.allocate_ui_with_layout(egui::vec2(text_width, height), egui::Layout::top_down(egui::Align::Min), |ui| {
+                egui::ScrollArea::vertical().max_height(height).auto_shrink([false, false]).stick_to_bottom(true)
+                    .show(ui, |ui| {
+                        ui.add(egui::TextEdit::multiline(&mut self.input)
+                            .id(editor_id)
+                            .hint_text("Message Blablador")
+                            .desired_rows(lines.min(COMPOSER_MAX_ROWS))
+                            .desired_width(f32::INFINITY));
+                    });
+            });
+            ui.allocate_ui_with_layout(egui::vec2(button_width, height), egui::Layout::bottom_up(egui::Align::Center), |ui| {
+                if busy {
+                    if ui.add_sized([button_width, 32.0], egui::Button::new("Stop")).clicked() {
+                        if let Some(id) = self.current {
+                            self.stop(id);
+                        }
+                    }
+                } else if ui.add_sized([button_width, 32.0], egui::Button::new("Send")).clicked() || enter {
+                    self.send();
+                }
+            });
         });
         ui.add_space(6.0);
     }
@@ -1310,6 +1325,20 @@ impl eframe::App for App {
     }
 }
 
+/// Lines the message box grows with before it scrolls inside itself.
+const COMPOSER_MAX_ROWS: usize = 6;
+
+/// A `TextEdit` insets its text by 2 points on every side, and a scroll bar takes about this much.
+const TEXT_MARGIN: f32 = 2.0;
+const SCROLLBAR: f32 = 10.0;
+
+/// How many rows the message box *would* take for this text at this width, at least one.
+fn wrapped_lines(ui: &egui::Ui, text: &str, width: f32) -> usize {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let galley = ui.fonts(|f| f.layout(text.to_owned(), font, ui.visuals().text_color(), width.max(40.0)));
+    galley.rows.len().max(1)
+}
+
 /// An attached picture's text until the vision model has described it.
 const PICTURE_PENDING: &str = "(looking at the picture…)";
 
@@ -1334,4 +1363,34 @@ fn add_system_fonts(ctx: &egui::Context) {
         }
     }
     ctx.set_fonts(fonts);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Lays the text out at `width` and counts the rows, as the composer does while it decides its height.
+    fn rows(text: &str, width: f32) -> usize {
+        let ctx = egui::Context::default();
+        let mut rows = 0;
+        let _ = ctx.run(Default::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| rows = wrapped_lines(ui, text, width));
+        });
+        rows
+    }
+
+    #[test]
+    fn the_composer_grows_with_its_text_and_stops_at_six_lines() {
+        assert_eq!(rows("", 400.0), 1);
+        assert_eq!(rows("one\ntwo\nthree", 400.0), 3);
+        // Long wrapped prose takes more than one row, which is what the cap counts.
+        let prose = "word ".repeat(200);
+        assert!(rows(&prose, 400.0) > COMPOSER_MAX_ROWS, "wrapped text should overflow six rows");
+        // The height stops growing at the cap, so the field scrolls instead of eating the conversation.
+        let row = 14.0;
+        let height = |lines: usize| lines.min(COMPOSER_MAX_ROWS) as f32 * row + 2.0 * TEXT_MARGIN;
+        assert_eq!(height(1), row + 4.0);
+        assert_eq!(height(COMPOSER_MAX_ROWS), 6.0 * row + 4.0);
+        assert_eq!(height(40), 6.0 * row + 4.0);
+    }
 }

@@ -836,9 +836,8 @@ private struct ComposerView: View {
     /// Something picked in the panel that opens another sheet once the panel has closed.
     @State private var pendingAction: ToolsPanel.Action?
 
-    /// Height of the text in the field; above `maxFieldHeight` (about ten lines) it scrolls.
-    @State private var fieldHeight: CGFloat = 40
-    private static let maxFieldHeight: CGFloat = 230
+    /// Lines the field grows with; beyond that it scrolls inside itself.
+    private static let maxLines = 6
 
     /// An "@name" being typed at the end of the draft.
     private static let mentionReference = #"(^|\s)@[^\s@]*$"#
@@ -946,24 +945,17 @@ private struct ComposerView: View {
                 .accessibilityLabel("Attach and tools")
                 .help("Attach and tools")
 
-                // The field grows with the text up to `maxFieldHeight`, then scrolls (the end stays in view).
-                ScrollView(.vertical) {
-                    TextField(placeholder, text: $draft, axis: .vertical)
-                        .textFieldStyle(.plain)
-                        .scaledFont(.body)
-                        .focused(focused)
-                        .padding(.vertical, 10)
-                        .padding(.leading, 4)
-                        .onSubmit { if canSend { onSend() } }
-                        .lineLimit(1...)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .composerReturnKey(send: onSend, canSend: { canSend }, draft: $draft)
-                        .background(GeometryReader { Color.clear.preference(key: FieldHeight.self, value: $0.size.height) })
-                }
-                .frame(height: min(fieldHeight, Self.maxFieldHeight))
-                .defaultScrollAnchor(.bottom)
-                .scrollIndicators(fieldHeight > Self.maxFieldHeight ? .automatic : .hidden)
-                .onPreferenceChange(FieldHeight.self) { fieldHeight = $0 }
+                // The field grows with the text up to six lines, then scrolls inside itself (the end stays in view).
+                TextField(placeholder, text: $draft, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .scaledFont(.body)
+                    .focused(focused)
+                    .padding(.vertical, 10)
+                    .padding(.leading, 4)
+                    .onSubmit { if canSend { onSend() } }
+                    .lineLimit(1...Self.maxLines)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .composerReturnKey(send: onSend, canSend: { canSend }, draft: $draft)
 
                 Button {
                     speech.toggle()
@@ -1742,11 +1734,6 @@ private struct QueuedMessageRow: View {
         .padding(.horizontal, 12)
         .padding(.bottom, 4)
     }
-}
-
-private struct FieldHeight: PreferenceKey {
-    static let defaultValue: CGFloat = 40
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) { value = nextValue() }
 }
 
 /// Cheerful, short and a little potato: a greeting for each part of the day. No commas inside, since the name follows

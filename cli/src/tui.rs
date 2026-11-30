@@ -1197,6 +1197,14 @@ fn input_layout(input: &[char], width: usize) -> Vec<(usize, usize)> {
     pos
 }
 
+/// Rows the input box takes: one per line of text, up to `INPUT_MAX_ROWS`, after which it scrolls.
+fn input_height(input: &[char], width: usize) -> u16 {
+    input_lines(input, width).len().clamp(1, INPUT_MAX_ROWS) as u16
+}
+
+/// Lines the input box grows with before it scrolls, as the composer does in the apps.
+const INPUT_MAX_ROWS: usize = 6;
+
 fn input_lines(input: &[char], width: usize) -> Vec<String> {
     let layout = input_layout(input, width);
     let rows = layout.last().map(|p| p.0 + 1).unwrap_or(1);
@@ -1216,7 +1224,7 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
     let dim = Style::default().fg(Color::DarkGray);
     let mut hits = Hits::default();
     let inner_width = area.width.saturating_sub(4).max(4) as usize;
-    let input_rows = input_lines(&s.input, inner_width).len().clamp(1, 8) as u16;
+    let input_rows = input_height(&s.input, inner_width);
 
     let mut bottom: Vec<(u16, &str)> = Vec::new();
     let status_h = if s.busy || s.toast.is_some() { 1 } else { 0 };
@@ -2249,6 +2257,18 @@ mod tests {
     fn base64_matches() {
         assert_eq!(base64(b"bla"), "Ymxh");
         assert_eq!(base64(b"bl"), "Ymw=");
+    }
+
+    #[test]
+    fn the_input_box_grows_with_its_text_and_stops_at_six_lines() {
+        let width = 40;
+        assert_eq!(input_height(&[], width), 1);
+        assert_eq!(input_height(&"one\ntwo\nthree".chars().collect::<Vec<_>>(), width), 3);
+        let many: Vec<char> = std::iter::repeat("line\n").take(30).flat_map(|s| s.chars()).collect();
+        assert_eq!(input_height(&many, width), INPUT_MAX_ROWS as u16, "no taller than six lines");
+        // Wrapped prose counts by rows too, not by newlines.
+        let prose: Vec<char> = "word ".repeat(200).chars().collect();
+        assert_eq!(input_height(&prose, width), INPUT_MAX_ROWS as u16);
     }
 
     #[test]
