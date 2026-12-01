@@ -2230,6 +2230,12 @@ impl eframe::App for App {
     }
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        // Ready to type as soon as the app opens: the window asks the system for the keyboard on its first frame,
+        // and the composer takes it once the window has it (below, in the composer). Without this a window that
+        // opened behind another, or before the system made it active, waited for a click.
+        if ctx.cumulative_pass_nr() == 0 {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+        }
         self.handle_events();
         self.follow_sound(ctx);
         // A mode belongs to the chat it was chosen in; another chat starts in Text.

@@ -228,9 +228,24 @@ fun ChatScreen(vm: ChatViewModel) {
 
     // A greeting name the first lookup could not fetch (started offline) is tried again when the app comes back.
     val lifecycle = LocalLifecycleOwner.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     DisposableEffect(lifecycle) {
         val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
-            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) vm.refreshName()
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                vm.refreshName()
+                // Ready to type: the composer has the focus and the keyboard is up as soon as the app opens or comes
+                // back. A request made before the field is laid out throws or is dropped, so it is made again for
+                // a moment.
+                scope.launch {
+                    for (attempt in 0 until 10) {
+                        if (runCatching { focus.requestFocus() }.isSuccess) {
+                            keyboard?.show()
+                            break
+                        }
+                        kotlinx.coroutines.delay(150)
+                    }
+                }
+            }
         }
         lifecycle.lifecycle.addObserver(observer)
         onDispose { lifecycle.lifecycle.removeObserver(observer) }
