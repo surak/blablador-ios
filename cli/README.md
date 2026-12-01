@@ -12,8 +12,8 @@ bla -c                               # continue the last session in this folder
 It starts in under 10 ms, is a single 2–3 MB binary with no runtime, and uses no `unsafe` code. Like
 [pi](https://pi.dev) it starts small: four tools (read, write, edit, bash) and a short system prompt.
 Like [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), everything else is a plugin,
-the model provider and those four tools included. From [Claude Code](https://docs.anthropic.com/en/docs/claude-code)
-it takes permission rules and modes, hooks, AGENTS.md/CLAUDE.md, skills, `@file` and print/JSON modes;
+the model provider and those four tools included. From the coding agents people already use
+it takes permission rules and modes, hooks, AGENTS.md instruction files, skills, `@file` and print/JSON modes;
 from [Hermes Agent](https://github.com/NousResearch/hermes-agent) a frozen memory and skills it writes
 itself. Its memory is the Blablador apps' memory: what you tell the app, bla knows, and the other way round.
 
@@ -99,8 +99,8 @@ at a time, Option-Delete deletes a word, Ctrl-A/Ctrl-E go to the start and end o
 answer is written: messages wait their turn above the input. Esc stops the answer; Ctrl-C twice quits.
 
 The line under the input shows the model, the thinking effort, the tokens (`in`: the last request, so how full the
-context is; `out`: everything written this session), what that would cost at Claude's most expensive standard rate
-(`≈$0.42 at Claude Fable 5`, $10/$50 per million tokens — Blablador itself is free, the number is a reference),
+context is; `out`: everything written this session), what that would cost at a commercial frontier model's standard rate
+(`≈$0.42 at commercial rates`, $10/$50 per million tokens — Blablador itself is free, the number is a reference),
 and the folder.
 
 In a chat: `/help` lists the commands (`/new`, `/resume`, `/login` (a new key without leaving the chat; used at once), `/model`, `/effort`, `/decide` (asks the decision model alias-clef a few questions, one simple step at a time: the situation, each question and whether it is yes/no, a choice or a score; Enter on an empty line sends), `/mode`, `/compact`, `/undo`,
@@ -187,7 +187,7 @@ check each finding before acting on it.
 
 ## Permissions
 
-bla asks less than it used to, and about the same as Claude Code with edits accepted. Reads and changes inside
+bla asks less than it used to, and about the same as other coding agents with edits accepted. Reads and changes inside
 the working directory don't ask: every turn is checkpointed, so `/undo` takes changes back. Commands that only
 look (`ls`, `rg`, `find`, `git status`…), even joined by pipes, `&&` and `;`, don't ask either, as long as they
 don't redirect, substitute or reach outside the folder. Other commands ask: yes, always, or no.
@@ -221,7 +221,7 @@ Rules in `settings.json` come first: deny, then ask, then allow.
 ```
 
 `tool(pattern)` matches the command for bash and the path for file tools (`*` within a folder, `**` across
-folders; a bare name matches in any folder). Claude Code's spelling (`Bash(npm run test:*)`, `Write`, `MultiEdit`)
+folders; a bare name matches in any folder). The spelling other agents use (`Bash(npm run test:*)`, `Write`, `MultiEdit`)
 works too.
 
 - **Allow rules** only apply to a single command: `cargo test && curl … | sh` asks even with `bash(cargo test*)`
@@ -267,10 +267,10 @@ Everything lives in `~/.bla` (or `BLA_HOME`): `settings.json`, `sessions/`, `ski
 |---|---|
 | openai | the model provider: streaming chat completions with tools, for any OpenAI-compatible endpoint |
 | core-tools | read, write, edit, bash |
-| context | `AGENTS.md` or `CLAUDE.md` from `~/.bla` and every folder from the project root down, the git branch, `@file` |
+| context | `AGENTS.md` (or another agent's instruction file of the same kind) from `~/.bla` and every folder from the project root down, the git branch, `@file` |
 | permissions | rules and modes, `/mode` |
-| hooks | shell hooks in Claude Code's format |
-| skills | `SKILL.md` skills from `~/.bla/skills`, `~/.claude/skills`, `~/.agents/skills` (and the project's, when trusted); the agent saves new ones; `/skills`, `/<skill> task` |
+| hooks | shell hooks in the common agent hook format |
+| skills | `SKILL.md` skills from `~/.bla/skills`, `~/.agents/skills` and other agents' skill folders (and the project's, when trusted); the agent saves new ones; `/skills`, `/<skill> task` |
 | memory | the long-term memory shared with the Blablador apps (on the Mac through the app, `Blablador --memory`; on Linux and Windows the desktop app's encrypted `memories.json`), frozen into each session's prompt; `/memory`, and `/memory forget all` deletes every fact, in the apps too. Facts in the old `~/.bla/memory` are moved over once |
 | checkpoints | `/undo` |
 | compaction | summarises long conversations; `/compact` |
@@ -281,7 +281,7 @@ Everything lives in `~/.bla` (or `BLA_HOME`): `settings.json`, `sessions/`, `ski
 | swarm | `/swarm TASK`: the chat coordinates named workers (`@parser`, `@fix-1`…, `@fix` reaches the group) and a verifier per 2–4 of them on one board (`~/.bla/swarms/<id>/board.jsonl`); idle workers sleep for free, each runs `bla --json` in its own resumed session, optionally in its own git worktree (branch `swarm/<id>/<name>`). Members run on deepseek-v4.1-flash-at-hzdr and fall back by role when it fails: alias-code for editors, alias-large for verifiers and read-only ones, then alias-huge and alias-fast. At most 8 members. `/swarm board`, `/swarm tell NAME TEXT`, `/swarm stop`; `bla swarm [ID]` in another terminal shows every member side by side, live |
 | processes | `bash_background`, `bash_output`, `bash_kill` for dev servers, watchers and long builds; `/jobs` |
 | plan | `update_plan` checklists; `/goal TEXT` keeps bla working until the goal is reached and verified (`/goal clear` ends it), with `goalMaxSteps` model requests rather than `maxSteps` |
-| mcp | MCP servers in Claude Code's `mcpServers` format from `~/.bla/mcp.json` (and a trusted project's `.mcp.json`), stdio or Streamable HTTP; tools appear as `server__tool`; `/mcp` |
+| mcp | MCP servers in the usual `mcpServers` format from `~/.bla/mcp.json` (and a trusted project's `.mcp.json`), stdio or Streamable HTTP; tools appear as `server__tool`; `/mcp` |
 
 Anything else is an external plugin: a program in any language that speaks JSON-RPC over stdin and stdout. It
 can add tools and commands, and hook into the system prompt, your messages, every tool call (allow, ask, deny or
@@ -290,7 +290,7 @@ key. See [PLUGINS.md](PLUGINS.md) and the example in [examples/plugins/guard](ex
 
 ## Hooks
 
-Hooks use Claude Code's format, so its hook scripts work as they are:
+Hooks use the common agent hook format, so existing hook scripts work as they are:
 
 ```json
 "hooks": {

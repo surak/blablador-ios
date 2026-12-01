@@ -14,7 +14,7 @@ pub struct Reference {
     pub output: f64,
 }
 
-pub const REFERENCE: Reference = Reference { name: "Claude Fable 5", input: 10.0, output: 50.0 };
+pub const REFERENCE: Reference = Reference { name: "commercial rates", input: 10.0, output: 50.0 };
 
 /// What `input` + `output` tokens cost in US dollars at [`REFERENCE`]'s rates.
 pub fn usd(input: u64, output: u64) -> f64 {

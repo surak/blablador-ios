@@ -1508,7 +1508,7 @@ fn tokens(n: u64) -> String {
 
 // ---------- Input ----------
 
-/// The line under the input: model, effort, tokens, what they would cost at Claude's price, and the folder.
+/// The line under the input: model, effort, tokens, what they would cost at commercial rates, and the folder.
 /// The cost only appears once there are tokens to count.
 fn status(info: &Info) -> String {
     let mut parts = vec![info.model.clone()];
@@ -2351,7 +2351,7 @@ mod tests {
         assert!(!fresh.contains('$'), "nothing spent, no price: {fresh}");
         let used = status(&info(150_000, 20_000));
         assert!(used.contains("150.0k tokens in · 20.0k out"), "{used}");
-        assert!(used.contains("≈$2.50 at Claude Fable 5"), "{used}");
+        assert!(used.contains("≈$2.50 at commercial rates"), "{used}");
         assert!(used.ends_with("~/code"), "{used}");
         // The hint that used to sit on the right is gone.
         assert!(!used.contains("wheel") && !used.contains("drag") && !used.contains("click"), "{used}");
