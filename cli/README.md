@@ -173,9 +173,16 @@ bla audit --roster                 # the models, which are online, how each has 
 bla audit --resume 20261201-140708-1a2b   # carry on after Ctrl-C
 ```
 
+The report ends with **Fix it all**: one prompt to paste into Claude Code that fixes every finding, with a plan one of
+the models wrote from the code (shared causes fixed once, in an order that breaks nothing); it is also saved as
+`fix-prompt.md`. What each model answered is kept but hidden; `-t` prints it. Starting an audit while another is
+running shows that one instead (`bla audit --attach` does just that), and `bla audit --stop` stops it, wherever it
+was started.
+
 semgrep, gitleaks and osv-scanner are used for leads when installed (`--no-scanners` skips them). Reports, state
 and each model job's transcript are in `~/.bla/audits/<id>/`. In a chat, `/audit` starts one in the background:
-`/jobs` shows its output and the status line its progress. Language models miss things and invent things, so
+its steps appear in the chat as they happen, each model's answer as a folded block (click to show), and `/audit`
+while one runs follows it; `/audit stop` and `/audit resume` work from the chat too. Language models miss things and invent things, so
 check each finding before acting on it.
 
 ## Permissions
