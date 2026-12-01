@@ -9,8 +9,9 @@ Forschungszentrum Jülich (`https://api.blablador.fz-juelich.de/v1`).
 | Android 8.0+ (Kotlin, Compose) | [`android/`](android) — see [android/README.md](android/README.md) | [Latest release](https://github.com/surak/blablador-ios/releases/latest): `Blablador-<version>-android.apk` |
 | Windows, Linux, Raspberry Pi, Mac (Rust, egui) | [`desktop/`](desktop) — see [desktop/README.md](desktop/README.md) | [Latest release](https://github.com/surak/blablador-ios/releases/latest): `Blablador-<version>-windows-x86_64.zip`, `Blablador-<version>-linux-x86_64.tar.gz`, `Blablador-<version>-linux-arm64.tar.gz` (Raspberry Pi OS 64-bit), `Blablador-<version>-macos-arm64-desktop.tar.gz` |
 
-The Android app has the same features as the Apple apps except agent mode, which is Mac only. The Windows/Linux app is a
-smaller client: chat, thinking effort, web search, memory, attachments, knowledge bases and approved shell commands.
+iPhone, iPad and Android have everything the Mac app has except work on your code (agent mode and the security audit),
+which needs a computer. The Windows/Linux app has chat, thinking effort, web search, memory, attachments, knowledge
+bases, approved shell commands, the 3D room, proteins and the security audit, but not yet voice, images or video.
 
 ## Overview
 
@@ -83,7 +84,7 @@ Blablador/                    # an Xcode project: iOS, iPadOS and macOS
 └── Blablador.xcodeproj/      # Xcode project (project.yml for xcodegen)
 
 android/                      # Kotlin, Jetpack Compose — same features, no agent mode
-desktop/                      # Rust, egui — a smaller client
+desktop/                      # Rust, egui — Windows, Linux, Raspberry Pi
 cli/                          # bla, the coding agent, in Rust
 shared/                       # the model table bla and the desktop app read
 docs/                         # the website
