@@ -357,6 +357,10 @@ fn audit(o: Options, cwd: &Path) -> Result<(), String> {
     write_report(&s, o.out.as_deref())
 }
 
+/// Whether this chat shows audits: only once it asked, with `/audit` (starting, resuming or attaching to one), so
+/// an audit doesn't fill every open chat. `/audit hide` turns it off again.
+pub static FOLLOWING: AtomicBool = AtomicBool::new(false);
+
 /// Set by `--json`: the apps read stdout as JSON lines instead of the text meant for a terminal.
 static JSON: AtomicBool = AtomicBool::new(false);
 /// Set by `-t`: each model's answer is printed in the terminal. The apps always get them (as `output` lines) and

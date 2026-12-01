@@ -305,6 +305,10 @@ impl Plugin for Processes {
             }
             "audit" => Some((|| {
                 let arg = args.trim();
+                if arg == "hide" {
+                    crate::audit::FOLLOWING.store(false, std::sync::atomic::Ordering::Relaxed);
+                    return Ok(CommandResult::Output("Audits no longer show in this chat; /audit attach shows the running one again.".into()));
+                }
                 if arg == "stop" {
                     return Ok(CommandResult::Output(match crate::audit::stop_running() {
                         Some(id) => format!("Stopping audit {id} after the jobs in flight; /audit resume carries it on."),
@@ -314,8 +318,12 @@ impl Plugin for Processes {
                 // A running audit, from this chat, another one, a terminal or an app, is shown here, not started again:
                 // its steps appear as they come, and each model's answer folded like thinking.
                 if self.jobs.is_running("audit") || crate::audit::running().is_some() {
+                    crate::audit::FOLLOWING.store(true, std::sync::atomic::Ordering::Relaxed);
                     let what = crate::audit::running().map(|(id, target)| format!(" ({id}, of {target})")).unwrap_or_default();
-                    return Ok(CommandResult::Output(format!("An audit is already running{what}: its steps show here as they come. /audit stop stops it.")));
+                    return Ok(CommandResult::Output(format!("An audit is already running{what}: its steps show here as they come. /audit hide hides it, /audit stop stops it.")));
+                }
+                if arg == "attach" {
+                    return Ok(CommandResult::Output("No audit is running.".into()));
                 }
                 let args = if arg == "resume" {
                     let (id, target) = crate::audit::last_unfinished().ok_or("There is no stopped audit to carry on.")?;
@@ -326,6 +334,7 @@ impl Plugin for Processes {
                 let me = crate::util::own_exe().ok_or("Can't find bla's own program to start the audit from.")?;
                 let quoted = format!("'{}'", me.to_string_lossy().replace('\'', "'\\''"));
                 let id = self.jobs.start(&format!("{quoted} audit {}", args), Some("audit"), &ctx.session.cwd)?;
+                crate::audit::FOLLOWING.store(true, std::sync::atomic::Ordering::Relaxed);
                 Ok(CommandResult::Output(format!(
                     "The audit runs as job {id}: its steps show here as they come, and what each model answered is folded like thinking (click to show)."
                 )))
