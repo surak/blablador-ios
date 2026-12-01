@@ -59,6 +59,11 @@ jobs:
         run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libgtk-3-dev libdbus-1-dev libasound2-dev pkg-config
       - run: cargo test --release
       - run: cargo build --release --target ${{ matrix.target }}
+      # bla goes into every desktop archive: people get the command line with the app, and the app's security audit
+      # runs the bla it finds next to itself.
+      - name: bla for the same platform
+        working-directory: cli
+        run: cargo build --release --target ${{ matrix.target }}
       - name: The app opens its window (no GPU here, as on many office PCs)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -103,10 +108,12 @@ jobs:
           mkdir "$name"
           if [ "$RUNNER_OS" = Windows ]; then
             cp target/${{ matrix.target }}/release/blablador.exe "$name/Blablador.exe"
+            cp ../cli/target/${{ matrix.target }}/release/bla.exe "$name/bla.exe"
             7z a "$name.zip" "$name" >/dev/null
             echo "file=$name.zip" >> "$GITHUB_OUTPUT"
           else
             cp target/${{ matrix.target }}/release/blablador "$name/blablador"
+            cp ../cli/target/${{ matrix.target }}/release/bla "$name/bla"
             tar czf "$name.tar.gz" "$name"
             echo "file=$name.tar.gz" >> "$GITHUB_OUTPUT"
           fi
