@@ -27,6 +27,8 @@ struct Shared {
     report: Option<(String, String)>,
     stopped: bool,
     error: Option<String>,
+    /// What each model answered, as (model · job, text): shown folded away, like a reply's thinking.
+    outputs: Vec<(String, String)>,
     /// Goes up with every change, so the chat rewrites the answer only when there is something new.
     version: u64,
 }
@@ -52,6 +54,10 @@ fn apply(s: &mut Shared, line: &str) {
         "error" => s.error = Some(text()),
         "done" => s.report = Some((v["markdown"].as_str().unwrap_or_default().to_string(), v["report"].as_str().unwrap_or_default().to_string())),
         "stopped" => s.stopped = true,
+        "output" => s.outputs.push((
+            format!("{} · {}", v["model"].as_str().unwrap_or_default(), v["label"].as_str().unwrap_or_default()),
+            v["text"].as_str().unwrap_or_default().trim().to_string(),
+        )),
         _ => return,
     }
     s.version += 1;
@@ -59,9 +65,11 @@ fn apply(s: &mut Shared, line: &str) {
 
 /// The answer in the chat: the steps so far while it runs, then the report.
 fn render(s: &Shared) -> String {
+    // Phases as paragraphs of their own, the rest as bullets: Markdown runs a bold line into the bullet before it
+    // unless blank lines part them.
     let steps: Vec<String> = s.events.iter().map(|e| {
         let e = e.trim();
-        if e.starts_with("Audit ") { format!("**{e}**") } else { format!("- {e}") }
+        if e.starts_with("Audit ") || e.starts_with("Models checking") { format!("\n**{e}**\n") } else { format!("- {e}") }
     }).collect();
     let mut out = String::new();
     if let Some((markdown, path)) = &s.report {
@@ -85,6 +93,38 @@ fn render(s: &Shared) -> String {
         out.push_str(&format!("\n\n**The audit failed:** {e}"));
     }
     out
+}
+
+/// The models' answers, for the reply's thinking section.
+fn trace(s: &Shared) -> String {
+    s.outputs.iter().map(|(title, text)| format!("**{title}**\n\n{text}")).collect::<Vec<_>>().join("\n\n---\n\n")
+}
+
+/// Whether a process is alive, so a lock left by a crash is not taken for a running audit.
+fn alive(pid: u32) -> bool {
+    #[cfg(unix)]
+    let probe = Command::new("kill").args(["-0", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success());
+    #[cfg(windows)]
+    let probe = {
+        use std::os::windows::process::CommandExt;
+        Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).creation_flags(0x0800_0000).output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()))
+    };
+    probe.unwrap_or(false)
+}
+
+/// The audit running now, wherever it was started (a terminal, another app, before this one was opened): its
+/// folder. One runs at a time.
+pub fn running_elsewhere() -> Option<PathBuf> {
+    let home = bla_home();
+    for e in std::fs::read_dir(home.join("audits")).ok()?.flatten() {
+        let Some(pid) = std::fs::read_to_string(e.path().join("running")).ok().and_then(|t| t.trim().parse::<u32>().ok()) else { continue };
+        if alive(pid) {
+            let state: Value = std::fs::read_to_string(e.path().join("state.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+            return Some(PathBuf::from(state["target"].as_str().unwrap_or_default()));
+        }
+    }
+    None
 }
 
 /// Where bla keeps its audits: BLA_HOME, else ~/.bla.
@@ -133,10 +173,10 @@ impl Audit {
         self.shared.lock().unwrap().running
     }
 
-    /// The answer as it stands, its version, and whether the audit has ended.
-    pub fn answer(&self) -> (String, u64, bool) {
+    /// The answer as it stands, the models' answers for its thinking section, its version, and whether it ended.
+    pub fn answer(&self) -> (String, String, u64, bool) {
         let s = self.shared.lock().unwrap();
-        (render(&s), s.version, !s.running)
+        (render(&s), trace(&s), s.version, !s.running)
     }
 
     pub fn folder(&self) -> Option<&Path> {
@@ -161,6 +201,11 @@ impl Audit {
         self.launch(ctx, api, folder, None);
     }
 
+    /// Follows the audit running elsewhere, from its first step to its report.
+    pub fn attach(&mut self, ctx: &egui::Context, api: &Api, folder: PathBuf) {
+        self.launch(ctx, api, folder, Some(String::new()));
+    }
+
     pub fn resume(&mut self, ctx: &egui::Context, api: &Api) {
         let (id, folder) = (self.shared.lock().unwrap().id.clone(), self.folder.clone());
         if let (Some(id), Some(folder)) = (id, folder) {
@@ -170,7 +215,7 @@ impl Audit {
 
     fn launch(&mut self, ctx: &egui::Context, api: &Api, folder: PathBuf, resume: Option<String>) {
         // A resumed audit keeps the steps it had shown, so the answer reads on from where it stopped.
-        let events = if resume.is_some() { std::mem::take(&mut self.shared.lock().unwrap().events) } else { Vec::new() };
+        let events = if resume.as_deref().is_some_and(|r| !r.is_empty()) { std::mem::take(&mut self.shared.lock().unwrap().events) } else { Vec::new() };
         *self.shared.lock().unwrap() = Shared { running: true, events, version: 1, ..Default::default() };
         self.folder = Some(folder.clone());
         let fail = |shared: &Arc<Mutex<Shared>>, text: String| {
@@ -185,7 +230,9 @@ impl Audit {
         };
         let mut cmd = Command::new(bla);
         cmd.arg("audit");
-        match &resume {
+        // Some("") follows the running audit; Some(id) carries that one on.
+        match resume.as_deref() {
+            Some("") => cmd.arg("--attach"),
             Some(id) => cmd.args(["--resume", id]),
             None => cmd.arg(&folder),
         };
@@ -249,21 +296,18 @@ impl Audit {
         });
     }
 
-    /// Stops after the jobs that are running (bla saves after each one), so `/audit resume` carries on from there.
+    /// Asks the running audit to stop after the jobs in flight (bla saves after each one), with `bla audit --stop`,
+    /// which reaches it also when this app only follows it; `/audit resume` carries it on.
     pub fn stop(&self) {
-        let Some(pid) = self.shared.lock().unwrap().pid else { return };
-        #[cfg(unix)]
-        let _ = Command::new("kill").args(["-INT", &pid.to_string()]).status();
-        // Windows has no Ctrl-C to send to a windowless child; bla's state is saved after every job, so stopping
-        // it outright loses only the jobs in flight.
+        let Some(bla) = find_bla() else { return };
+        let mut cmd = Command::new(bla);
+        cmd.args(["audit", "--stop"]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
-            let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).creation_flags(0x0800_0000).status();
-            let mut s = self.shared.lock().unwrap();
-            s.stopped = true;
-            s.version += 1;
+            cmd.creation_flags(0x0800_0000);
         }
+        let _ = cmd.spawn();
     }
 }
 
@@ -293,10 +337,14 @@ mod tests {
         apply(&mut s, r#"{"type":"event","text":"  F1 high: SQL injection at db.py:3 (found by m1)"}"#);
         apply(&mut s, r#"{"type":"progress","text":"hunting 3/6","phase":2}"#);
         let text = render(&s);
-        assert!(text.contains("**Audit 2/5: 6 hunting jobs**") && text.contains("- F1 high: SQL injection") && text.contains("_hunting 3/6…_"), "{text}");
+        assert!(text.contains("\n**Audit 2/5: 6 hunting jobs**\n") && text.contains("- F1 high: SQL injection") && text.contains("_hunting 3/6…_"), "{text}");
         assert_eq!(s.version, 4);
+        apply(&mut s, r#"{"type":"output","label":"src (injection)","model":"m1","text":"No findings."}"#);
+        assert!(!render(&s).contains("No findings."), "model answers stay out of the reply");
+        assert_eq!(trace(&s), "**m1 · src (injection)**\n\nNo findings.");
+        let version = s.version;
         apply(&mut s, "not json");
-        assert_eq!(s.version, 4, "noise changes nothing");
+        assert_eq!(s.version, version, "noise changes nothing");
 
         apply(&mut s, r##"{"type":"done","report":"/r.md","markdown":"# Security audit of shop"}"##);
         s.running = false;

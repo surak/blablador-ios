@@ -546,7 +546,10 @@ struct ChatView: View {
     private func send() {
         guard Date().timeIntervalSince(shareArrived) > 1 else { return }
         if speech.isRecording { speech.stop() }
+#if os(iOS)
+        // Hides the phone's keyboard. On the Mac the box keeps the keyboard: typing on, or Up to edit, needs it.
         inputFocused = false
+#endif
         let text = draft
         lastRequest = text
         let images = attachments
@@ -1023,21 +1026,23 @@ private struct ComposerView: View {
                     .fixedSize(horizontal: false, vertical: true)
                     .composerReturnKey(send: submit, canSend: { canSend }, draft: $draft)
 #if os(macOS)
-                    .onKeyPress(keys: [.upArrow], phases: .down) { press in
-                        // Arrow keys carry the numeric-pad and function flags on the Mac: only real modifiers count.
-                        guard draft.isEmpty, press.modifiers.intersection([.shift, .control, .option, .command]).isEmpty, !store.isStreaming,
-                              let last = store.current?.messages.last(where: { $0.role == .user && !$0.content.isEmpty })
-                        else { return .ignored }
-                        editingID = last.id
-                        draft = last.content
-                        return .handled
-                    }
-                    .onKeyPress(.escape) {
-                        guard editingID != nil else { return .ignored }
-                        editingID = nil
-                        draft = ""
-                        return .handled
-                    }
+                    // Up and Esc are caught before the field's text view, which uses the arrows to move the caret
+                    // and never lets SwiftUI's onKeyPress see them.
+                    .background(ComposerKeys(
+                        up: {
+                            guard focused.wrappedValue, draft.isEmpty, !store.isStreaming,
+                                  let last = store.current?.messages.last(where: { $0.role == .user && !$0.content.isEmpty })
+                            else { return false }
+                            editingID = last.id
+                            draft = last.content
+                            return true
+                        },
+                        escape: {
+                            guard focused.wrappedValue, editingID != nil else { return false }
+                            editingID = nil
+                            draft = ""
+                            return true
+                        }))
 #endif
 
                 Button {
@@ -1922,3 +1927,41 @@ enum Greetings {
         list(hour: Calendar.current.component(.hour, from: Date())).randomElement() ?? "Good day"
     }
 }
+
+#if os(macOS)
+/// Up in an empty composer (edit the last question) and Esc (stop editing), caught with a local key monitor: the
+/// multi-line field's text view takes the arrow keys for the caret before SwiftUI's `onKeyPress` sees them. The
+/// handlers say whether they used the key; only Up and Esc without Shift, Control, Option or Command are offered.
+struct ComposerKeys: NSViewRepresentable {
+    var up: () -> Bool
+    var escape: () -> Bool
+
+    final class Coordinator {
+        var up: () -> Bool = { false }
+        var escape: () -> Bool = { false }
+        var monitor: Any?
+        deinit { if let monitor { NSEvent.removeMonitor(monitor) } }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeNSView(context: Context) -> NSView {
+        let coordinator = context.coordinator
+        coordinator.monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak coordinator] event in
+            guard let coordinator,
+                  event.modifierFlags.intersection([.shift, .control, .option, .command]).isEmpty else { return event }
+            switch event.keyCode {
+            case 126: return coordinator.up() ? nil : event      // Up
+            case 53: return coordinator.escape() ? nil : event   // Esc
+            default: return event
+            }
+        }
+        return NSView()
+    }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        context.coordinator.up = up
+        context.coordinator.escape = escape
+    }
+}
+#endif

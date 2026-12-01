@@ -521,9 +521,11 @@ pub fn settled_severity(f: &Finding) -> Severity {
     all[all.len() / 2]
 }
 
-/// Who checks a finding: core models of other families than its finders, the least busy first.
+/// Who checks a finding: core models of other families than the one that reported it first, the least busy first.
+/// A family that found the same issue on its own may check it: an obvious bug is found by nearly every family, and
+/// excluding them all left nobody to check exactly the findings that matter most.
 pub fn verifiers(f: &Finding, core: &[String], load: &BTreeMap<String, usize>, n: usize) -> Vec<String> {
-    let finder_families: Vec<String> = f.finders.iter().map(|m| family(m)).collect();
+    let finder_families: Vec<String> = f.finders.first().map(|m| family(m)).into_iter().collect();
     let mut candidates: Vec<&String> = core.iter().filter(|m| !finder_families.contains(&family(m))).collect();
     candidates.sort_by_key(|m| load.get(*m).copied().unwrap_or(0));
     candidates.into_iter().take(n).cloned().collect()
@@ -555,7 +557,8 @@ pub fn hunt_prompt(unit: &Unit, lens_name: &str, threat_model: &str, leads: &[St
     format!(
         "{READ_ONLY}\n\nYou are hunting for exploitable vulnerabilities. Lens: {lens_text}.\n\nThreat model of the project:\n{threat_model}\n\n\
 Read every one of these files in full (and whatever they call into, when you need it to follow the data):\n- {}{leads}\n\n\
-Report only what you can show from the code: where attacker-controlled data comes from, the path it takes, and the line where \
+Report only issues of this lens: other hunters read the same files for the other kinds, so a finding outside \
+the lens is work done twice. Report only what you can show from the code: where attacker-controlled data comes from, the path it takes, and the line where \
 it does harm. No style issues, no 'consider adding validation', no issues that need the attacker to already control the \
 machine. Zero findings is a good answer when the code is sound.\n\nEnd with a ```json fence:\n\
 {{\"findings\": [{{\"title\": \"…\", \"severity\": \"critical|high|medium|low\", \"cwe\": \"CWE-78\", \"file\": \"path as listed\", \
@@ -675,6 +678,8 @@ pub struct Summary<'a> {
     pub units: usize,
     pub jobs: usize,
     pub tokens: u64,
+    /// The planner's unified fix plan, empty when there was none (then the hunters' own fixes are used).
+    pub fix_plan: &'a str,
 }
 
 pub fn report_markdown(s: &Summary, findings: &[Finding]) -> String {
@@ -710,18 +715,89 @@ finding before acting on it, and don't read the absence of a finding as the abse
             out.push_str(&finding_markdown(f));
         }
     }
+    if !confirmed.is_empty() || !disputed.is_empty() {
+        // Four backticks, because the findings' evidence inside has fences of three.
+        out.push_str(&format!(
+            "## Fix it all\n\nOne prompt for Claude Code (or another coding agent), opened in the project's folder: copy the block and \
+paste it.\n\n````markdown\n{}\n````\n",
+            fix_prompt(s.target, &confirmed, &disputed, s.fix_plan).trim()
+        ));
+    }
+    out
+}
+
+/// What the planner is asked: every finding to fix, so it can see shared causes and the order that breaks nothing.
+pub fn plan_prompt(confirmed: &[&Finding], undecided: &[&Finding]) -> String {
+    let list = |fs: &[&Finding]| fs.iter().map(|f| format!("- {} {} `{}:{}` {} — path: {} — suggested fix: {}", f.id, settled_severity(f).name(), f.file, f.line, f.title, f.path, if f.fix.is_empty() { "-" } else { &f.fix })).collect::<Vec<_>>().join("\n");
+    format!(
+        "{READ_ONLY}\n\nA security audit of this codebase confirmed the findings below. Read the code around each one and write one \
+unified fix plan a developer (or a coding agent) can carry out in one go:\n\
+- group findings with a shared root cause and fix that cause once (one validation helper, one safe wrapper) instead of patching each line;\n\
+- for each change say the file, the function, and exactly what the code should do instead, with a short code sketch where it helps;\n\
+- order the changes so nothing breaks in between, and say which tests to add to prove each fix;\n\
+- keep behaviour that is meant to stay; don't refactor what isn't involved.\n\
+Write Markdown with a section per change, referring to findings by id (F1, F2…). Don't repeat the findings themselves.\n\n\
+Confirmed:\n{}\n\nUndecided (only check these; fix one only if the code shows it is real):\n{}",
+        list(confirmed),
+        if undecided.is_empty() { "none".to_string() } else { list(undecided) }
+    )
+}
+
+/// The prompt to paste into a coding agent: what to fix, each finding once, and the plan.
+pub fn fix_prompt(target: &str, confirmed: &[&Finding], undecided: &[&Finding], plan: &str) -> String {
+    let item = |f: &&Finding| {
+        format!(
+            "### {} · {} · `{}:{}` — {}\n- Problem: {}\n- Evidence:\n```\n{}\n```\n- Suggested fix: {}\n",
+            f.id,
+            settled_severity(f).name(),
+            f.file,
+            f.line,
+            f.title,
+            f.path,
+            f.evidence.trim(),
+            if f.fix.is_empty() { "work out the smallest fix that removes the cause" } else { &f.fix }
+        )
+    };
+    let mut out = format!(
+        "Fix the security problems a multi-model audit found in this project ({target}). For each one: read the code first and \
+make sure the problem is real here, then fix its cause with the smallest change that keeps intended behaviour, and add a test \
+that fails before the fix and passes after. Group fixes that share a cause. Don't change unrelated code. When done, run the \
+project's tests and list what you changed per finding id.\n\n## Confirmed findings\n\n"
+    );
+    for f in confirmed {
+        out.push_str(&item(f));
+        out.push('\n');
+    }
+    if !undecided.is_empty() {
+        out.push_str("## Undecided findings: check each, fix only if real, and say which you skipped and why\n\n");
+        for f in undecided {
+            out.push_str(&item(f));
+            out.push('\n');
+        }
+    }
+    if !plan.trim().is_empty() {
+        out.push_str("## Plan\n\n");
+        out.push_str(plan.trim());
+        out.push('\n');
+    }
     out
 }
 
 fn finding_markdown(f: &Finding) -> String {
-    let votes: Vec<String> = f
-        .votes
-        .iter()
-        .chain(f.judge.iter())
-        .map(|v| format!("- **{}** ({:?}): {}", v.model, v.verdict, v.reason))
-        .collect();
+    // One line for the checks, not every model's reasoning: those are in the models' traces.
+    let names = |verdict: Verdict| f.votes.iter().filter(|v| v.verdict == verdict).map(|v| v.model.as_str()).collect::<Vec<_>>().join(", ");
+    let mut checks = Vec::new();
+    for (verdict, word) in [(Verdict::Confirmed, "confirmed by"), (Verdict::Rejected, "rejected by"), (Verdict::Unsure, "unsure:")] {
+        let who = names(verdict);
+        if !who.is_empty() {
+            checks.push(format!("{word} {who}"));
+        }
+    }
+    if let Some(j) = &f.judge {
+        checks.push(format!("judge {} ({}): {}", j.model, format!("{:?}", j.verdict).to_lowercase(), j.reason));
+    }
     format!(
-        "### {} · {} — {}\n\n`{}:{}`{} · confidence {:.0}% · found by {} (lens: {})\n\n**Path:** {}\n\n```\n{}\n```\n\n{}{}**Checks:**\n{}\n\n",
+        "### {} · {} — {}\n\n`{}:{}`{} · confidence {:.0}% · found by {}\n\n**Path:** {}\n\n```\n{}\n```\n\n{}{}**Checks:** {}\n\n",
         f.id,
         settled_severity(f).name(),
         f.title,
@@ -730,12 +806,11 @@ fn finding_markdown(f: &Finding) -> String {
         if f.cwe.is_empty() { String::new() } else { format!(" · {}", f.cwe) },
         f.confidence() * 100.0,
         f.finders.join(", "),
-        f.lens,
         f.path,
         f.evidence.trim(),
         if f.exploit.is_empty() { String::new() } else { format!("**Exploit:** {}\n\n", f.exploit) },
         if f.fix.is_empty() { String::new() } else { format!("**Fix:** {}\n\n", f.fix) },
-        votes.join("\n")
+        if checks.is_empty() { "none".to_string() } else { checks.join(" · ") }
     )
 }
 
@@ -851,6 +926,10 @@ mod tests {
         let core = served(&["alias-deepseek-v41-flash-booster", "alias-glm-5.3-flash", "alias-kimi-k31-pro"]);
         // The other route of the finder's own model never checks it.
         assert_eq!(verifiers(f, &core, &BTreeMap::new(), 2), ["alias-glm-5.3-flash", "alias-kimi-k31-pro"]);
+        // Found again by GLM on its own: GLM may still check it, the first finder's family may not.
+        let mut again = f.clone();
+        again.finders.push("alias-glm-5.3-flash".into());
+        assert_eq!(verifiers(&again, &core, &BTreeMap::new(), 3), ["alias-glm-5.3-flash", "alias-kimi-k31-pro"]);
     }
 
     #[test]
@@ -866,8 +945,11 @@ mod tests {
         record(&mut t, std::slice::from_ref(&f));
         assert_eq!(t["m1"].confirmed, 1);
         assert_eq!((t["m2"].agreed, t["m3"].disagreed), (1, 1));
-        let md = report_markdown(&Summary { target: "x", date: "d", threat_model: "tm", roster: &Roster::default(), units: 1, jobs: 4, tokens: 0 }, &[f.clone()]);
+        let md = report_markdown(&Summary { target: "x", date: "d", threat_model: "tm", roster: &Roster::default(), units: 1, jobs: 4, tokens: 0, fix_plan: "Wrap every shell call in one helper." }, &[f.clone()]);
         assert!(md.contains("### F1") && md.contains("1 confirmed"));
+        assert!(md.contains("**Checks:** confirmed by m2 · rejected by m3 · judge m4 (confirmed)"), "{md}");
+        let fix = md.split("## Fix it all").nth(1).unwrap();
+        assert!(fix.contains("````markdown") && fix.contains("### F1") && fix.contains("Wrap every shell call in one helper."));
         assert_eq!(report_sarif(&[f], "1")["runs"][0]["results"].as_array().unwrap().len(), 1);
     }
 }

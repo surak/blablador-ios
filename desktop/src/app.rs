@@ -313,6 +313,17 @@ impl App {
         if self.audit.running() {
             return Some("An audit is already running; /audit stop stops it".into());
         }
+        // One started somewhere else (a terminal, another app, before this one was opened) is shown, not started
+        // again: /audit, /audit attach, and the side panel's button all follow it.
+        if let Some(folder) = crate::audit::running_elsewhere() {
+            let api = self.api();
+            self.audit.attach(ctx, &api, folder.clone());
+            self.audit_in_chat(format!("/audit (following the audit of {})", folder.display()));
+            return None;
+        }
+        if arg.trim() == "attach" {
+            return Some("No audit is running".into());
+        }
         let typed = std::path::PathBuf::from(arg.trim());
         let folder = if !arg.trim().is_empty() && typed.is_dir() { Some(typed) } else { rfd::FileDialog::new().set_title("Folder to audit").pick_folder() };
         let folder = folder?;
@@ -346,12 +357,14 @@ impl App {
     /// Writes what the audit has done into its answer whenever there is something new, and saves at the end.
     fn follow_audit(&mut self) {
         let Some((chat, message, seen)) = self.audit_answer else { return };
-        let (text, version, ended) = self.audit.answer();
+        let (text, trace, version, ended) = self.audit.answer();
         if version == seen {
             return;
         }
         if let Some(m) = self.chat_mut(chat).and_then(|c| c.messages.iter_mut().find(|m| m.id == message)) {
             m.content = text;
+            // What each model answered, folded away in the reply's thinking section.
+            m.reasoning = trace;
         }
         self.audit_answer = if ended { None } else { Some((chat, message, version)) };
         if ended {
@@ -1012,8 +1025,25 @@ impl App {
         let busy = self.current.is_some_and(|id| self.running.contains_key(&id));
         let editor_id = egui::Id::new("composer");
         // Enter sends, Shift+Enter starts a new line.
-        let focused = ui.memory(|m| m.has_focus(editor_id));
-        let enter = focused && !busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+        // The box takes Enter and Up when it has the keyboard, or when nothing has (the window is focused but no
+        // field is: the composer takes the focus back later in the frame, after the keys were read, and Enter then
+        // reached the field as a line break instead of sending).
+        let window_focused = ui.input(|i| i.viewport().focused.unwrap_or(false));
+        let focused = ui.memory(|m| m.has_focus(editor_id) || (window_focused && m.focused().is_none()))
+            && self.approvals.is_empty()
+            && !self.show_settings;
+        // Plain Enter never makes a line in the box (its return key is Shift+Enter, below): it sends, or does nothing
+        // while a reply is being written. Cmd/Ctrl+Enter makes a line too, as in the other apps.
+        // consume_key ignores Shift unless it is asked for, so Shift+Enter is ruled out first: it makes the line.
+        let enter = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, Key::Enter)) && !busy;
+        if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter)) {
+            let state = egui::TextEdit::load_state(ui.ctx(), editor_id);
+            let range = state.as_ref().and_then(|s| s.cursor.char_range());
+            let (_, caret) = insert_typed(&mut self.input, range.map(|r| (r.primary.index, r.secondary.index)), "\n");
+            let mut state = state.unwrap_or_default();
+            state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(caret))));
+            state.store(ui.ctx(), editor_id);
+        }
         // Up in an empty box edits the last question, as in a terminal; Esc lets it go.
         if focused && !busy && self.input.is_empty() && self.attachments.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
             if let Some(last) = self.current.and_then(|id| self.chat(id)).and_then(|c| c.messages.iter().rev().find(|m| m.role == Role::User)).map(|m| (m.id, m.content.clone())) {
@@ -1107,6 +1137,7 @@ impl App {
                     .show(ui, |ui| {
                         ui.add(egui::TextEdit::multiline(&mut self.input)
                             .id(editor_id)
+                            .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::Enter))
                             .hint_text("Message Blablador")
                             .desired_rows(lines.min(COMPOSER_MAX_ROWS))
                             .desired_width(f32::INFINITY));
@@ -1428,7 +1459,7 @@ fn user_message(ui: &mut egui::Ui, message: &Message) {
 
 fn assistant_message(ui: &mut egui::Ui, message: &Message, cache: &mut CommonMarkCache) {
     if !message.reasoning.trim().is_empty() {
-        egui::CollapsingHeader::new(RichText::new("Thinking").weak()).id_salt((message.id, "thinking")).show(ui, |ui| {
+        egui::CollapsingHeader::new(RichText::new("Thinking").weak()).id_salt((message.id, "thinking")).default_open(false).show(ui, |ui| {
             ui.add(egui::Label::new(RichText::new(message.reasoning.trim()).weak()).wrap().selectable(true));
         });
     }

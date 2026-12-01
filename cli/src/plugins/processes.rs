@@ -304,18 +304,30 @@ impl Plugin for Processes {
                 Some(Ok(CommandResult::Output(crate::audit::USAGE.replace("bla audit", "/audit"))))
             }
             "audit" => Some((|| {
-                // The job may not have written its lock yet when /audit is typed twice in a row.
-                if self.jobs.is_running("audit") {
-                    return Err("An audit is already running in this chat; /jobs shows it.".to_string());
+                let arg = args.trim();
+                if arg == "stop" {
+                    return Ok(CommandResult::Output(match crate::audit::stop_running() {
+                        Some(id) => format!("Stopping audit {id} after the jobs in flight; /audit resume carries it on."),
+                        None => "No audit is running.".into(),
+                    }));
                 }
-                if let Some((id, target)) = crate::audit::running() {
-                    return Err(crate::audit::already_running_message(&id, &target));
+                // A running audit, from this chat, another one, a terminal or an app, is shown here, not started again:
+                // its steps appear as they come, and each model's answer folded like thinking.
+                if self.jobs.is_running("audit") || crate::audit::running().is_some() {
+                    let what = crate::audit::running().map(|(id, target)| format!(" ({id}, of {target})")).unwrap_or_default();
+                    return Ok(CommandResult::Output(format!("An audit is already running{what}: its steps show here as they come. /audit stop stops it.")));
                 }
+                let args = if arg == "resume" {
+                    let (id, target) = crate::audit::last_unfinished().ok_or("There is no stopped audit to carry on.")?;
+                    format!("--resume {id} # {}", target.display())
+                } else {
+                    arg.to_string()
+                };
                 let me = crate::util::own_exe().ok_or("Can't find bla's own program to start the audit from.")?;
                 let quoted = format!("'{}'", me.to_string_lossy().replace('\'', "'\\''"));
-                let id = self.jobs.start(&format!("{quoted} audit {}", args.trim()), Some("audit"), &ctx.session.cwd)?;
+                let id = self.jobs.start(&format!("{quoted} audit {}", args), Some("audit"), &ctx.session.cwd)?;
                 Ok(CommandResult::Output(format!(
-                    "The audit runs as job {id}. /jobs shows its progress; the report is written to ~/.bla/audits/ when it ends."
+                    "The audit runs as job {id}: its steps show here as they come, and what each model answered is folded like thinking (click to show)."
                 )))
             })()),
             _ => None,

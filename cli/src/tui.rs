@@ -288,6 +288,8 @@ struct State {
     hide_suggestions: bool,
     selection: Option<(Point, Point)>,
     dragging: Option<Drag>,
+    /// Where a selection in the input box started; it runs from here to the cursor.
+    input_anchor: Option<usize>,
     toast: Option<(String, Instant)>,
     /// Ctrl-C once more to quit.
     quit_armed: Option<Instant>,
@@ -303,6 +305,8 @@ struct State {
 enum Drag {
     Select,
     Bar,
+    /// Selecting text in the input box.
+    Input,
 }
 
 impl State {
@@ -331,6 +335,7 @@ impl State {
             hide_suggestions: false,
             selection: None,
             dragging: None,
+            input_anchor: None,
             toast: None,
             quit_armed: None,
             info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0 },
@@ -440,6 +445,7 @@ impl Screen {
             hide_suggestions: false,
             selection: None,
             dragging: None,
+            input_anchor: None,
             toast: None,
             quit_armed: None,
             info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0 },
@@ -1102,6 +1108,8 @@ fn render(item: &Item, width: usize, tick: usize) -> Vec<Row> {
             // The same potato verbs the apps use while a reply is being worked out.
             let head = if !item.done {
                 format!("{}…", item.verb)
+            } else if !item.title.is_empty() {
+                item.title.clone()
             } else if item.took < Duration::from_secs(1) {
                 "Thought process".into()
             } else {
@@ -1399,6 +1407,16 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
             frame.buffer_mut().set_string(inner.x, inner.y + (i - first_row) as u16, text, style);
         }
     }
+    // The input box's selection, drawn reversed over the text.
+    if let Some((lo, hi)) = input_selection(s) {
+        let reversed = Style::default().add_modifier(Modifier::REVERSED);
+        for i in lo..hi {
+            let (row, col) = layout[i];
+            if s.input[i] != '\n' && row >= first_row && row < first_row + input_rows as usize {
+                frame.buffer_mut().set_string(inner.x + col as u16, inner.y + (row - first_row) as u16, s.input[i].to_string(), reversed);
+            }
+        }
+    }
     frame.buffer_mut().set_string(r.x + 1, inner.y, "›", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD));
     if s.question.is_none() {
         frame.set_cursor_position(Position::new(inner.x + cursor_at.1 as u16, inner.y + (cursor_at.0 - first_row) as u16));
@@ -1642,6 +1660,31 @@ fn complete_path(s: &mut State) -> bool {
     true
 }
 
+/// The selected part of the input box, if any, as a range of its characters.
+fn input_selection(s: &State) -> Option<(usize, usize)> {
+    let a = s.input_anchor?;
+    let (lo, hi) = (a.min(s.cursor), a.max(s.cursor).min(s.input.len()));
+    (lo < hi).then_some((lo, hi))
+}
+
+/// Deletes the input box's selection, for typing or pasting over it.
+fn delete_input_selection(s: &mut State) {
+    if let Some((lo, hi)) = input_selection(s) {
+        s.input.drain(lo..hi);
+        s.cursor = lo;
+    }
+    s.input_anchor = None;
+}
+
+/// Where a mouse position falls in the input box's text.
+fn input_index(s: &State, x: u16, y: u16) -> usize {
+    let width = s.hits.input.width.max(4) as usize;
+    let layout = input_layout(&s.input, width);
+    let first_row = layout[s.cursor.min(s.input.len())].0.saturating_sub(s.hits.input.height as usize - 1);
+    let row = first_row + y.saturating_sub(s.hits.input.y) as usize;
+    nearest(&layout, row, x.saturating_sub(s.hits.input.x) as usize)
+}
+
 fn insert(s: &mut State, text: &str) {
     let chars: Vec<char> = text.replace("\r\n", "\n").replace('\r', "\n").chars().collect();
     let n = chars.len();
@@ -1721,6 +1764,32 @@ fn key(s: &mut State, k: KeyEvent, lines: &Sender<Option<String>>, cancel: &Atom
         }
         return;
     }
+    // A selection in the input box: Ctrl-C copies it, Ctrl-X cuts it, Backspace and Delete remove it, typing
+    // replaces it; any other key lets it go.
+    if let Some((lo, hi)) = input_selection(s) {
+        let text: String = s.input[lo..hi].iter().collect();
+        match k.code {
+            KeyCode::Char('c') if ctrl => {
+                copy(&text);
+                s.toast("Copied.");
+                s.input_anchor = None;
+                return;
+            }
+            KeyCode::Char('x') if ctrl => {
+                copy(&text);
+                delete_input_selection(s);
+                s.toast("Cut.");
+                return;
+            }
+            KeyCode::Backspace | KeyCode::Delete => {
+                delete_input_selection(s);
+                return;
+            }
+            KeyCode::Char(_) if !ctrl && !alt => delete_input_selection(s),
+            _ => {}
+        }
+    }
+    s.input_anchor = None;
     let suggestions = s.suggestions();
     match k.code {
         KeyCode::Char('c') if ctrl => {
@@ -2067,11 +2136,10 @@ fn mouse(s: &mut State, m: MouseEvent, lines: &Sender<Option<String>>) {
                 return;
             }
             if inside(s.hits.input, x, y) || inside(Rect { x: 0, y: s.hits.input.y, width: s.hits.transcript.width, height: s.hits.input.height }, x, y) {
-                let width = s.hits.input.width.max(4) as usize;
-                let layout = input_layout(&s.input, width);
-                let first_row = layout[s.cursor.min(s.input.len())].0.saturating_sub(s.hits.input.height as usize - 1);
-                let row = first_row + y.saturating_sub(s.hits.input.y) as usize;
-                s.cursor = nearest(&layout, row, x.saturating_sub(s.hits.input.x) as usize);
+                // A click puts the cursor there; dragging from it selects.
+                s.cursor = input_index(s, x, y);
+                s.input_anchor = Some(s.cursor);
+                s.dragging = Some(Drag::Input);
                 return;
             }
             if inside(s.hits.transcript, x, y) {
@@ -2082,6 +2150,7 @@ fn mouse(s: &mut State, m: MouseEvent, lines: &Sender<Option<String>>) {
         }
         MouseEventKind::Drag(MouseButton::Left) => match s.dragging {
             Some(Drag::Bar) => bar_to(s, y),
+            Some(Drag::Input) => s.cursor = input_index(s, x, y),
             Some(Drag::Select) => {
                 // Past the top or bottom edge, the view follows.
                 let t = s.hits.transcript;
@@ -2099,6 +2168,17 @@ fn mouse(s: &mut State, m: MouseEvent, lines: &Sender<Option<String>>) {
         },
         MouseEventKind::Up(MouseButton::Left) => {
             let drag = s.dragging.take();
+            if drag == Some(Drag::Input) {
+                // Selected text is copied when the button comes up, as in the conversation; it stays selected.
+                match input_selection(s) {
+                    Some((lo, hi)) => {
+                        copy(&s.input[lo..hi].iter().collect::<String>());
+                        s.toast("Copied.");
+                    }
+                    None => s.input_anchor = None,
+                }
+                return;
+            }
             if drag != Some(Drag::Select) {
                 return;
             }
@@ -2154,9 +2234,17 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
             }
             if audit_checked.elapsed() > Duration::from_secs(1) {
                 audit_checked = Instant::now();
-                for line in crate::audit::new_events(&mut audit_seen, opened) {
+                for feed in crate::audit::new_events(&mut audit_seen, opened) {
+                    // Steps as notices; a model's answer folded like thinking, titled with the model and the job.
+                    let item = match feed {
+                        crate::audit::Feed::Line(line) => Item::new(Kind::Notice, clean(&line)),
+                        crate::audit::Feed::Output { title, text } => {
+                            let mut item = Item::new(Kind::Thinking, clean(&text));
+                            item.title = title;
+                            item
+                        }
+                    };
                     // Before a reply still being written, so the reply isn't cut in two.
-                    let item = Item::new(Kind::Notice, clean(&line));
                     match s.items.iter().rposition(|i| !i.done) {
                         Some(at) => s.items.insert(at, item),
                         None => s.items.push(item),
@@ -2189,6 +2277,7 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                 Ok(Event::Mouse(m)) => mouse(&mut s, m, &lines),
                 Ok(Event::Paste(text)) => {
                     if s.question.is_none() {
+                        delete_input_selection(&mut s);
                         insert(&mut s, &text);
                     }
                 }
@@ -2341,6 +2430,21 @@ mod tests {
     }
 
     /// A fake screen with only what the keys and the input need.
+    #[test]
+    fn a_selection_in_the_input_is_replaced_or_removed() {
+        let mut s = State::empty();
+        s.input = "hello wide world".chars().collect();
+        s.cursor = 10;
+        s.input_anchor = Some(6);
+        assert_eq!(input_selection(&s), Some((6, 10)));
+        delete_input_selection(&mut s);
+        insert(&mut s, "big");
+        assert_eq!(s.input.iter().collect::<String>(), "hello big world");
+        assert_eq!((s.cursor, s.input_anchor), (9, None));
+        s.input_anchor = Some(9);
+        assert_eq!(input_selection(&s), None, "an empty selection is no selection");
+    }
+
     fn screen_for_tests(text: &str) -> State {
         let mut s = State::empty();
         s.input = text.chars().collect();

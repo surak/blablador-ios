@@ -69,5 +69,37 @@ final class SecurityAuditTests: XCTestCase {
         audit.handle(##"{"type":"done","id":"a1","report":"/r.md","sarif":"/r.sarif","confirmed":1,"undecided":0,"reported":2,"markdown":"# Report"}"##)
         XCTAssertTrue(audit.transcript().hasPrefix("# Report"))
     }
+
+    @MainActor
+    func testModelOutputsGoToTheThinkingTrace() {
+        XCTAssertEqual(AuditLine.parse(#"{"type":"output","label":"src (injection)","model":"m1","text":"long answer"}"#),
+                       .output(label: "src (injection)", model: "m1", text: "long answer"))
+        let audit = SecurityAudit()
+        audit.handle(#"{"type":"event","text":"Audit 2/5: hunting"}"#)
+        audit.handle(#"{"type":"output","label":"src (injection)","model":"m1","text":"SECRET-ANSWER"}"#)
+        audit.handle(#"{"type":"output","label":"lib (auth)","model":"m2","text":"second"}"#)
+        XCTAssertFalse(audit.transcript().contains("SECRET-ANSWER"))
+        let trace = audit.reasoningText()
+        XCTAssertTrue(trace.contains("**m1 · src (injection)**\n\nSECRET-ANSWER"), trace)
+        XCTAssertTrue(trace.contains("---"), trace)
+        XCTAssertTrue(trace.contains("**m2 · lib (auth)**"), trace)
+    }
+
+    func testFindsTheAuditThatIsRunning() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("bla-home-\(UUID().uuidString)")
+        func audit(_ id: String, pid: Int32, target: String) throws {
+            let d = home.appendingPathComponent("audits/\(id)")
+            try FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            try JSONSerialization.data(withJSONObject: ["id": id, "phase": 2, "target": target]).write(to: d.appendingPathComponent("state.json"))
+            try "\(pid)\n".write(to: d.appendingPathComponent("running"), atomically: true, encoding: .utf8)
+        }
+        XCTAssertNil(SecurityAudit.runningAudit(home: home))
+        try audit("20261201-130000-dead", pid: 999999, target: "/dead")
+        XCTAssertNil(SecurityAudit.runningAudit(home: home))
+        try audit("20261201-120000-live", pid: getpid(), target: "/live")
+        let running = SecurityAudit.runningAudit(home: home)
+        XCTAssertEqual(running?.id, "20261201-120000-live")
+        XCTAssertEqual(running?.folder?.path, "/live")
+    }
 }
 #endif

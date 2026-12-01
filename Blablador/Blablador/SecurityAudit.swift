@@ -6,6 +6,8 @@ import SwiftUI
 enum AuditLine: Equatable {
     case start(id: String, dir: String)
     case event(String)
+    /// A model's full answer to one job: kept out of the reply, in its thinking trace.
+    case output(label: String, model: String, text: String)
     case progress(String, phase: Int?)
     case done(id: String, report: String?, sarif: String?, confirmed: Int, undecided: Int, reported: Int, markdown: String)
     case stopped(id: String)
@@ -22,6 +24,7 @@ enum AuditLine: Equatable {
         switch type {
         case "start": return .start(id: id, dir: object["dir"] as? String ?? "")
         case "event": return .event(text)
+        case "output": return .output(label: object["label"] as? String ?? "", model: object["model"] as? String ?? "", text: text)
         case "progress": return .progress(text, phase: (object["phase"] as? NSNumber)?.intValue)
         case "done":
             return .done(id: id, report: object["report"] as? String, sarif: object["sarif"] as? String,
@@ -48,9 +51,14 @@ final class SecurityAudit: ObservableObject {
     func begin(typed: String, store: ChatStore) -> String? {
         switch typed.lowercased() {
         case "stop":
-            guard running else { return "No audit is running" }
+            guard running || Self.runningAudit() != nil else { return "No audit is running" }
             stop()
             return "Stopping after the jobs that are running…"
+        case "attach":
+            if running { return "The audit is already shown in a chat" }
+            guard let other = Self.runningAudit() else { return "No audit is running" }
+            attach(to: other, store: store)
+            return nil
         case "resume":
             if running { return "The audit is still running" }
             // The newest audit that didn't finish, also one started before the app was last opened or in a terminal.
@@ -64,6 +72,11 @@ final class SecurityAudit: ObservableObject {
         default: break
         }
         if running { return "An audit is already running; /audit stop stops it" }
+        // One started in a terminal, another app or before the app restarted: follow it instead of asking for a folder.
+        if typed.isEmpty, let other = Self.runningAudit() {
+            attach(to: other, store: store)
+            return nil
+        }
         var isDir: ObjCBool = false
         let folder: URL?
         if !typed.isEmpty, FileManager.default.fileExists(atPath: typed, isDirectory: &isDir), isDir.boolValue {
@@ -77,11 +90,40 @@ final class SecurityAudit: ObservableObject {
         return nil
     }
 
-    /// The newest audit in `~/.bla/audits` (or BLA_HOME's) that never got to its report, and its folder.
-    nonisolated static func lastUnfinished(home: URL? = nil) -> (id: String, folder: URL)? {
+    private func attach(to other: (id: String, folder: URL?), store: ChatStore) {
+        let shown = other.folder?.path ?? other.id
+        answer = store.appendActivity(title: "Security audit of \(other.folder?.lastPathComponent ?? other.id)",
+                                      request: "/audit (following the audit of \(shown))").message
+        launch(arguments: ["audit", "--attach", "--json"],
+               folder: other.folder ?? FileManager.default.homeDirectoryForCurrentUser, store: store)
+    }
+
+    nonisolated static func auditsDir(home: URL?) -> URL {
         let base = home ?? ProcessInfo.processInfo.environment["BLA_HOME"].map { URL(fileURLWithPath: $0) }
             ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".bla")
-        let dir = base.appendingPathComponent("audits")
+        return base.appendingPathComponent("audits")
+    }
+
+    /// The audit running now anywhere (`audits/<id>/running` holds a live pid), and its folder when known.
+    nonisolated static func runningAudit(home: URL? = nil) -> (id: String, folder: URL?)? {
+        let dir = auditsDir(home: home)
+        let ids = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        for id in ids.sorted().reversed() {
+            let audit = dir.appendingPathComponent(id)
+            guard let text = try? String(contentsOf: audit.appendingPathComponent("running"), encoding: .utf8),
+                  let pid = Int32(text.trimmingCharacters(in: .whitespacesAndNewlines)), pid > 0,
+                  kill(pid, 0) == 0 else { continue }
+            let target = (try? Data(contentsOf: audit.appendingPathComponent("state.json")))
+                .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
+                .flatMap { $0["target"] as? String }
+            return (id, target.map { URL(fileURLWithPath: $0) })
+        }
+        return nil
+    }
+
+    /// The newest audit in `~/.bla/audits` (or BLA_HOME's) that never got to its report, and its folder.
+    nonisolated static func lastUnfinished(home: URL? = nil) -> (id: String, folder: URL)? {
+        let dir = auditsDir(home: home)
         let ids = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
         // Ids start with the date and time, so the newest sorts last.
         for id in ids.sorted().reversed() {
@@ -110,9 +152,14 @@ final class SecurityAudit: ObservableObject {
         return lines.joined(separator: "\n")
     }
 
+    /// Every model's full answer, for the reply's collapsed thinking trace.
+    func reasoningText() -> String {
+        outputs.map { "**\($0.model) · \($0.label)**\n\n\($0.text)" }.joined(separator: "\n\n---\n\n")
+    }
+
     private func show(finished: Bool = false) {
         guard let store, let answer else { return }
-        store.updateActivityChat(answer, text: transcript(), finished: finished, failed: finished && result == nil && !stopped)
+        store.updateActivityChat(answer, text: transcript(), reasoning: reasoningText(), finished: finished, failed: finished && result == nil && !stopped)
     }
 
     struct Result: Equatable {
@@ -129,6 +176,7 @@ final class SecurityAudit: ObservableObject {
     @Published private(set) var phase: Int?
     @Published private(set) var progress = ""
     @Published private(set) var events: [String] = []
+    @Published private(set) var outputs: [(label: String, model: String, text: String)] = []
     @Published private(set) var result: Result?
     @Published private(set) var stopped = false
     @Published private(set) var error: String?
@@ -156,16 +204,28 @@ final class SecurityAudit: ObservableObject {
         launch(arguments: ["audit", "--resume", id, "--json"], folder: folder, store: store, keepEvents: true)
     }
 
-    /// SIGINT: bla finishes the jobs that are running, then stops and says how to resume.
+    /// `bla audit --stop` asks whichever audit is running (ours or one we only follow) to finish the jobs in
+    /// flight and stop; without that bla, SIGINT to our own child does the same.
     func stop() {
-        process?.interrupt()
+        guard let bla = Self.executable else { process?.interrupt(); return }
+        let stopper = Process()
+        stopper.executableURL = bla
+        stopper.arguments = ["audit", "--stop"]
+        stopper.standardInput = FileHandle.nullDevice
+        stopper.standardOutput = FileHandle.nullDevice
+        stopper.standardError = FileHandle.nullDevice
+        let own = process
+        stopper.terminationHandler = { p in
+            if p.terminationStatus != 0 { DispatchQueue.main.async { own?.interrupt() } }
+        }
+        do { try stopper.run() } catch { process?.interrupt() }
     }
 
     private func launch(arguments: [String], folder: URL, store: ChatStore, keepEvents: Bool = false) {
         guard !running else { return }
         self.store = store
         self.folder = folder
-        if !keepEvents { events = []; auditID = nil }
+        if !keepEvents { events = []; outputs = []; auditID = nil }
         phase = nil; progress = ""; result = nil; stopped = false; error = nil
         buffer = Data(); sawJSON = false
         guard let bla = Self.executable else { error = Self.cannotAudit; show(finished: true); return }
@@ -224,6 +284,7 @@ final class SecurityAudit: ObservableObject {
         switch line {
         case let .start(id, _): auditID = id
         case let .event(text): events.append(text); show()
+        case let .output(label, model, text): outputs.append((label, model, text)); show()
         case let .progress(text, phase):
             progress = text
             if let phase { self.phase = phase }

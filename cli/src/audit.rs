@@ -47,6 +47,10 @@ Options:
       --no-scanners     don't run semgrep, gitleaks or osv-scanner
       --resume ID       carry on an interrupted audit
       --roster          show the models, which are served, and how each has done
+      --attach [ID]     show an audit that is running (started elsewhere) to its end;
+                        starting an audit while one runs does this too
+      --stop            ask the running audit to stop after its jobs in flight
+  -t, --thinking        show what each model answered (hidden by default)
       --json            JSON lines on stdout for the apps: start, event, progress, done, error";
 
 const UNIT_BYTES: u64 = 60_000;
@@ -78,6 +82,10 @@ struct Options {
     resume: Option<String>,
     roster: bool,
     json: bool,
+    /// `--attach`: Some("") for the running audit, Some(id) for that one.
+    attach: Option<String>,
+    thinking: bool,
+    stop: bool,
 }
 
 fn parse(argv: &[String]) -> Result<Options, String> {
@@ -102,8 +110,12 @@ fn parse(argv: &[String]) -> Result<Options, String> {
             "--resume" => o.resume = Some(value()?),
             "--roster" => o.roster = true,
             "--json" => o.json = true,
+            "--attach" => o.attach = Some(String::new()),
+            "-t" | "--thinking" => o.thinking = true,
+            "--stop" => o.stop = true,
             "-h" | "--help" => return Err(USAGE.into()),
             _ if a.starts_with('-') => return Err(format!("Unknown option {a}.\n\n{USAGE}")),
+            _ if o.attach.as_deref() == Some("") => o.attach = Some(a.clone()),
             _ if o.target.is_none() => o.target = Some(a.clone()),
             _ => return Err(format!("One folder at a time.\n\n{USAGE}")),
         }
@@ -139,6 +151,11 @@ struct State {
     jobs: usize,
     #[serde(default)]
     tokens: u64,
+    /// The unified fix plan the planner wrote after the checks, and whether it was asked (it may have failed).
+    #[serde(default)]
+    fix_plan: String,
+    #[serde(default)]
+    planned: bool,
 }
 
 fn audits_dir() -> PathBuf {
@@ -172,6 +189,7 @@ fn say(text: &str) {
 /// The entry point for `bla audit …`.
 pub fn main(argv: &[String], cwd: &Path) -> Result<(), String> {
     let o = parse(argv)?;
+    THINKING.store(o.thinking, Ordering::Relaxed);
     if o.json {
         JSON.store(true, Ordering::Relaxed);
         // The app shows the error itself; the exit code still says it failed.
@@ -184,6 +202,18 @@ pub fn main(argv: &[String], cwd: &Path) -> Result<(), String> {
 }
 
 fn audit(o: Options, cwd: &Path) -> Result<(), String> {
+    if o.stop {
+        let id = stop_running().ok_or("No audit is running.")?;
+        if JSON.load(Ordering::Relaxed) {
+            emit(serde_json::json!({"type": "stopping", "id": id}));
+        } else {
+            eprintln!("Audit {id} stops after the jobs in flight.");
+        }
+        return Ok(());
+    }
+    if let Some(id) = &o.attach {
+        return attach(if id.is_empty() { None } else { Some(id.as_str()) });
+    }
     let settings = Settings::load(cwd)?;
     let Some(key) = secret::api_key() else { return Err("No key: run bla login first.".into()) };
     let only: Vec<String> = ["core-tools", "skills", "memory", "checkpoints", "blablador", "mcp", "web", "agents", "swarm", "processes", "plan", "hooks", "hermes", "context", "compaction"]
@@ -223,8 +253,14 @@ fn audit(o: Options, cwd: &Path) -> Result<(), String> {
             ..Default::default()
         }
     };
+    // One audit at a time: starting another while one runs shows that one instead.
     if let Some((id, target)) = running() {
-        return Err(already_running_message(&id, &target));
+        if JSON.load(Ordering::Relaxed) {
+            emit(serde_json::json!({"type": "event", "text": format!("An audit is already running ({target}); showing it.")}));
+        } else {
+            eprintln!("An audit is already running ({id}, of {target}); showing it. Ctrl-C stops it, twice leaves it running.");
+        }
+        return attach(Some(&id));
     }
     state.save();
     let lock_file = state.dir().join("running");
@@ -284,6 +320,9 @@ fn audit(o: Options, cwd: &Path) -> Result<(), String> {
     }
     if phase(&state) == 4 && !cancel.load(Ordering::Relaxed) {
         run.judge();
+        if !cancel.load(Ordering::Relaxed) && !state.lock().unwrap().planned {
+            run.plan();
+        }
         if !cancel.load(Ordering::Relaxed) {
             advance(&state, 5);
         }
@@ -308,6 +347,31 @@ fn audit(o: Options, cwd: &Path) -> Result<(), String> {
 
 /// Set by `--json`: the apps read stdout as JSON lines instead of the text meant for a terminal.
 static JSON: AtomicBool = AtomicBool::new(false);
+/// Set by `-t`: each model's answer is printed in the terminal. The apps always get them (as `output` lines) and
+/// keep them folded away like a reply's thinking.
+static THINKING: AtomicBool = AtomicBool::new(false);
+
+/// What a model answered for one job: kept in `outputs.jsonl` (so an attached viewer sees it too), sent to the apps,
+/// and printed dimmed under `-t`.
+fn output(dir: &Path, label: &str, model: &str, text: &str) {
+    let line = serde_json::json!({"type": "output", "label": label, "model": model, "text": text});
+    {
+        use std::io::Write;
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("outputs.jsonl")) {
+            let _ = writeln!(f, "{line}");
+        }
+    }
+    show_output(&line);
+}
+
+fn show_output(line: &serde_json::Value) {
+    if JSON.load(Ordering::Relaxed) {
+        emit(line.clone());
+    } else if THINKING.load(Ordering::Relaxed) {
+        let style = util::Style::stderr();
+        eprintln!("{}", style.dim(&format!("── {} · {}\n{}\n", line["model"].as_str().unwrap_or(""), line["label"].as_str().unwrap_or(""), line["text"].as_str().unwrap_or("").trim())));
+    }
+}
 
 fn emit(v: serde_json::Value) {
     use std::io::Write;
@@ -344,29 +408,64 @@ fn progress(s: &State, doing: &str) {
     let _ = std::fs::write(s.dir().join("progress"), line);
 }
 
-/// Lines audits have written to their `events` since `since` that this reader hasn't seen: `seen` keeps how far
-/// each file has been read. The chat calls it about once a second and puts the lines in its transcript.
-pub fn new_events(seen: &mut BTreeMap<PathBuf, u64>, since: std::time::SystemTime) -> Vec<String> {
+/// What a chat shows of an audit: its steps, and each model's answer, folded away like a reply's thinking.
+#[derive(Debug, PartialEq)]
+pub enum Feed {
+    Line(String),
+    Output { title: String, text: String },
+}
+
+/// What audits have written since `since` that this reader hasn't seen, from their `events` and `outputs.jsonl`;
+/// a running audit is followed from its first step even if it started before the chat. `seen` keeps how far each
+/// file has been read. The chat calls it about once a second.
+pub fn new_events(seen: &mut BTreeMap<PathBuf, u64>, since: std::time::SystemTime) -> Vec<Feed> {
     let mut out = Vec::new();
     let Ok(dirs) = std::fs::read_dir(audits_dir()) else { return out };
-    for e in dirs.flatten() {
-        let path = e.path().join("events");
-        let Ok(meta) = std::fs::metadata(&path) else { continue };
-        if meta.modified().map(|m| m < since).unwrap_or(true) {
-            continue;
+    let mut dirs: Vec<PathBuf> = dirs.flatten().map(|e| e.path()).collect();
+    dirs.sort();
+    for dir in dirs {
+        let live = std::fs::read_to_string(dir.join("running")).ok().and_then(|t| t.trim().parse::<u32>().ok()).is_some_and(alive);
+        for name in ["events", "outputs.jsonl"] {
+            let path = dir.join(name);
+            let Ok(meta) = std::fs::metadata(&path) else { continue };
+            if !live && meta.modified().map(|m| m < since).unwrap_or(true) {
+                continue;
+            }
+            let from = *seen.get(&path).unwrap_or(&0);
+            if meta.len() <= from {
+                continue;
+            }
+            let Ok(bytes) = std::fs::read(&path) else { continue };
+            let fresh = &bytes[(from as usize).min(bytes.len())..];
+            // Only whole lines: the writer may be half way through one.
+            let Some(end) = fresh.iter().rposition(|b| *b == b'\n') else { continue };
+            for line in String::from_utf8_lossy(&fresh[..end]).lines() {
+                if name == "events" {
+                    out.push(Feed::Line(line.to_string()));
+                } else if let Ok(v) = serde_json::from_str::<serde_json::Value>(line) {
+                    let title = format!("{} · {}", v["model"].as_str().unwrap_or(""), v["label"].as_str().unwrap_or(""));
+                    out.push(Feed::Output { title, text: v["text"].as_str().unwrap_or("").to_string() });
+                }
+            }
+            seen.insert(path, from + end as u64 + 1);
         }
-        let from = *seen.get(&path).unwrap_or(&0);
-        if meta.len() <= from {
-            continue;
-        }
-        let Ok(bytes) = std::fs::read(&path) else { continue };
-        let fresh = &bytes[(from as usize).min(bytes.len())..];
-        // Only whole lines: the writer may be half way through one.
-        let Some(end) = fresh.iter().rposition(|b| *b == b'\n') else { continue };
-        out.extend(String::from_utf8_lossy(&fresh[..end]).lines().map(|l| l.to_string()));
-        seen.insert(path, from + end as u64 + 1);
     }
     out
+}
+
+/// `/audit stop`: asks the running audit, wherever it was started, to stop after its jobs in flight.
+pub fn stop_running() -> Option<String> {
+    let (id, _) = running()?;
+    let pid = std::fs::read_to_string(audits_dir().join(&id).join("running")).ok()?.trim().parse::<u32>().ok()?;
+    stop_process(pid);
+    Some(id)
+}
+
+/// The newest audit that never got to its report, for `/audit resume`.
+pub fn last_unfinished() -> Option<(String, PathBuf)> {
+    let mut ids: Vec<String> = std::fs::read_dir(audits_dir()).ok()?.flatten().map(|e| e.file_name().to_string_lossy().to_string()).collect();
+    ids.sort();
+    ids.into_iter().rev().find_map(|id| State::load(&id).ok().filter(|s| s.phase < 5).map(|s| (id, s.target)))
 }
 
 /// The newest audit's progress line while one is running (or ended in the last five minutes), for the status bar.
@@ -421,8 +520,103 @@ impl Drop for Lock {
     }
 }
 
-pub fn already_running_message(id: &str, target: &str) -> String {
-    format!("An audit is already running ({id}, of {target}). One at a time: wait for it, or stop it and carry on later with bla audit --resume {id}.")
+
+/// Follows an audit another process runs, from its first step: its events, the models' answers and its progress
+/// as they are written, then its report. Ctrl-C asks that audit to stop (it finishes the jobs in flight); a second
+/// one only stops watching.
+fn attach(id: Option<&str>) -> Result<(), String> {
+    let id = match id {
+        Some(id) => id.to_string(),
+        None => running().map(|(id, _)| id).ok_or("No audit is running.")?,
+    };
+    let state = State::load(&id)?;
+    let dir = state.dir();
+    let owner = || std::fs::read_to_string(dir.join("running")).ok().and_then(|t| t.trim().parse::<u32>().ok()).filter(|p| alive(*p));
+    let json = JSON.load(Ordering::Relaxed);
+    if json {
+        emit(serde_json::json!({"type": "start", "id": id, "dir": state.target, "core": state.roster.core, "extra": state.roster.extra, "attached": true}));
+    } else {
+        eprintln!("Audit {id} of {}", state.target.display());
+    }
+    let stops = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    {
+        let stops = stops.clone();
+        let _ = ctrlc::set_handler(move || {
+            if stops.fetch_add(1, Ordering::Relaxed) >= 1 {
+                std::process::exit(130);
+            }
+        });
+    }
+    let (mut events_at, mut outputs_at, mut last_progress, mut asked_stop) = (0usize, 0usize, String::new(), false);
+    loop {
+        let alive_owner = owner();
+        // Whole lines only: the audit may be half way through writing one.
+        let read = |name: &str, at: &mut usize| -> Vec<String> {
+            let Ok(bytes) = std::fs::read(dir.join(name)) else { return Vec::new() };
+            let fresh = &bytes[(*at).min(bytes.len())..];
+            let Some(end) = fresh.iter().rposition(|b| *b == b'\n') else { return Vec::new() };
+            *at += end + 1;
+            String::from_utf8_lossy(&fresh[..end]).lines().map(String::from).collect()
+        };
+        for line in read("events", &mut events_at) {
+            if json {
+                emit(serde_json::json!({"type": "event", "text": line}));
+            } else {
+                eprintln!("{line}");
+            }
+        }
+        for line in read("outputs.jsonl", &mut outputs_at) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                show_output(&v);
+            }
+        }
+        let p = std::fs::read_to_string(dir.join("progress")).unwrap_or_default();
+        if json && p != last_progress && !p.is_empty() {
+            emit(serde_json::json!({"type": "progress", "text": p}));
+        }
+        last_progress = p;
+        if stops.load(Ordering::Relaxed) == 1 && !asked_stop {
+            asked_stop = true;
+            if let Some(pid) = alive_owner {
+                stop_process(pid);
+            }
+            eprintln!("Stopping the audit after the jobs in flight; Ctrl-C again leaves it running.");
+        }
+        if alive_owner.is_none() {
+            break;
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    let s = State::load(&id)?;
+    let report = s.dir().join("report.md");
+    match (s.phase, std::fs::read_to_string(&report)) {
+        (5, Ok(md)) => {
+            let confirmed = rules::ranked(&s.findings).len();
+            let undecided = s.findings.iter().filter(|f| rules::final_status(f) == Status::Disputed).count();
+            if json {
+                emit(serde_json::json!({"type": "done", "id": id, "report": report, "sarif": s.dir().join("report.sarif"), "confirmed": confirmed, "undecided": undecided, "reported": s.findings.len(), "markdown": md, "fix_prompt": std::fs::read_to_string(s.dir().join("fix-prompt.md")).unwrap_or_default()}));
+            } else {
+                println!("\n{confirmed} confirmed, {undecided} undecided, out of {} reported\nReport: {}\nFix prompt (paste into Claude): {}", s.findings.len(), report.display(), s.dir().join("fix-prompt.md").display());
+            }
+        }
+        _ => {
+            if json {
+                emit(serde_json::json!({"type": "stopped", "id": id}));
+            } else {
+                eprintln!("The audit stopped. Carry on with: bla audit --resume {id}");
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Asks the process running an audit to stop after its jobs in flight (Ctrl-C); on Windows, where there is no
+/// Ctrl-C to send to another process, it is ended, and its state saved after each job is where it resumes.
+fn stop_process(pid: u32) {
+    #[cfg(unix)]
+    let _ = Command::new("kill").args(["-INT", &pid.to_string()]).status();
+    #[cfg(windows)]
+    let _ = Command::new("taskkill").args(["/PID", &pid.to_string(), "/T", "/F"]).stdout(Stdio::null()).status();
 }
 
 fn phase(state: &Mutex<State>) -> u8 {
@@ -703,6 +897,7 @@ impl Runner {
                                 let doing = ["scanning", "mapping", "hunting", "checking", "judging", "reporting"][s.phase.min(5) as usize];
                                 progress(&s, &format!("{doing} {n}/{total}"));
                             }
+                            output(&logs.parent().unwrap_or(&logs).to_path_buf(), &job.label, &model, &answer);
                             done(&job, Some((model, answer)));
                         }
                         Err(e) if self.cancel.load(Ordering::Relaxed) => {
@@ -846,7 +1041,7 @@ impl Runner {
             if let Some(f) = s.findings.iter_mut().find(|f| f.id == id) {
                 if let Some((model, answer)) = done {
                     // A model can't check the same finding twice, nor one its own family reported.
-                    if !f.votes.iter().any(|v| v.model == model) && !f.finders.iter().any(|m| rules::family(m) == rules::family(&model)) {
+                    if !f.votes.iter().any(|v| v.model == model) && f.finders.first().is_none_or(|m| rules::family(m) != rules::family(&model)) {
                         let vote = rules::parse_vote(&answer, &model).unwrap_or(rules::Vote { model: model.clone(), verdict: Verdict::Unsure, reason: "gave no verdict".into(), severity: None });
                         f.votes.push(vote);
                     }
@@ -871,6 +1066,31 @@ impl Runner {
         s.save();
     }
 
+    /// One unified fix plan for everything confirmed: shared causes fixed once, in an order that breaks nothing. The
+    /// strongest core model writes it from the code; when it can't, the report uses the hunters' own fixes.
+    fn plan(&self) {
+        let s = self.state.lock().unwrap().clone();
+        let confirmed = rules::ranked(&s.findings);
+        let undecided: Vec<&Finding> = s.findings.iter().filter(|f| rules::final_status(f) == Status::Disputed).collect();
+        if confirmed.is_empty() && undecided.is_empty() {
+            self.state.lock().unwrap().planned = true;
+            return;
+        }
+        let mut models = s.roster.core.clone();
+        if let Some(i) = models.iter().position(|m| m == "alias-kimi-k31-pro") {
+            let kimi = models.remove(i);
+            models.insert(0, kimi);
+        }
+        tell(&s, &format!("Audit 5/5: writing one fix plan for {} findings with {}", confirmed.len() + undecided.len(), models.first().cloned().unwrap_or_default()));
+        let job = Job { key: "plan".into(), limit: MAP_LIMIT, label: "fix plan".into(), prompt: rules::plan_prompt(&confirmed, &undecided), models };
+        let answer = Mutex::new(None);
+        self.run(vec![job], |_, done| *answer.lock().unwrap() = done.map(|d| d.1));
+        let mut st = self.state.lock().unwrap();
+        st.fix_plan = answer.into_inner().unwrap().unwrap_or_default().trim().to_string();
+        st.planned = true;
+        st.save();
+    }
+
     fn judge(&self) {
         let s = self.state.lock().unwrap().clone();
         let dir = s.dir();
@@ -879,10 +1099,10 @@ impl Runner {
             .iter()
             .filter(|f| f.status == Status::Disputed && f.judge.is_none())
             .map(|f| {
-                let taken: Vec<String> = f.finders.iter().chain(f.votes.iter().map(|v| &v.model)).map(|m| rules::family(m)).collect();
+                let taken: Vec<String> = f.finders.iter().take(1).chain(f.votes.iter().map(|v| &v.model)).map(|m| rules::family(m)).collect();
                 let mut models: Vec<String> = s.roster.core.iter().filter(|m| !taken.contains(&rules::family(m))).cloned().collect();
                 // Everyone has spoken: a core model that didn't find it may still judge.
-                models.extend(s.roster.core.iter().filter(|m| !f.finders.iter().any(|x| rules::family(x) == rules::family(m))).cloned());
+                models.extend(s.roster.core.iter().filter(|m| f.finders.first().is_none_or(|x| rules::family(x) != rules::family(m))).cloned());
                 models.dedup();
                 Job { limit: CHECK_LIMIT, key: format!("judge-{}", f.id), label: format!("judge {} {}", f.id, util::clip(&f.title, 60)), prompt: rules::judge_prompt(f), models }
             })
@@ -1034,12 +1254,16 @@ fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Duration, cance
 
 fn write_report(s: &State, out: Option<&Path>) -> Result<(), String> {
     let target = s.target.display().to_string();
-    let summary = rules::Summary { target: &target, date: &s.started, threat_model: &s.threat_model, roster: &s.roster, units: s.units.len(), jobs: s.jobs, tokens: s.tokens };
+    let summary = rules::Summary { target: &target, date: &s.started, threat_model: &s.threat_model, roster: &s.roster, units: s.units.len(), jobs: s.jobs, tokens: s.tokens, fix_plan: &s.fix_plan };
     let md = rules::report_markdown(&summary, &s.findings);
     let sarif = serde_json::to_string_pretty(&rules::report_sarif(&s.findings, crate::update::current())).unwrap_or_default();
     let dir = s.dir();
     std::fs::write(dir.join("report.md"), &md).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("report.sarif"), &sarif).map_err(|e| e.to_string())?;
+    // The paste-into-Claude prompt on its own as well, for a script or a quick `pbcopy <`.
+    let undecided: Vec<&Finding> = s.findings.iter().filter(|f| rules::final_status(f) == Status::Disputed).collect();
+    let fix = rules::fix_prompt(&target, &rules::ranked(&s.findings), &undecided, &s.fix_plan);
+    let _ = std::fs::write(dir.join("fix-prompt.md"), &fix);
     if let Some(out) = out {
         std::fs::write(out, &md).map_err(|e| format!("{}: {e}", out.display()))?;
         std::fs::write(out.with_extension("sarif"), &sarif).map_err(|e| e.to_string())?;
@@ -1057,16 +1281,16 @@ fn write_report(s: &State, out: Option<&Path>) -> Result<(), String> {
     progress(s, "done, report in ~/.bla/audits");
     let report = out.map(Path::to_path_buf).unwrap_or(dir.join("report.md"));
     if JSON.load(Ordering::Relaxed) {
-        emit(serde_json::json!({"type": "done", "id": s.id, "report": report, "sarif": dir.join("report.sarif"), "confirmed": confirmed_list.len(), "undecided": disputed, "reported": s.findings.len(), "markdown": md}));
+        emit(serde_json::json!({"type": "done", "id": s.id, "report": report, "sarif": dir.join("report.sarif"), "confirmed": confirmed_list.len(), "undecided": disputed, "reported": s.findings.len(), "markdown": md, "fix_prompt": fix}));
     }
     if terminal {
-        println!("\nReport: {}", report.display());
+        println!("\nReport: {}\nFix prompt (paste into Claude): {}", report.display(), dir.join("fix-prompt.md").display());
     }
     {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("events")) {
             let list: Vec<String> = confirmed_list.iter().map(|f| format!("{} {} {}:{} {}", f.0, f.1, f.2, f.3, f.4)).collect();
-            let _ = writeln!(f, "Audit 5/5 done: {} confirmed, {disputed} undecided. {} Report: {}", confirmed_list.len(), list.join("; "), report.display());
+            let _ = writeln!(f, "Audit 5/5 done: {} confirmed, {disputed} undecided. {} Report: {} · Fix prompt to paste into Claude: {}", confirmed_list.len(), list.join("; "), report.display(), dir.join("fix-prompt.md").display());
         }
     }
     Ok(())
@@ -1107,11 +1331,15 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("events"), "Audit 1/5: mapping\nF1 high: half").unwrap();
         let mut seen = BTreeMap::new();
-        let first: Vec<String> = new_events(&mut seen, before).into_iter().filter(|l| l.starts_with("Audit 1")).collect();
+        let lines = |feed: Vec<Feed>| -> Vec<String> { feed.into_iter().filter_map(|f| if let Feed::Line(l) = f { Some(l) } else { None }).collect() };
+        let first: Vec<String> = lines(new_events(&mut seen, before)).into_iter().filter(|l| l.starts_with("Audit 1")).collect();
         assert_eq!(first, ["Audit 1/5: mapping"]);
         std::fs::write(dir.join("events"), "Audit 1/5: mapping\nF1 high: half written\n").unwrap();
-        assert!(new_events(&mut seen, before).contains(&"F1 high: half written".to_string()));
-        assert!(new_events(&mut seen, before).iter().all(|l| !l.starts_with("F1 high")));
+        std::fs::write(dir.join("outputs.jsonl"), "{\"model\":\"m1\",\"label\":\"src (injection)\",\"text\":\"no findings\"}\n").unwrap();
+        let feed = new_events(&mut seen, before);
+        assert!(feed.contains(&Feed::Line("F1 high: half written".into())));
+        assert!(feed.contains(&Feed::Output { title: "m1 · src (injection)".into(), text: "no findings".into() }));
+        assert!(lines(new_events(&mut seen, before)).iter().all(|l| !l.starts_with("F1 high")));
     }
 
     #[test]

@@ -1484,9 +1484,10 @@ final class ChatStore: ObservableObject {
     }
 
     /// Rewrites the activity's reply; `images` replaces its pictures when given.
-    func updateActivityChat(_ message: UUID, text: String, images: [String]? = nil, documents: [DocumentAttachment]? = nil, finished: Bool, failed: Bool = false) {
+    func updateActivityChat(_ message: UUID, text: String, images: [String]? = nil, documents: [DocumentAttachment]? = nil, reasoning: String? = nil, finished: Bool, failed: Bool = false) {
         updateMessage(message) {
             $0.content = text
+            if let reasoning { $0.reasoning = reasoning }
             if let images { $0.images = images }
             if let documents { $0.documents = documents }
             $0.status = finished ? nil : "Working…"
