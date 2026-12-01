@@ -47,11 +47,15 @@ class BlabladorApi(private val apiKey: String) {
         const val DEFAULT_ENDPOINT = "https://api.blablador.fz-juelich.de/v1"
         /** Where Blablador API keys are made: the Blablador Token Generator (sign in with JSC Login). */
         const val TOKEN_GENERATOR = "https://token.blablador.fz-juelich.de"
-        /** What a new key made for this app is called. */
+        /** What a new key made for this app is called, before the device. */
         const val KEY_NAME = "Blablador for Android"
 
+        /** "Blablador for Android (<Build.MODEL>)": a repeated name means the same device set up again. */
+        fun keyName(model: String? = android.os.Build.MODEL): String =
+            model?.trim()?.takeIf { it.isNotEmpty() }?.let { "$KEY_NAME ($it)" } ?: KEY_NAME
+
         /** The token generator's form for a new key, filled in with a name, "API key for <name>, made <date>" and a year. */
-        fun newKeyUrl(name: String = KEY_NAME, date: java.time.LocalDate = java.time.LocalDate.now(), days: Int = 365): String {
+        fun newKeyUrl(name: String = keyName(), date: java.time.LocalDate = java.time.LocalDate.now(), days: Int = 365): String {
             // URLEncoder writes a space as "+"; the form reads %20 the same way everywhere.
             fun encode(text: String) = java.net.URLEncoder.encode(text, "UTF-8").replace("+", "%20")
             val description = "API key for $name, made $date"

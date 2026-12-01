@@ -11,19 +11,15 @@ pub const DEFAULT_ENDPOINT: &str = "https://api.blablador.fz-juelich.de/v1";
 pub use blablador_models::{DEFAULT_MODEL, EMBEDDING_MODEL, RERANK_MODEL};
 pub const FALLBACK_EMBEDDING_MODEL: &str = "alias-embeddings";
 
-/// What a new key made for this app is called: "Blablador desktop (Windows|Linux|macOS)".
-pub fn key_name(os: &str) -> String {
-    let os = match os {
-        "windows" => "Windows",
-        "macos" => "macOS",
-        _ => "Linux",
-    };
-    format!("Blablador desktop ({os})")
+/// What a new key made for this app is called: "Blablador desktop (<OS>, <hostname>)".
+#[cfg(test)]
+pub fn key_name(os: &str, host: Option<&str>) -> String {
+    blablador_models::handoff::desktop_key_name(os, host)
 }
 
-/// The Blablador Token Generator's form for a new key, filled in for this app.
+/// The Blablador Token Generator's form for a new key, filled in for this app (the fallback of the hand-off).
 pub fn new_key_url() -> String {
-    let name = key_name(std::env::consts::OS);
+    let name = crate::handoff::key_name();
     blablador_models::new_token_url(&name, &blablador_models::token_description(&name, &blablador_models::today()), 365)
 }
 
@@ -31,9 +27,9 @@ pub fn new_key_url() -> String {
 mod key_tests {
     #[test]
     fn new_key_link_names_the_system() {
-        assert_eq!(super::key_name("windows"), "Blablador desktop (Windows)");
-        assert_eq!(super::key_name("macos"), "Blablador desktop (macOS)");
-        assert_eq!(super::key_name("linux"), "Blablador desktop (Linux)");
+        assert_eq!(super::key_name("windows", Some("LAB-PC")), "Blablador desktop (Windows, LAB-PC)");
+        assert_eq!(super::key_name("macos", None), "Blablador desktop (macOS)");
+        assert_eq!(super::key_name("linux", Some("pi")), "Blablador desktop (Linux, pi)");
         let url = super::new_key_url();
         assert!(url.starts_with("https://token.blablador.fz-juelich.de/tokens/new?name=Blablador%20desktop%20%28"), "{url}");
         assert!(url.contains("&description=API%20key%20for%20Blablador%20desktop") && url.ends_with("&days=365"), "{url}");

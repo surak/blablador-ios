@@ -49,6 +49,7 @@
 		9B2A76A6E3E0A1B200000209 /* PythonRunner.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B200000208 /* PythonRunner.swift */; };
 		9B2A76A6E3E0A1B20000020B /* Recall.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B20000020A /* Recall.swift */; };
 		9B2A76A6E3E0A1B20000047B /* DocumentExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B20000047A /* DocumentExport.swift */; };
+		9B2A76A6E3E0A1B2000009A2 /* KeyHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B2000009A1 /* KeyHandoff.swift */; };
 		9B2A76A6E3E0A1B20000048B /* Goals.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B20000048A /* Goals.swift */; };
 		9B2A76A6E3E0A1B2000004C1 /* Aside.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B2000004C2 /* Aside.swift */; };
 		9B2A76A6E3E0A1B20000049B /* VoiceConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B20000049A /* VoiceConversation.swift */; };
@@ -137,6 +138,7 @@
 		9B2A76A6E3E0A1B200000208 /* PythonRunner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PythonRunner.swift; sourceTree = "<group>"; };
 		9B2A76A6E3E0A1B20000020A /* Recall.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Recall.swift; sourceTree = "<group>"; };
 		9B2A76A6E3E0A1B20000047A /* DocumentExport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DocumentExport.swift; sourceTree = "<group>"; };
+		9B2A76A6E3E0A1B2000009A1 /* KeyHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyHandoff.swift; sourceTree = "<group>"; };
 		9B2A76A6E3E0A1B20000048A /* Goals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Goals.swift; sourceTree = "<group>"; };
 		9B2A76A6E3E0A1B2000004C2 /* Aside.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Aside.swift; sourceTree = "<group>"; };
 		9B2A76A6E3E0A1B20000049A /* VoiceConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceConversation.swift; sourceTree = "<group>"; };
@@ -227,6 +229,7 @@
 				9B2A76A6E3E0A1B20000020A /* Recall.swift */,
 				9B2A76A6E3E0A1B20000047A /* DocumentExport.swift */,
 				9B2A76A6E3E0A1B20000048A /* Goals.swift */,
+				9B2A76A6E3E0A1B2000009A1 /* KeyHandoff.swift */,
 				9B2A76A6E3E0A1B2000004C2 /* Aside.swift */,
 				9B2A76A6E3E0A1B20000049A /* VoiceConversation.swift */,
 				9B2A76A6E3E0A1B2000004AA /* AgentChanges.swift */,
@@ -409,6 +412,7 @@
 				9B2A76A6E3E0A1B20000020B /* Recall.swift in Sources */,
 				9B2A76A6E3E0A1B20000047B /* DocumentExport.swift in Sources */,
 				9B2A76A6E3E0A1B20000048B /* Goals.swift in Sources */,
+				9B2A76A6E3E0A1B2000009A2 /* KeyHandoff.swift in Sources */,
 				9B2A76A6E3E0A1B2000004C1 /* Aside.swift in Sources */,
 				9B2A76A6E3E0A1B20000049B /* VoiceConversation.swift in Sources */,
 				9B2A76A6E3E0A1B2000004AB /* AgentChanges.swift in Sources */,

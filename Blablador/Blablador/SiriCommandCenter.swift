@@ -45,7 +45,7 @@ final class SiriCommandCenter: ObservableObject {
         share(text: items.map(\.text).filter { !$0.isEmpty }.joined(separator: "\n\n"), files: items.flatMap(\.files))
     }
 
-    /// Opened files, and links: blablador://ask?q=… sends a question, blablador://new?text=… fills a new chat.
+    /// Opened files, and links: blablador://ask?q=… sends a question, blablador://new?text=… fills a new chat, blablador://key only brings the app forward.
     func open(_ url: URL) {
         if url.isFileURL {
             share(files: [url])
@@ -59,6 +59,9 @@ final class SiriCommandCenter: ObservableObject {
         case "ask": if !value("q").isEmpty { handle(command: value("q")) }
         case "talk": NotificationCenter.default.post(name: VoiceConversation.open, object: value("q").isEmpty ? nil : value("q"))
         case "new": share(text: [value("text"), value("url")].filter { !$0.isEmpty }.joined(separator: "\n"))
+        // The approval page's "Back to the app" after a key hand-off: opening the link brought the app forward,
+        // and the key arrives by the app's own polling, never in the link.
+        case "key": break
         default: break
         }
     }

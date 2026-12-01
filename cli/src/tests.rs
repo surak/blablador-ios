@@ -449,3 +449,73 @@ fn new_key_link_names_this_machine() {
     assert!(url.starts_with("https://token.blablador.fz-juelich.de/tokens/new?name=bla%20%28command%20line%29"), "{url}");
     assert!(url.ends_with("&days=365"), "{url}");
 }
+
+/// A token generator that answers each request with the next canned (status, body), recording the bodies it got.
+fn fake_token_generator(answers: Vec<(u16, &'static str)>) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+    use std::io::{BufRead, BufReader, Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for (status, body) in answers {
+            let Ok((stream, _)) = listener.accept() else { return };
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let path = line.split_whitespace().nth(1).unwrap_or("").to_string();
+            let mut length = 0;
+            loop {
+                let mut h = String::new();
+                reader.read_line(&mut h).unwrap();
+                if h.trim().is_empty() { break; }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") { length = v.trim().parse().unwrap(); }
+            }
+            let mut buf = vec![0; length];
+            reader.read_exact(&mut buf).unwrap();
+            log.lock().unwrap().push(format!("{path} {}", String::from_utf8_lossy(&buf)));
+            let mut stream = stream;
+            let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+        }
+    });
+    (base, seen)
+}
+
+#[test]
+fn handoff_starts_polls_backs_off_and_collects_the_key() {
+    use blablador_models::handoff::Poll;
+    let (base, seen) = fake_token_generator(vec![
+        (201, r#"{"request_id":"secret-id","user_code":"WDJB-MJHT","approve_url":"https://t/key-requests/WDJB-MJHT","expires_in":600,"interval":1}"#),
+        (200, r#"{"status":"pending"}"#),
+        (429, ""),
+        (200, r#"{"status":"approved","token":"blablador-new","name":"bla","expires_at":"2027-12-01T00:00:00+00:00"}"#),
+    ]);
+    let started = crate::handoff::start(&base, "bla (command line) on lab").unwrap();
+    assert_eq!(started.user_code, "WDJB-MJHT");
+    let (tx, rx) = std::sync::mpsc::channel();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    crate::handoff::wait(&base, &started, &stop, std::time::Duration::from_millis(5), &tx);
+    assert_eq!(rx.recv().unwrap(), Poll::Approved { token: "blablador-new".into(), name: "bla".into(), expires_at: "2027-12-01T00:00:00+00:00".into() });
+    let seen = seen.lock().unwrap();
+    assert!(seen[0].starts_with("/api/v1/key-requests {") && seen[0].contains(r#""name":"bla (command line) on lab""#) && seen[0].contains(r#""days":365"#), "{seen:?}");
+    assert!(!seen[0].contains("return_url"));
+    assert_eq!(seen[1], r#"/api/v1/key-requests/poll {"request_id":"secret-id"}"#);
+    assert_eq!(seen.len(), 4);
+}
+
+#[test]
+fn handoff_reports_a_denial_and_falls_back_without_a_server() {
+    use blablador_models::handoff::Poll;
+    let (base, _) = fake_token_generator(vec![
+        (201, r#"{"request_id":"r","user_code":"AAAABBBB","approve_url":"https://t/x","expires_in":600,"interval":1}"#),
+        (200, r#"{"status":"denied"}"#),
+    ]);
+    let started = crate::handoff::start(&base, "bla").unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::handoff::wait(&base, &started, &std::sync::atomic::AtomicBool::new(false), std::time::Duration::from_millis(5), &tx);
+    assert_eq!(rx.recv().unwrap(), Poll::Denied);
+    // An older token generator answers 404; nothing listening at all is the same: the prefilled form instead.
+    let (old, _) = fake_token_generator(vec![(404, "Not Found")]);
+    assert!(crate::handoff::start(&old, "bla").is_none());
+    assert!(crate::handoff::start("http://127.0.0.1:9", "bla").is_none());
+}

@@ -11,6 +11,7 @@ mod clipboard;
 mod commands;
 mod effort;
 mod extract;
+mod handoff;
 mod knowledge;
 mod mapper;
 mod markdown;

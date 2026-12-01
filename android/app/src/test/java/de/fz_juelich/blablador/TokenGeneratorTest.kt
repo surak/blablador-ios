@@ -13,7 +13,7 @@ class TokenGeneratorTest {
         assertEquals(
             "https://token.blablador.fz-juelich.de/tokens/new?name=Blablador%20for%20Android" +
                 "&description=API%20key%20for%20Blablador%20for%20Android%2C%20made%202026-12-01&days=365",
-            BlabladorApi.newKeyUrl(date = LocalDate.of(2026, 12, 1)),
+            BlabladorApi.newKeyUrl(name = BlabladorApi.KEY_NAME, date = LocalDate.of(2026, 12, 1)),
         )
     }
 

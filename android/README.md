@@ -93,7 +93,7 @@ uninstalling first.
 ## Requirements
 
 - Android 8.0 (API 26) or later
-- A Blablador API key from the Blablador Token Generator (https://token.blablador.fz-juelich.de): sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key into Settings
+- A Blablador API key from the Blablador Token Generator (https://token.blablador.fz-juelich.de): Settings → Get a Blablador API key opens the approval page in the browser; sign in with your institution (JSC Login), check the code matches, press Approve and the key arrives in the app by itself (or paste a key made there)
 
 ## Building
 

@@ -13,6 +13,8 @@
 pub mod molecular;
 /// A security audit by several models that check each other.
 pub mod audit;
+/// The key hand-off: an app asks the token generator for a key and collects it once the user approves.
+pub mod handoff;
 
 /// The default chat model.
 pub const DEFAULT_MODEL: &str = "deepseek-v4.1-flash-at-hzdr";
@@ -154,6 +156,11 @@ pub fn helper_model<'a>(endpoint: &str, chat_model: &'a str) -> &'a str {
 
 /// Where Blablador API keys are made: the Blablador Token Generator (sign in with JSC Login).
 pub const TOKEN_GENERATOR: &str = "https://token.blablador.fz-juelich.de";
+
+/// The token generator to use: `BLABLADOR_TOKEN_GENERATOR` when set (a test copy, or someone's own), else Blablador's.
+pub fn token_generator() -> String {
+    std::env::var("BLABLADOR_TOKEN_GENERATOR").ok().map(|b| b.trim().trim_end_matches('/').to_string()).filter(|b| !b.is_empty()).unwrap_or_else(|| TOKEN_GENERATOR.to_string())
+}
 
 /// The token generator's form for a new key, filled in with `name`, `description` and a lifetime of `days`.
 pub fn new_token_url(name: &str, description: &str, days: u32) -> String {

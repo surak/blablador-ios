@@ -23,6 +23,9 @@ import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.foundation.layout.size
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -70,7 +73,7 @@ fun SettingsScreen(vm: ChatViewModel, onOpenKnowledge: () -> Unit, onOpenVoices:
         ) {
             Section("Blablador API", footer = listOfNotNull(
                 vm.modelsError ?: if (vm.models.isNotEmpty()) "Connected – ${vm.chatModels.size} chat models available." else null,
-                "The endpoint is Blablador unless you change it. For a Blablador API key, sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.",
+                "The endpoint is Blablador unless you change it. Get a Blablador API key opens your browser: sign in with your institution (JSC Login), approve the request showing the same code, and the key is saved here by itself. You can also paste a key.",
             ).joinToString("\n\n")) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(endpoint, { endpoint = it }, Modifier.weight(1f), label = { Text("Endpoint") }, singleLine = true,
@@ -83,9 +86,35 @@ fun SettingsScreen(vm: ChatViewModel, onOpenKnowledge: () -> Unit, onOpenVoices:
                 OutlinedTextField(key, { key = it }, Modifier.fillMaxWidth(), label = { Text("API key") }, singleLine = true,
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
-                TextButton(onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(BlabladorApi.newKeyUrl())))
-                }) { Text("Get a Blablador API key") }
+                // A key that arrives by the hand-off shows as set.
+                LaunchedEffect(vm.apiKey) { key = vm.apiKey }
+                val openUrl = { url: String -> context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                if (endpoint.trim() != BlabladorApi.DEFAULT_ENDPOINT) {
+                    TextButton(onClick = { openUrl(BlabladorApi.newKeyUrl()) }) { Text("Get a Blablador API key") }
+                } else when (val state = vm.keyRequest) {
+                    de.fz_juelich.blablador.data.KeyHandoff.State.Idle ->
+                        TextButton(onClick = { vm.requestKey(openUrl) }) { Text("Get a Blablador API key") }
+                    de.fz_juelich.blablador.data.KeyHandoff.State.Starting -> Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                        Text("  Asking the token generator…")
+                    }
+                    is de.fz_juelich.blablador.data.KeyHandoff.State.Waiting -> Column {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                            Text("  Approve the request in your browser. Code: ")
+                        }
+                        Text(state.code, style = MaterialTheme.typography.headlineSmall, fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                        Row {
+                            TextButton(onClick = { openUrl(state.url) }) { Text("Open the page again") }
+                            TextButton(onClick = { vm.cancelKeyRequest() }) { Text("Cancel") }
+                        }
+                    }
+                    is de.fz_juelich.blablador.data.KeyHandoff.State.Ended -> Column {
+                        Text(state.message)
+                        TextButton(onClick = { vm.requestKey(openUrl) }) { Text("Try again") }
+                    }
+                    de.fz_juelich.blablador.data.KeyHandoff.State.Saved -> Text("Key saved", color = MaterialTheme.colorScheme.primary)
+                }
                 TextButton(onClick = { vm.updateConnection(key, endpoint) }) { Text("Connect") }
             }
 

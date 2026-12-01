@@ -193,6 +193,11 @@ fun ChatScreen(vm: ChatViewModel) {
     val drawer = rememberDrawerState(DrawerValue.Closed)
     val scope = rememberCoroutineScope()
     val pages = remember { mutableStateListOf<Page>().apply { if (vm.apiKey.isEmpty()) add(Page.Settings) } }
+    // Settings opened by itself because there was no key: a key from the hand-off closes the whole setup.
+    val settingsForMissingKey = remember { vm.apiKey.isEmpty() }
+    LaunchedEffect(vm.keyArrivals) {
+        if (vm.keyArrivals > 0 && !de.fz_juelich.blablador.data.KeyHandoff.settingsStaysOpen(settingsForMissingKey)) pages.remove(Page.Settings)
+    }
     fun open(page: Page) { pages.add(page) }
     fun close() { pages.removeLastOrNull() }
 

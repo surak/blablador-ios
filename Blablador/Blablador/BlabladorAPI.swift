@@ -90,13 +90,22 @@ struct BlabladorAPI {
     /// Where Blablador API keys are made: the Blablador Token Generator (sign in with JSC Login).
     static let tokenGenerator = "https://token.blablador.fz-juelich.de"
 
-    /// What a new key made for this app is called: "Blablador for Mac", "Blablador for iPhone" or "Blablador for iPad".
+    /// What a new key made for this app is called, with the device so a repeated name means the same device set up
+    /// again: "Blablador for Mac (<computer name>)", "Blablador for iPhone (iPhone)" (iOS hides the user's device
+    /// name, so the model it is) or "Blablador for iPad (iPad)".
     @MainActor static var keyName: String {
 #if os(macOS)
-        return "Blablador for Mac"
+        return keyName(platform: "Mac", device: Host.current().localizedName)
 #else
-        return UIDevice.current.userInterfaceIdiom == .pad ? "Blablador for iPad" : "Blablador for iPhone"
+        let device = UIDevice.current
+        return keyName(platform: device.userInterfaceIdiom == .pad ? "iPad" : "iPhone", device: device.model)
 #endif
+    }
+
+    /// "Blablador for <platform> (<device>)", or without the brackets when the device has no name.
+    static func keyName(platform: String, device: String?) -> String {
+        let device = device?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return device.isEmpty ? "Blablador for \(platform)" : "Blablador for \(platform) (\(device))"
     }
 
     /// The token generator's form for a new key, filled in with a name, "API key for <name>, made <date>" and a year.

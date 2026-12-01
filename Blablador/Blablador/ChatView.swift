@@ -32,6 +32,8 @@ struct ChatView: View {
     @State private var shareArrived = Date.distantPast
     @State private var dropTargeted = false
     @State private var showSettings = false
+    /// Settings opened because there was no key yet, so a key from the hand-off closes the whole setup.
+    @State private var settingsForMissingKey = false
     @State private var showDecision = false
     @State private var showCloneVoice = false
     @State private var whatsNew: (version: String, items: [WhatsNewItem])?
@@ -77,8 +79,9 @@ struct ChatView: View {
             }
         }
         .sheet(isPresented: $showSettings) {
-            SettingsView()
+            SettingsView(openedForMissingKey: settingsForMissingKey)
                 .environmentObject(store)
+                .onDisappear { settingsForMissingKey = false }
         }
         .sheet(isPresented: $showKnowledge) {
             NavigationStack {
@@ -118,7 +121,7 @@ struct ChatView: View {
         .task {
             await store.loadModels()
             await store.loadUserName()
-            if store.apiKey.isEmpty { showSettings = true }
+            if store.apiKey.isEmpty { settingsForMissingKey = true; showSettings = true }
         }
         .onChange(of: store.settingsRequested) { _, requested in
             if requested {

@@ -4,6 +4,9 @@ struct SettingsView: View {
     @State private var responseTimeout = BlabladorAPI.responseTimeoutMinutes
     @EnvironmentObject private var store: ChatStore
     @Environment(\.dismiss) private var dismiss
+    /// Opened by itself because there was no key: a key that arrives by the hand-off closes it again.
+    var openedForMissingKey = false
+    @StateObject private var keyRequester = KeyRequester()
     @State private var apiKey = ""
     @State private var endpoint = BlabladorAPI.endpoint
     @State private var confirmDelete = false
@@ -43,7 +46,23 @@ struct SettingsView: View {
 #if os(iOS)
                         .textInputAutocapitalization(.never)
 #endif
-                    Link("Get a Blablador API key", destination: BlabladorAPI.newKeyURL())
+                    if endpoint.trimmingCharacters(in: .whitespacesAndNewlines) == BlabladorAPI.defaultEndpoint {
+                        KeyRequestView(requester: keyRequester) {
+#if os(iOS)
+                            let returnURL: String? = KeyHandoff.returnURL
+#else
+                            let returnURL: String? = nil
+#endif
+                            keyRequester.start(name: BlabladorAPI.keyName, returnURL: returnURL) { token in
+                                // Saved exactly as a pasted key is.
+                                apiKey = token
+                                save()
+                                if !KeyHandoff.settingsStaysOpen(openedForMissingKey: openedForMissingKey) { dismiss() }
+                            }
+                        }
+                    } else {
+                        Link("Get a Blablador API key", destination: BlabladorAPI.newKeyURL())
+                    }
                 } header: {
                     Text("Blablador API")
                 } footer: {
@@ -53,7 +72,7 @@ struct SettingsView: View {
                         } else if !store.models.isEmpty {
                             Text("Connected – \(store.chatModels.count) chat models available.")
                         }
-                        Text("The endpoint is Blablador unless you change it. For a Blablador API key, sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.")
+                        Text("The endpoint is Blablador unless you change it. Get a Blablador API key opens your browser: sign in with your institution (JSC Login), approve the request showing the same code, and the key is saved here by itself. You can also paste a key.")
                     }
                 }
 

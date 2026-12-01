@@ -32,6 +32,9 @@ sealed interface Incoming {
                 "memory" -> AddMemory
                 "chat" -> query["id"]?.takeIf { it.isNotBlank() }?.let(::OpenChat)
                 "tasks" -> Tasks
+                // The approval page's "Back to the app" after a key hand-off: opening the link brought the app to
+                // the front, which is all it does; the key arrives by the app's own polling, never in the link.
+                "key" -> null
                 else -> null
             }
         }

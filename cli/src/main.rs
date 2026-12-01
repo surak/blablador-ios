@@ -6,6 +6,7 @@ mod audit;
 mod config;
 mod context;
 mod decide;
+mod handoff;
 
 /// The reasoning efforts bla offers, as in the apps.
 const EFFORTS: [&str; 5] = ["off", "low", "medium", "high", "max"];
@@ -378,15 +379,11 @@ pub(crate) fn new_key_url() -> String {
 
 /// "bla (command line) on <host>", or without the host when it can't be found.
 pub(crate) fn key_name(host: Option<&str>) -> String {
-    match host.map(str::trim).filter(|h| !h.is_empty()) {
-        Some(h) => format!("bla (command line) on {h}"),
-        None => "bla (command line)".to_string(),
-    }
+    blablador_models::handoff::cli_key_name(host)
 }
 
 fn hostname() -> Option<String> {
-    let out = std::process::Command::new("hostname").output().ok()?;
-    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+    blablador_models::handoff::hostname()
 }
 
 const KEY_GUIDE: &str = "https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_api_access/";
@@ -416,11 +413,26 @@ fn login() -> bool {
             eprintln!();
         }
         eprintln!("A Blablador API key comes from the Blablador Token Generator.\n");
-        let url = new_key_url();
-        if util::open_url(&url) {
-            eprintln!("Opened your browser to make one. Sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.\n");
+        // The hand-off first: approve in the browser and the key arrives by itself. An older token generator (or
+        // none reachable) falls back to the prefilled form, whose key is pasted here.
+        let base = handoff::base();
+        let started = (endpoint == config::DEFAULT_ENDPOINT).then(|| handoff::start(&base, &key_name(hostname().as_deref()))).flatten();
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        if let Some(started) = started {
+            let opened = util::open_url(&started.approve_url);
+            eprintln!("{} and approve the request. Code: {}", if opened { "Opened your browser: sign in" } else { "Open this link (on any device), sign in" }, started.user_code);
+            eprintln!("  {}\n", started.approve_url);
+            eprintln!("Waiting for the approval… the key is saved by itself. Or paste a key yourself.\n");
+            handoff::spawn(base, started, stop.clone(), tx);
         } else {
-            eprintln!("Make one here: sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.\n  {url}\n");
+            drop(tx);
+            let url = new_key_url();
+            if util::open_url(&url) {
+                eprintln!("Opened your browser to make one. Sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.\n");
+            } else {
+                eprintln!("Make one here: sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.\n  {url}\n");
+            }
         }
         let prompt = if found.is_empty() {
             "Paste your key, then Enter.".to_string()
@@ -428,7 +440,17 @@ fn login() -> bool {
             format!("Paste your key, or a number above to use that one (1-{}), then Enter.", found.len())
         };
         eprintln!("{prompt}  (How this works: {KEY_GUIDE})\n");
-        let typed = rpassword::read_password().unwrap_or_default();
+        let input = handoff::read_key_or_answer(&rx);
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let typed = match input {
+            handoff::Input::Handed(blablador_models::handoff::Poll::Approved { token, .. }) => {
+                // A key made by the token generator belongs to Blablador.
+                picked_url = Some(config::DEFAULT_ENDPOINT.to_string());
+                token
+            }
+            handoff::Input::Handed(_) => String::new(),
+            handoff::Input::Typed(t) => t,
+        };
         let typed = typed.trim().to_string();
         if let Ok(n) = typed.parse::<usize>() {
             if let Some(f) = found.get(n.wrapping_sub(1)) {
@@ -466,6 +488,7 @@ fn login() -> bool {
     match secret::save(&key) {
         Ok(place) => {
             println!("Saved the key in {place}.");
+            println!("Key saved.");
             true
         }
         Err(e) => {

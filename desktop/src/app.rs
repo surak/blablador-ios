@@ -68,6 +68,11 @@ pub struct App {
     /// turn shares it.
     aside_questions: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
     show_settings: bool,
+    /// Settings opened by itself because there was no key; it closes again when a key arrives by the hand-off.
+    settings_for_missing_key: bool,
+    /// "Get a Blablador API key" while it waits for the approval in the browser.
+    key_request: Option<crate::handoff::KeyRequest>,
+    key_events: Option<std::sync::mpsc::Receiver<crate::handoff::Event>>,
     show_memory: bool,
     show_knowledge: bool,
     mapper: crate::mapper::Mapper,
@@ -122,6 +127,9 @@ impl App {
             events: Events { sender, context: cc.egui_ctx.clone() },
             receiver,
             show_settings: api_key.is_empty() && std::env::var_os("BLABLADOR_INPUT_PROBE").is_none(),
+            settings_for_missing_key: api_key.is_empty() && std::env::var_os("BLABLADOR_INPUT_PROBE").is_none(),
+            key_request: None,
+            key_events: None,
             key_draft: api_key.clone(),
             api_key,
             settings,
@@ -1662,6 +1670,126 @@ impl App {
         });
     }
 
+    /// "Get a Blablador API key": on the Blablador endpoint the hand-off (approve in the browser, the key arrives by
+    /// itself); elsewhere, or when the token generator can't do it, the prefilled form whose key is pasted.
+    fn key_request_ui(&mut self, ui: &mut egui::Ui) {
+        use crate::handoff::State;
+        let hint = "Sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.";
+        if self.settings.endpoint.trim_end_matches('/') != crate::api::DEFAULT_ENDPOINT {
+            ui.hyperlink_to("Get a Blablador API key", crate::api::new_key_url()).on_hover_text(hint);
+            return;
+        }
+        let mut start = false;
+        let mut cancel = false;
+        ui.vertical(|ui| match self.key_request.as_ref().map(|r| r.state.clone()) {
+            None => start = ui.link("Get a Blablador API key").on_hover_text("Opens your browser: approve the request there and the key is saved here by itself.").clicked(),
+            Some(State::Starting) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Asking the token generator…");
+                });
+            }
+            Some(State::Waiting { code, url }) => {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label("Approve the request in your browser. Code:");
+                    ui.strong(egui::RichText::new(code).monospace().size(16.0));
+                });
+                ui.horizontal(|ui| {
+                    ui.hyperlink_to("Open the page again", url);
+                    cancel = ui.button("Cancel").clicked();
+                });
+            }
+            Some(State::Ended(message)) => {
+                ui.label(message);
+                ui.horizontal(|ui| {
+                    start = ui.button("Try again").clicked();
+                    cancel = ui.button("Close").clicked();
+                });
+            }
+        });
+        if cancel {
+            if let Some(r) = self.key_request.take() {
+                r.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            self.key_events = None;
+        }
+        if start {
+            self.start_key_request();
+        }
+    }
+
+    fn start_key_request(&mut self) {
+        if let Some(r) = self.key_request.take() {
+            r.stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        self.key_request = Some(crate::handoff::KeyRequest { state: crate::handoff::State::Starting, stop: stop.clone() });
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.key_events = Some(rx);
+        let ctx = self.events.context.clone();
+        self.runtime.spawn(async move {
+            let base = blablador_models::token_generator();
+            let base = base.as_str();
+            let started = crate::handoff::start(base, &crate::handoff::key_name()).await;
+            let _ = tx.send(crate::handoff::Event::Started(started.clone()));
+            ctx.request_repaint();
+            if let Some(started) = started {
+                if let Some(answer) = crate::handoff::wait(base, &started, &stop, std::time::Duration::from_secs(1)).await {
+                    let _ = tx.send(crate::handoff::Event::Settled(answer));
+                    ctx.request_repaint();
+                }
+            }
+        });
+    }
+
+    /// What the hand-off's task said since the last frame.
+    fn key_request_events(&mut self, ctx: &egui::Context) {
+        use crate::handoff::{Event, State};
+        use blablador_models::handoff::Poll;
+        let Some(rx) = &self.key_events else { return };
+        let events: Vec<Event> = rx.try_iter().collect();
+        for event in events {
+            match event {
+                Event::Started(Some(started)) => {
+                    // BLABLADOR_NO_BROWSER: a test approves by itself and must not open pages on the desk.
+                    if std::env::var_os("BLABLADOR_NO_BROWSER").is_none() {
+                        ctx.open_url(egui::OpenUrl::new_tab(&started.approve_url));
+                    }
+                    if let Some(r) = &mut self.key_request {
+                        r.state = State::Waiting { code: started.user_code, url: started.approve_url };
+                    }
+                }
+                // An older token generator, or none reachable: the prefilled form, as before the hand-off.
+                Event::Started(None) => {
+                    ctx.open_url(egui::OpenUrl::new_tab(crate::api::new_key_url()));
+                    self.key_request = None;
+                    self.key_events = None;
+                    self.notice = Some(("Make the key in your browser and paste it into Settings".into(), std::time::Instant::now()));
+                }
+                Event::Settled(Poll::Approved { token, .. }) => {
+                    // Saved exactly as the Save button saves a pasted key.
+                    self.key_draft = token.trim().to_string();
+                    storage::set_api_key(&self.key_draft);
+                    self.api_key = self.key_draft.clone();
+                    self.load_models();
+                    self.key_request = None;
+                    self.key_events = None;
+                    self.show_settings = crate::handoff::settings_after_key(self.show_settings, self.settings_for_missing_key);
+                    self.settings_for_missing_key = false;
+                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+                    self.notice = Some(("Key saved".into(), std::time::Instant::now()));
+                }
+                Event::Settled(other) => {
+                    let message = blablador_models::handoff::final_message(&other).unwrap_or("The request ended.");
+                    if let Some(r) = &mut self.key_request {
+                        r.state = State::Ended(message.to_string());
+                    }
+                }
+            }
+        }
+    }
+
     fn settings_window(&mut self, ctx: &egui::Context) {
         let mut open = self.show_settings;
         egui::Window::new("Settings").open(&mut open).default_width(480.0).show(ctx, |ui| {
@@ -1677,8 +1805,7 @@ impl App {
                 });
                 ui.end_row();
                 ui.label("");
-                ui.hyperlink_to("Get a Blablador API key", crate::api::new_key_url())
-                    .on_hover_text("Sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.");
+                self.key_request_ui(ui);
                 ui.end_row();
 
                 ui.label("Endpoint");
@@ -2194,6 +2321,7 @@ impl eframe::App for App {
             }
         }
 
+        self.key_request_events(ctx);
         self.settings_window(ctx);
         self.memory_window(ctx);
         self.knowledge_window(ctx);

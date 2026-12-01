@@ -220,6 +220,27 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         updateApiKey(key)
     }
 
+    /** "Get a Blablador API key" in Settings, while it waits for the approval in the browser. */
+    var keyRequest by mutableStateOf<de.fz_juelich.blablador.data.KeyHandoff.State>(de.fz_juelich.blablador.data.KeyHandoff.State.Idle)
+    /** Counts keys that arrived by the hand-off, so the screen that asked for one can close. */
+    var keyArrivals by mutableIntStateOf(0)
+    private var keyJob: kotlinx.coroutines.Job? = null
+
+    /** Starts the key hand-off; an approved key is saved exactly as a pasted one ([updateApiKey]). */
+    fun requestKey(openUrl: (String) -> Unit, base: String = BlabladorApi.TOKEN_GENERATOR, unitMs: Long = 1000) {
+        keyJob?.cancel()
+        keyJob = viewModelScope.launch {
+            de.fz_juelich.blablador.data.KeyHandoff.run(base, BlabladorApi.keyName(), openUrl,
+                save = { updateApiKey(it); keyArrivals++ }, state = { keyRequest = it }, unitMs = unitMs)
+        }
+    }
+
+    fun cancelKeyRequest() {
+        keyJob?.cancel()
+        keyJob = null
+        keyRequest = de.fz_juelich.blablador.data.KeyHandoff.State.Idle
+    }
+
     fun updateApiKey(key: String) {
         val trimmed = key.trim()
         if (trimmed == apiKey) return

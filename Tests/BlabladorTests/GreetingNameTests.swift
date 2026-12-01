@@ -92,7 +92,7 @@ final class GreetingNameTests: XCTestCase {
         XCTAssertEqual(url.absoluteString, "https://token.blablador.fz-juelich.de/tokens/new?name=Blablador%20for%20Mac"
             + "&description=API%20key%20for%20Blablador%20for%20Mac%2C%20made%202026-12-01&days=365")
 #if os(macOS)
-        XCTAssertEqual(BlabladorAPI.keyName, "Blablador for Mac")
+        XCTAssertTrue(BlabladorAPI.keyName.hasPrefix("Blablador for Mac"))
 #endif
     }
 
