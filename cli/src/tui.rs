@@ -290,6 +290,11 @@ struct State {
     dragging: Option<Drag>,
     /// Where a selection in the input box started; it runs from here to the cursor.
     input_anchor: Option<usize>,
+    /// Queued messages taken back into the box (Up) or sent at once (Ctrl-X Ctrl-S): the chat loop has them in its
+    /// channel already, so it skips them when they come up.
+    withdrawn: Vec<String>,
+    /// Ctrl-X was pressed: Ctrl-S next sends now.
+    chord_x: bool,
     toast: Option<(String, Instant)>,
     /// Ctrl-C once more to quit.
     quit_armed: Option<Instant>,
@@ -336,6 +341,8 @@ impl State {
             selection: None,
             dragging: None,
             input_anchor: None,
+            withdrawn: Vec::new(),
+            chord_x: false,
             toast: None,
             quit_armed: None,
             info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0 },
@@ -446,6 +453,8 @@ impl Screen {
             selection: None,
             dragging: None,
             input_anchor: None,
+            withdrawn: Vec::new(),
+            chord_x: false,
             toast: None,
             quit_armed: None,
             info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0 },
@@ -553,7 +562,20 @@ impl Screen {
         });
         let line = match late {
             Some(line) => line,
-            None => self.lines.recv().ok().flatten()?,
+            None => loop {
+                let line = self.lines.recv().ok().flatten()?;
+                // A queued message taken back to edit, or already sent with Ctrl-X Ctrl-S, is not sent again.
+                let taken = self.with(|s| match s.withdrawn.iter().position(|w| *w == line) {
+                    Some(i) => {
+                        s.withdrawn.remove(i);
+                        true
+                    }
+                    None => false,
+                });
+                if !taken {
+                    break line;
+                }
+            },
         };
         self.with(|s| {
             if let Some(i) = s.queued.iter().position(|q| *q == line) {
@@ -1399,7 +1421,7 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
     let first_row = cursor_at.0.saturating_sub(input_rows as usize - 1);
     if s.input.is_empty() {
         let hint =
-            if s.busy { "Enter queues a message · /steer changes course · Esc stops it" } else { "Ask anything · / commands · @file · !shell · Shift-Enter new line" };
+            if s.busy && !s.queued.is_empty() { "↑ edits the queued message · Ctrl-X Ctrl-S sends it now · Esc stops the answer" } else if s.busy { "Enter queues a message · Ctrl-X Ctrl-S sends it now · Esc stops it" } else { "Ask anything · / commands · @file · !shell · Shift-Enter new line" };
         frame.buffer_mut().set_string(inner.x, inner.y, hint, dim);
     } else {
         for (i, text) in input_lines(&s.input, inner_width).iter().enumerate().skip(first_row).take(input_rows as usize) {
@@ -1790,6 +1812,38 @@ fn key(s: &mut State, k: KeyEvent, lines: &Sender<Option<String>>, cancel: &Atom
         }
     }
     s.input_anchor = None;
+    // Ctrl-X Ctrl-S sends now: what is in the box, else the oldest queued message. While an answer is being written
+    // it goes in as a steer, which the model reads before its next step.
+    if std::mem::take(&mut s.chord_x) && ctrl && k.code == KeyCode::Char('s') {
+        let typed = s.input_text();
+        let text = if !typed.trim().is_empty() {
+            s.set_input("");
+            Some(typed)
+        } else if !s.queued.is_empty() {
+            let q = s.queued.remove(0);
+            s.withdrawn.push(q.clone());
+            Some(q)
+        } else {
+            None
+        };
+        match text {
+            Some(text) if s.busy => {
+                s.steering.push(text);
+                s.toast("Sent now: the model reads it before its next step.");
+            }
+            Some(text) => {
+                let _ = lines.send(Some(text));
+            }
+            None => s.toast("Nothing to send."),
+        }
+        s.top = None;
+        return;
+    }
+    if ctrl && k.code == KeyCode::Char('x') {
+        s.chord_x = true;
+        s.toast("Ctrl-X: Ctrl-S sends now");
+        return;
+    }
     let suggestions = s.suggestions();
     match k.code {
         KeyCode::Char('c') if ctrl => {
@@ -1958,6 +2012,13 @@ fn key(s: &mut State, k: KeyEvent, lines: &Sender<Option<String>>, cancel: &Atom
         KeyCode::Up if !suggestions.is_empty() => s.suggestion = s.suggestion.checked_sub(1).unwrap_or(suggestions.len() - 1),
         KeyCode::Down if !suggestions.is_empty() => s.suggestion = (s.suggestion + 1) % suggestions.len(),
         KeyCode::Up if shift => scroll(s, -1),
+        // Up in an empty box takes the last queued message back to edit; Enter queues it again.
+        KeyCode::Up if s.input.is_empty() && !s.queued.is_empty() => {
+            let q = s.queued.pop().unwrap_or_default();
+            s.withdrawn.push(q.clone());
+            s.set_input(&q);
+            s.toast("Back in the box: Enter queues it again, Ctrl-X Ctrl-S sends it now.");
+        }
         KeyCode::Down if shift => scroll(s, 1),
         KeyCode::Up => {
             let width = s.hits.input.width.max(4) as usize;
@@ -2443,6 +2504,27 @@ mod tests {
         assert_eq!((s.cursor, s.input_anchor), (9, None));
         s.input_anchor = Some(9);
         assert_eq!(input_selection(&s), None, "an empty selection is no selection");
+    }
+
+    #[test]
+    fn a_queued_message_can_be_taken_back_or_sent_now() {
+        let (tx, rx) = channel();
+        let cancel = AtomicBool::new(false);
+        let press = |s: &mut State, code, mods| key(s, KeyEvent::new(code, mods), &tx, &cancel);
+        let mut s = State::empty();
+        s.busy = true;
+        s.queued = vec!["first".into(), "second".into()];
+        press(&mut s, KeyCode::Up, KeyModifiers::NONE);
+        assert_eq!((s.input_text().as_str(), s.queued.len(), s.withdrawn.len()), ("second", 1, 1));
+        press(&mut s, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        press(&mut s, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(s.steering, ["second"], "what is in the box goes first");
+        assert!(s.input.is_empty());
+        press(&mut s, KeyCode::Char('x'), KeyModifiers::CONTROL);
+        press(&mut s, KeyCode::Char('s'), KeyModifiers::CONTROL);
+        assert_eq!(s.steering, ["second", "first"], "then the oldest queued one");
+        assert!(s.queued.is_empty() && s.withdrawn.contains(&"first".to_string()));
+        drop(rx);
     }
 
     fn screen_for_tests(text: &str) -> State {
