@@ -173,7 +173,7 @@ bla audit --roster                 # the models, which are online, how each has 
 bla audit --resume 20261201-140708-1a2b   # carry on after Ctrl-C
 ```
 
-The report ends with **Fix it all**: one prompt to paste into Claude Code that fixes every finding, with a plan one of
+The report ends with **Fix it all**: one prompt to paste into bla (or the Mac app's agent mode) that fixes every finding, with a plan one of
 the models wrote from the code (shared causes fixed once, in an order that breaks nothing); it is also saved as
 `fix-prompt.md`. What each model answered is kept but hidden; `-t` prints it. Starting an audit while another is
 running shows that one instead (`bla audit --attach` does just that), and `bla audit --stop` stops it, wherever it

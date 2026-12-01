@@ -718,8 +718,8 @@ finding before acting on it, and don't read the absence of a finding as the abse
     if !confirmed.is_empty() || !disputed.is_empty() {
         // Four backticks, because the findings' evidence inside has fences of three.
         out.push_str(&format!(
-            "## Fix it all\n\nOne prompt for Claude Code (or another coding agent), opened in the project's folder: copy the block and \
-paste it.\n\n````markdown\n{}\n````\n",
+            "## Fix it all\n\nOne prompt for bla, Blablador's coding agent, started in the project's folder (or the Mac app's agent mode on that \
+folder): copy the block and paste it.\n\n````markdown\n{}\n````\n",
             fix_prompt(s.target, &confirmed, &disputed, s.fix_plan).trim()
         ));
     }

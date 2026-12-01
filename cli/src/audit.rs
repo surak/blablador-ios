@@ -596,7 +596,7 @@ fn attach(id: Option<&str>) -> Result<(), String> {
             if json {
                 emit(serde_json::json!({"type": "done", "id": id, "report": report, "sarif": s.dir().join("report.sarif"), "confirmed": confirmed, "undecided": undecided, "reported": s.findings.len(), "markdown": md, "fix_prompt": std::fs::read_to_string(s.dir().join("fix-prompt.md")).unwrap_or_default()}));
             } else {
-                println!("\n{confirmed} confirmed, {undecided} undecided, out of {} reported\nReport: {}\nFix prompt (paste into Claude): {}", s.findings.len(), report.display(), s.dir().join("fix-prompt.md").display());
+                println!("\n{confirmed} confirmed, {undecided} undecided, out of {} reported\nReport: {}\nFix prompt (paste into bla): {}", s.findings.len(), report.display(), s.dir().join("fix-prompt.md").display());
             }
         }
         _ => {
@@ -1260,7 +1260,7 @@ fn write_report(s: &State, out: Option<&Path>) -> Result<(), String> {
     let dir = s.dir();
     std::fs::write(dir.join("report.md"), &md).map_err(|e| e.to_string())?;
     std::fs::write(dir.join("report.sarif"), &sarif).map_err(|e| e.to_string())?;
-    // The paste-into-Claude prompt on its own as well, for a script or a quick `pbcopy <`.
+    // The paste-into-bla prompt on its own as well, for a script or a quick `pbcopy <`.
     let undecided: Vec<&Finding> = s.findings.iter().filter(|f| rules::final_status(f) == Status::Disputed).collect();
     let fix = rules::fix_prompt(&target, &rules::ranked(&s.findings), &undecided, &s.fix_plan);
     let _ = std::fs::write(dir.join("fix-prompt.md"), &fix);
@@ -1284,13 +1284,13 @@ fn write_report(s: &State, out: Option<&Path>) -> Result<(), String> {
         emit(serde_json::json!({"type": "done", "id": s.id, "report": report, "sarif": dir.join("report.sarif"), "confirmed": confirmed_list.len(), "undecided": disputed, "reported": s.findings.len(), "markdown": md, "fix_prompt": fix}));
     }
     if terminal {
-        println!("\nReport: {}\nFix prompt (paste into Claude): {}", report.display(), dir.join("fix-prompt.md").display());
+        println!("\nReport: {}\nFix prompt (paste into bla): {}", report.display(), dir.join("fix-prompt.md").display());
     }
     {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("events")) {
             let list: Vec<String> = confirmed_list.iter().map(|f| format!("{} {} {}:{} {}", f.0, f.1, f.2, f.3, f.4)).collect();
-            let _ = writeln!(f, "Audit 5/5 done: {} confirmed, {disputed} undecided. {} Report: {} · Fix prompt to paste into Claude: {}", confirmed_list.len(), list.join("; "), report.display(), dir.join("fix-prompt.md").display());
+            let _ = writeln!(f, "Audit 5/5 done: {} confirmed, {disputed} undecided. {} Report: {} · Fix prompt to paste into bla: {}", confirmed_list.len(), list.join("; "), report.display(), dir.join("fix-prompt.md").display());
         }
     }
     Ok(())
