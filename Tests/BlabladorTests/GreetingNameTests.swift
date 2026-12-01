@@ -1,7 +1,7 @@
 import XCTest
 @testable import BlabladorCore
 
-/// The name in the greeting comes from Helmholtz Codebase. It must survive a lookup that fails — offline, a
+/// The name in the greeting comes from the Blablador Token Generator, or Helmholtz Codebase for older keys. It must survive a lookup that fails — offline, a
 /// Codebase outage, a key not accepted yet — or the greeting loses the name until the app is reinstalled.
 @MainActor
 final class GreetingNameTests: XCTestCase {
@@ -45,6 +45,55 @@ final class GreetingNameTests: XCTestCase {
         await store.loadUserName()
 
         XCTAssertEqual(store.userName, "A. Strube")
+    }
+
+    /// A token generator key: the name comes from its `/api/v1/user`, sent as a bearer token; Codebase isn't asked.
+    func testTheTokenGeneratorNameComesFirst() async {
+        BlabladorAPI.endpoint = BlabladorAPI.defaultEndpoint
+        let store = store(key: "blablador-test", name: "")
+        MockServer.start { request, _ in
+            if request.url?.host == "token.blablador.fz-juelich.de" {
+                XCTAssertEqual(request.url?.path, "/api/v1/user")
+                XCTAssertEqual(request.value(forHTTPHeaderField: "Authorization"), "Bearer blablador-test")
+                return MockServer.Response(body: Data(#"{"user":{"name":"Ada Lovelace","email":"ada@example.org"}}"#.utf8))
+            }
+            return MockServer.Response(body: Data(#"{"name":"From Codebase"}"#.utf8))
+        }
+
+        await store.loadUserName()
+
+        XCTAssertEqual(store.userName, "Ada Lovelace")
+    }
+
+    /// An older Codebase key: the token generator refuses it, Codebase answers.
+    func testAnOldKeyFallsBackToCodebase() async {
+        BlabladorAPI.endpoint = BlabladorAPI.defaultEndpoint
+        let store = store(key: "glpat-test", name: "")
+        MockServer.start { request, _ in
+            if request.url?.host == "token.blablador.fz-juelich.de" { return MockServer.Response(status: 401, body: Data("{}".utf8)) }
+            return MockServer.Response(body: Data(#"{"name":"Grace Hopper"}"#.utf8))
+        }
+
+        await store.loadUserName()
+
+        XCTAssertEqual(store.userName, "Grace Hopper")
+    }
+
+    func testTokenUserNameParsing() {
+        XCTAssertEqual(BlabladorAPI.tokenUserName(Data(#"{"user":{"name":" Ada "}}"#.utf8)), "Ada")
+        XCTAssertNil(BlabladorAPI.tokenUserName(Data(#"{"user":{"name":""}}"#.utf8)))
+        XCTAssertNil(BlabladorAPI.tokenUserName(Data(#"{"user":{"email":"a@b"}}"#.utf8)))
+        XCTAssertNil(BlabladorAPI.tokenUserName(Data(#"{"name":"x"}"#.utf8)))
+    }
+
+    func testNewKeyURL() {
+        let date = Date(timeIntervalSince1970: 1_796_083_200)  // 2026-12-01 UTC
+        let url = BlabladorAPI.newKeyURL(name: "Blablador for Mac", date: date)
+        XCTAssertEqual(url.absoluteString, "https://token.blablador.fz-juelich.de/tokens/new?name=Blablador%20for%20Mac"
+            + "&description=API%20key%20for%20Blablador%20for%20Mac%2C%20made%202026-12-01&days=365")
+#if os(macOS)
+        XCTAssertEqual(BlabladorAPI.keyName, "Blablador for Mac")
+#endif
     }
 
     /// An answer without a name does not blank the greeting either.

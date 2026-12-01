@@ -152,6 +152,95 @@ pub fn helper_model<'a>(endpoint: &str, chat_model: &'a str) -> &'a str {
     }
 }
 
+/// Where Blablador API keys are made: the Blablador Token Generator (sign in with JSC Login).
+pub const TOKEN_GENERATOR: &str = "https://token.blablador.fz-juelich.de";
+
+/// The token generator's form for a new key, filled in with `name`, `description` and a lifetime of `days`.
+pub fn new_token_url(name: &str, description: &str, days: u32) -> String {
+    format!(
+        "{TOKEN_GENERATOR}/tokens/new?name={}&description={}&days={days}",
+        url_encode(name),
+        url_encode(description)
+    )
+}
+
+/// The description a new key gets: "API key for <name>, made <date>".
+pub fn token_description(name: &str, date: &str) -> String {
+    format!("API key for {name}, made {date}")
+}
+
+/// Today's date (UTC) as YYYY-MM-DD, without a date library.
+pub fn today() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    date_from_unix(secs)
+}
+
+/// A Unix time as YYYY-MM-DD (UTC), by Howard Hinnant's days-to-civil.
+pub fn date_from_unix(secs: u64) -> String {
+    let z = (secs / 86_400) as i64 + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + if month <= 2 { 1 } else { 0 };
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+/// Percent-encodes everything but RFC 3986's unreserved characters, so a space is `%20`.
+fn url_encode(text: &str) -> String {
+    let mut out = String::new();
+    for b in text.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+/// The greeting name in the token generator's `/api/v1/user` answer (`user.name`), if there is one.
+pub fn token_user_name(json: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_str(json).ok()?;
+    let name = value.get("user")?.get("name")?.as_str()?.trim();
+    (!name.is_empty()).then(|| name.to_string())
+}
+
+#[cfg(test)]
+mod token_tests {
+    use super::*;
+
+    #[test]
+    fn new_token_url_is_encoded() {
+        assert_eq!(
+            new_token_url("Blablador desktop (Linux)", &token_description("Blablador desktop (Linux)", "2026-12-01"), 365),
+            "https://token.blablador.fz-juelich.de/tokens/new?name=Blablador%20desktop%20%28Linux%29\
+             &description=API%20key%20for%20Blablador%20desktop%20%28Linux%29%2C%20made%202026-12-01&days=365"
+        );
+    }
+
+    #[test]
+    fn dates_from_unix_time() {
+        assert_eq!(date_from_unix(0), "1970-01-01");
+        assert_eq!(date_from_unix(1_796_083_200), "2026-12-01");
+        assert_eq!(date_from_unix(951_782_400), "2000-02-29");
+    }
+
+    #[test]
+    fn reads_the_user_name() {
+        assert_eq!(token_user_name(r#"{"user":{"name":" Ada Lovelace ","email":"a@b"}}"#).as_deref(), Some("Ada Lovelace"));
+        assert_eq!(token_user_name(r#"{"user":{"name":""}}"#), None);
+        assert_eq!(token_user_name(r#"{"name":"x"}"#), None);
+        assert_eq!(token_user_name("nope"), None);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

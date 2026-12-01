@@ -43,7 +43,7 @@ struct SettingsView: View {
 #if os(iOS)
                         .textInputAutocapitalization(.never)
 #endif
-                    Link("Get an API key (read_user scope)", destination: URL(string: "https://codebase.helmholtz.cloud/-/user_settings/personal_access_tokens/legacy/new")!)
+                    Link("Get a Blablador API key", destination: BlabladorAPI.newKeyURL())
                 } header: {
                     Text("Blablador API")
                 } footer: {
@@ -53,7 +53,7 @@ struct SettingsView: View {
                         } else if !store.models.isEmpty {
                             Text("Connected – \(store.chatModels.count) chat models available.")
                         }
-                        Text("The endpoint is Blablador unless you change it. For Blablador, create a Helmholtz Codebase personal access token with the read_user scope and paste it as the API key.")
+                        Text("The endpoint is Blablador unless you change it. For a Blablador API key, sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.")
                     }
                 }
 

@@ -1677,7 +1677,8 @@ impl App {
                 });
                 ui.end_row();
                 ui.label("");
-                ui.hyperlink_to("Get a key at Helmholtz Codebase", "https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_api_access/");
+                ui.hyperlink_to("Get a Blablador API key", crate::api::new_key_url())
+                    .on_hover_text("Sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.");
                 ui.end_row();
 
                 ui.label("Endpoint");

@@ -440,3 +440,12 @@ fn splitting_never_cuts_a_character_in_two() {
         assert_eq!(pieces.concat(), text);
     }
 }
+
+#[test]
+fn new_key_link_names_this_machine() {
+    assert_eq!(crate::key_name(Some("lab-mac\n")), "bla (command line) on lab-mac");
+    assert_eq!(crate::key_name(None), "bla (command line)");
+    let url = crate::new_key_url();
+    assert!(url.starts_with("https://token.blablador.fz-juelich.de/tokens/new?name=bla%20%28command%20line%29"), "{url}");
+    assert!(url.ends_with("&days=365"), "{url}");
+}

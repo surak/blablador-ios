@@ -291,8 +291,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             runCatching { api.models() }
                 .onSuccess { models = it; modelsError = null }
                 .onFailure { modelsError = it.message }
-            // The name comes from Helmholtz Codebase; only Blablador keys belong there. A lookup that fails
-            // (offline, Codebase away, a key not accepted yet) keeps the last name found instead of blanking it.
+            // The name comes from the Blablador Token Generator (Codebase for older keys); only Blablador keys belong
+            // there. A lookup that fails (offline, the service away, a key not accepted yet) keeps the last name found instead of blanking it.
             if (endpoint == BlabladorApi.DEFAULT_ENDPOINT) runCatching { api.userName() }.onSuccess {
                 val found = it.trim()
                 if (found.isNotEmpty()) {

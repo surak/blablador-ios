@@ -45,6 +45,23 @@ class BlabladorApi(private val apiKey: String) {
         /** Endpoints that refused `stream_options.include_usage` (token counts). */
         val usageRejected: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
         const val DEFAULT_ENDPOINT = "https://api.blablador.fz-juelich.de/v1"
+        /** Where Blablador API keys are made: the Blablador Token Generator (sign in with JSC Login). */
+        const val TOKEN_GENERATOR = "https://token.blablador.fz-juelich.de"
+        /** What a new key made for this app is called. */
+        const val KEY_NAME = "Blablador for Android"
+
+        /** The token generator's form for a new key, filled in with a name, "API key for <name>, made <date>" and a year. */
+        fun newKeyUrl(name: String = KEY_NAME, date: java.time.LocalDate = java.time.LocalDate.now(), days: Int = 365): String {
+            // URLEncoder writes a space as "+"; the form reads %20 the same way everywhere.
+            fun encode(text: String) = java.net.URLEncoder.encode(text, "UTF-8").replace("+", "%20")
+            val description = "API key for $name, made $date"
+            return "$TOKEN_GENERATOR/tokens/new?name=${encode(name)}&description=${encode(description)}&days=$days"
+        }
+
+        /** The greeting name in the token generator's `/api/v1/user` answer (`user.name`), or null. */
+        fun tokenUserName(body: String): String? = runCatching {
+            (Json.parseToJsonElement(body).jsonObject["user"] as? JsonObject)?.get("name")?.jsonPrimitive?.contentOrNull?.trim()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
         /** The OpenAI-compatible endpoint, Blablador unless changed in Settings. */
         @Volatile var endpoint = DEFAULT_ENDPOINT
         const val DEFAULT_MODEL = "deepseek-v4.1-flash-at-hzdr"
@@ -150,9 +167,16 @@ class BlabladorApi(private val apiKey: String) {
             .map { RemoteModel(it.jsonObject["id"]!!.jsonPrimitive.content) }
     }
 
-    /** Blablador keys are Helmholtz Codebase (GitLab) tokens, so the owner's name comes from GitLab. */
+    /**
+     * The key owner's name. Keys from the token generator ("blablador-…") know their owner there; older keys are
+     * Helmholtz Codebase (GitLab) tokens, so when the token generator has no name the lookup asks Codebase.
+     */
     suspend fun userName(): String {
         if (apiKey.isEmpty()) throw BlabladorException(0, "No API key")
+        val fromTokens = runCatching {
+            execute(Request.Builder().url("$TOKEN_GENERATOR/api/v1/user").header("Authorization", "Bearer $apiKey").build())
+        }.getOrNull()?.let(::tokenUserName)
+        if (fromTokens != null) return fromTokens
         val request = Request.Builder().url("https://codebase.helmholtz.cloud/api/v4/user").header("PRIVATE-TOKEN", apiKey).build()
         return json.parseToJsonElement(execute(request)).jsonObject["name"]!!.jsonPrimitive.content
     }

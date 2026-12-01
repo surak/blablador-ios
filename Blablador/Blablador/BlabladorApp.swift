@@ -92,7 +92,7 @@ private struct ChatWindow: View {
         ChatView()
             .environmentObject(store)
             .focusedSceneObject(store)
-            // A greeting name the first lookup could not fetch (started offline, Codebase away, a key that
+            // A greeting name the first lookup could not fetch (started offline, the token generator away, a key that
             // was not accepted yet) is tried again whenever the app comes back to the front.
             .onChange(of: phase) { _, phase in
                 if phase == .active, store.userName.isEmpty { Task { await store.loadUserName() } }

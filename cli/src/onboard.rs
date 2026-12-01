@@ -82,8 +82,8 @@ pub fn found_keys() -> Vec<Found> {
     }
     if let Ok(key) = std::env::var("OPENAI_API_KEY") {
         let key = key.trim().to_string();
-        // Tried where it will be used, not where the variable name says: `OPENAI_API_KEY` often holds a Helmholtz
-        // Codebase token (the Blablador key is one), and on this machine it does. A `glpat-` token is that shape, so
+        // Tried where it will be used, not where the variable name says: `OPENAI_API_KEY` often holds a Blablador
+        // key (`blablador-` from the token generator, or an older Helmholtz Codebase `glpat-` token), so
         // Blablador is where it is worth trying first; the caller still confirms before anything is saved.
         if let Some((label, base_url)) = env_key(&key, crate::config::DEFAULT_ENDPOINT) {
             found.push(Found { label, base_url, key });
@@ -96,6 +96,9 @@ pub fn found_keys() -> Vec<Found> {
 fn env_key(key: &str, blablador: &str) -> Option<(String, String)> {
     if key.is_empty() {
         return None;
+    }
+    if key.starts_with("blablador-") {
+        return Some(("Blablador key in OPENAI_API_KEY".into(), blablador.to_string()));
     }
     if key.starts_with("glpat-") {
         return Some(("Helmholtz token in OPENAI_API_KEY".into(), blablador.to_string()));

@@ -36,7 +36,7 @@ Blablador is a SwiftUI app for macOS, iOS and iPadOS that chats with every Blabl
 - **Images**: Create images with FLUX.2-dev or Qwen-Image 2.1 (**+ → Create or edit image**). To edit, tap **Edit** on any image in the chat, or attach a photo and turn on image mode, then describe the change; editing uses Qwen-Image. You can also just ask the assistant to change the latest image.
 - **Videos**: Make short videos with sound from a description with MiniMax-H3 (**+ → Create video**). Choose 4–10 seconds and landscape, portrait or square from the chip above the text field. A clip takes a few minutes; it plays in the chat and can be saved or shared. **Continue** on a video starts the next clip from its last frame; an image attached in video mode becomes the opening frame, and the clip takes its shape
 - **History**: Searchable chats stored on the device; API key kept in the Keychain
-- **Other endpoints**: Blablador by default; Settings can point the app at any OpenAI-compatible endpoint, with a button to go back to Blablador. API keys are Helmholtz Codebase personal access tokens with the `read_user` scope
+- **Other endpoints**: Blablador by default; Settings can point the app at any OpenAI-compatible endpoint, with a button to go back to Blablador. API keys come from the [Blablador Token Generator](https://token.blablador.fz-juelich.de) (Settings → Get a Blablador API key opens its form filled in: sign in with JSC Login, press Create Token, paste the key)
 
 ## Requirements
 
@@ -114,7 +114,7 @@ The app is SwiftUI with MVVM-ish separation: an `ObservableObject` store holds t
 
 The endpoint and the models are constants in `BlabladorAPI.swift`: `defaultEndpoint` (Blablador), `defaultModel`
 (`deepseek-v4.1-flash-at-hzdr`) and the aliases for the image, OCR, embedding, reranker and speech models. The endpoint
-can be changed at runtime in Settings (UserDefaults `apiEndpoint`), and the API key is a Helmholtz Codebase token the
+can be changed at runtime in Settings (UserDefaults `apiEndpoint`), and the API key is a Blablador Token Generator key the
 user enters, kept in the Keychain.
 
 ## Building

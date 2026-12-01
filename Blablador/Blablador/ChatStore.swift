@@ -274,12 +274,13 @@ final class ChatStore: ObservableObject {
 
     /// Greeting name of the key's owner; left as it is when the lookup fails.
     ///
-    /// The lookup needs Codebase to answer — offline, a 401 because the key was revoked, or a Codebase outage all
+    /// The lookup needs the token generator (or, for an older key, Codebase) to answer — offline, a 401 because the
+    /// key was revoked, or an outage all
     /// leave no name. Writing that empty answer over a name found earlier would take the name out of the greeting
     /// for good, so a failed lookup keeps what is there and simply tries again the next time the app comes back.
     /// A key or endpoint the name no longer belongs to clears it first (see `SettingsView.save` and `apiKey`).
     func loadUserName() async {
-        // The name comes from Helmholtz Codebase; only Blablador keys belong there.
+        // The name comes from the Blablador Token Generator (or Codebase for older keys); only Blablador keys belong there.
         guard !apiKey.isEmpty, BlabladorAPI.endpoint == BlabladorAPI.defaultEndpoint else {
             if !userName.isEmpty, BlabladorAPI.endpoint != BlabladorAPI.defaultEndpoint { userName = "" }
             return

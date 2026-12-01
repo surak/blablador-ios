@@ -369,9 +369,26 @@ fn main() {
     }
 }
 
-/// Where a new key comes from: a Helmholtz Codebase personal access token with the `read_user` scope, the same page
-/// the apps link to. Opening it is the whole point of this screen, since most people arriving here have no key yet.
-const NEW_KEY_URL: &str = "https://codebase.helmholtz.cloud/-/user_settings/personal_access_tokens/legacy/new";
+/// Where a new key comes from: the Blablador Token Generator, its form filled in with a name for this machine.
+/// Opening it is the whole point of this screen, since most people arriving here have no key yet.
+pub(crate) fn new_key_url() -> String {
+    let name = key_name(hostname().as_deref());
+    blablador_models::new_token_url(&name, &blablador_models::token_description(&name, &blablador_models::today()), 365)
+}
+
+/// "bla (command line) on <host>", or without the host when it can't be found.
+pub(crate) fn key_name(host: Option<&str>) -> String {
+    match host.map(str::trim).filter(|h| !h.is_empty()) {
+        Some(h) => format!("bla (command line) on {h}"),
+        None => "bla (command line)".to_string(),
+    }
+}
+
+fn hostname() -> Option<String> {
+    let out = std::process::Command::new("hostname").output().ok()?;
+    out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string())
+}
+
 const KEY_GUIDE: &str = "https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_api_access/";
 
 /// Returns true when a key is saved by the end, so a caller that needs one can carry on.
@@ -398,11 +415,12 @@ fn login() -> bool {
             }
             eprintln!();
         }
-        eprintln!("A Blablador API key is a Helmholtz Codebase personal access token with the read_user scope.\n");
-        if util::open_url(NEW_KEY_URL) {
-            eprintln!("Opened your browser to make one. Name it anything, tick read_user, Create.\n");
+        eprintln!("A Blablador API key comes from the Blablador Token Generator.\n");
+        let url = new_key_url();
+        if util::open_url(&url) {
+            eprintln!("Opened your browser to make one. Sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.\n");
         } else {
-            eprintln!("Make one here (name it anything, tick read_user, Create):\n  {NEW_KEY_URL}\n");
+            eprintln!("Make one here: sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.\n  {url}\n");
         }
         let prompt = if found.is_empty() {
             "Paste your key, then Enter.".to_string()
@@ -425,7 +443,7 @@ fn login() -> bool {
         k.trim().to_string()
     };
     if key.is_empty() {
-        eprintln!("No key given, so nothing was changed. Make one at {NEW_KEY_URL} and run `bla login` again.");
+        eprintln!("No key given, so nothing was changed. Make one at {} and run `bla login` again.", new_key_url());
         return false;
     }
 

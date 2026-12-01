@@ -70,7 +70,7 @@ fun SettingsScreen(vm: ChatViewModel, onOpenKnowledge: () -> Unit, onOpenVoices:
         ) {
             Section("Blablador API", footer = listOfNotNull(
                 vm.modelsError ?: if (vm.models.isNotEmpty()) "Connected – ${vm.chatModels.size} chat models available." else null,
-                "The endpoint is Blablador unless you change it. For Blablador, create a Helmholtz Codebase personal access token with the read_user scope and paste it as the API key.",
+                "The endpoint is Blablador unless you change it. For a Blablador API key, sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.",
             ).joinToString("\n\n")) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(endpoint, { endpoint = it }, Modifier.weight(1f), label = { Text("Endpoint") }, singleLine = true,
@@ -84,8 +84,8 @@ fun SettingsScreen(vm: ChatViewModel, onOpenKnowledge: () -> Unit, onOpenVoices:
                     visualTransformation = PasswordVisualTransformation(),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password))
                 TextButton(onClick = {
-                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://codebase.helmholtz.cloud/-/user_settings/personal_access_tokens/legacy/new")))
-                }) { Text("Get an API key (read_user scope)") }
+                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(BlabladorApi.newKeyUrl())))
+                }) { Text("Get a Blablador API key") }
                 TextButton(onClick = { vm.updateConnection(key, endpoint) }) { Text("Connect") }
             }
 

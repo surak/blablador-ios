@@ -35,7 +35,7 @@ and says what happened; `bla update --check` only looks. A bla that belongs to t
 alone and pointed at its own updater, and the app's Settings → Command line and `brew upgrade --cask` update those.
 `BLA_NO_UPDATE_CHECK=1` stops bla from asking GitHub at all; `BLA_NO_AUTO_UPDATE=1` lets it look but never touch.
 
-The first `bla` (or `bla login`) opens your browser on the page where a [Blablador API key](https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_api_access/) is made (a Codebase token with the `read_user` scope), and you paste the key there.
+The first `bla` (or `bla login`) opens your browser on the [Blablador Token Generator](https://token.blablador.fz-juelich.de) with a new key's form already filled in: sign in with your institution (JSC Login), check the form, press Create Token and paste the key into bla.
 It goes into the system keyring (the same entry the desktop app uses), or `~/.bla/.apikey` readable only by you
 where there is no keyring. `BLABLADOR_API_KEY` overrides it, and piping a key into `bla login` skips the browser —
 see [below](#the-api-key-and-where-it-lives).

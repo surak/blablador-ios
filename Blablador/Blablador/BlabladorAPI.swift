@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(UIKit)
+import UIKit
+#endif
 
 enum BlabladorAPIError: LocalizedError {
     case missingAPIKey
@@ -84,10 +87,49 @@ struct BlabladorAPI {
         return request
     }
 
-    /// Blablador keys are Helmholtz Codebase (GitLab) tokens, so the owner's name comes from GitLab.
+    /// Where Blablador API keys are made: the Blablador Token Generator (sign in with JSC Login).
+    static let tokenGenerator = "https://token.blablador.fz-juelich.de"
+
+    /// What a new key made for this app is called: "Blablador for Mac", "Blablador for iPhone" or "Blablador for iPad".
+    @MainActor static var keyName: String {
+#if os(macOS)
+        return "Blablador for Mac"
+#else
+        return UIDevice.current.userInterfaceIdiom == .pad ? "Blablador for iPad" : "Blablador for iPhone"
+#endif
+    }
+
+    /// The token generator's form for a new key, filled in with a name, "API key for <name>, made <date>" and a year.
+    @MainActor static func newKeyURL(name: String? = nil, date: Date = Date(), days: Int = 365) -> URL {
+        let name = name ?? keyName
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.dateFormat = "yyyy-MM-dd"
+        let description = "API key for \(name), made \(formatter.string(from: date))"
+        // Only RFC 3986's unreserved characters stay as they are, so spaces, commas and brackets are encoded.
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~")
+        func encode(_ text: String) -> String { text.addingPercentEncoding(withAllowedCharacters: allowed) ?? text }
+        return URL(string: "\(tokenGenerator)/tokens/new?name=\(encode(name))&description=\(encode(description))&days=\(days)")!
+    }
+
+    /// The greeting name in the token generator's `/api/v1/user` answer (`user.name`), if there is one.
+    static func tokenUserName(_ data: Data) -> String? {
+        struct Answer: Decodable { struct User: Decodable { let name: String? }; let user: User? }
+        let name = (try? JSONDecoder().decode(Answer.self, from: data))?.user?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name?.isEmpty == false ? name : nil
+    }
+
+    /// The key owner's name. Keys from the token generator ("blablador-…") know their owner there; older keys are
+    /// Helmholtz Codebase (GitLab) tokens, so when the token generator has no name the lookup asks Codebase.
     func userName() async throws -> String {
         struct User: Decodable { let name: String }
         guard !apiKey.isEmpty else { throw BlabladorAPIError.missingAPIKey }
+        var tokenRequest = URLRequest(url: URL(string: "\(Self.tokenGenerator)/api/v1/user")!)
+        tokenRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        if let (data, response) = try? await URLSession.shared.data(for: tokenRequest),
+           (response as? HTTPURLResponse)?.statusCode == 200, let name = Self.tokenUserName(data) {
+            return name
+        }
         var request = URLRequest(url: URL(string: "https://codebase.helmholtz.cloud/api/v4/user")!)
         request.setValue(apiKey, forHTTPHeaderField: "PRIVATE-TOKEN")
         let (data, response) = try await URLSession.shared.data(for: request)

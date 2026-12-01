@@ -93,7 +93,7 @@ uninstalling first.
 ## Requirements
 
 - Android 8.0 (API 26) or later
-- A Blablador API key: a Helmholtz Codebase personal access token with the `read_user` scope (https://codebase.helmholtz.cloud/-/user_settings/personal_access_tokens/legacy/new)
+- A Blablador API key from the Blablador Token Generator (https://token.blablador.fz-juelich.de): sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key into Settings
 
 ## Building
 

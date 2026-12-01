@@ -71,8 +71,8 @@ procedure InitializeWizard;
 begin
   KeyPage := CreateInputQueryPage(wpWelcome, 'Your Blablador API key',
     'Paste your key, then click Next.',
-    'No key yet? Make one at codebase.helmholtz.cloud: Preferences, Access tokens, Add new token, tick read_user, ' +
-    'Create, and copy it. Updating Blablador? Leave this empty to keep the key you have.');
+    'No key yet? Open https://token.blablador.fz-juelich.de/tokens/new?name=Blablador%20for%20Windows&days=365, ' +
+    'sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here. Updating Blablador? Leave this empty to keep the key you have.');
   KeyPage.Add('API key:', True);
 end;
 
