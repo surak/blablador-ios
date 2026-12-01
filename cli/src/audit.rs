@@ -867,6 +867,8 @@ impl Runner {
         let queue = Mutex::new(jobs.into_iter().collect::<VecDeque<Job>>());
         let load: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
         let finished = Mutex::new(0usize);
+        // Network errors in a row, and when to try again: while the connection is down every worker waits.
+        let offline: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
         let target = self.target();
         let logs = self.state.lock().unwrap().dir().join("logs");
         std::thread::scope(|scope| {
@@ -874,6 +876,10 @@ impl Runner {
                 scope.spawn(|| loop {
                     if self.cancel.load(Ordering::Relaxed) {
                         return;
+                    }
+                    if offline.lock().unwrap().1.is_some_and(|until| Instant::now() < until) {
+                        std::thread::sleep(Duration::from_millis(300));
+                        continue;
                     }
                     // Take the first job one of whose models has room.
                     let picked = {
@@ -911,7 +917,7 @@ impl Runner {
                         continue;
                     };
                     let Some(model) = model else {
-                        say(&format!("  skipped {}: none of its models is available", job.label));
+                        say(&format!("  skipped {}: none of its models is available; `bla audit --resume` tries it again", job.label));
                         done(&job, None);
                         continue;
                     };
@@ -925,6 +931,7 @@ impl Runner {
                     *load.lock().unwrap().get_mut(&model).unwrap() -= 1;
                     match result {
                         Ok((answer, tokens)) => {
+                            offline.lock().unwrap().0 = 0;
                             {
                                 let mut s = self.state.lock().unwrap();
                                 s.jobs += 1;
@@ -956,6 +963,23 @@ impl Runner {
                             let mut job = job;
                             job.models.retain(|m| m != &model);
                             queue.lock().unwrap().push_back(job);
+                        }
+                        Err(e) if rules::is_network_error(&e) => {
+                            // The connection, not the model: everyone waits, the job goes back to the front with its
+                            // next model first, and nothing is lost or set aside.
+                            let mut o = offline.lock().unwrap();
+                            if o.1.is_none_or(|until| Instant::now() >= until) {
+                                o.0 += 1;
+                                let wait = rules::network_backoff(o.0);
+                                o.1 = Some(Instant::now() + Duration::from_secs(wait));
+                                let s = self.state.lock().unwrap();
+                                tell(&s, &format!("  network trouble ({}); trying again in {wait} s, nothing is lost", util::clip(&e, 120)));
+                            }
+                            drop(o);
+                            let mut job = job;
+                            job.models.retain(|m| m != &model);
+                            job.models.push(model);
+                            queue.lock().unwrap().push_front(job);
                         }
                         Err(e) => {
                             // A model that errors (down, out of quota, refusing) is set aside for the rest of the audit;
@@ -1058,8 +1082,9 @@ impl Runner {
                 for n in news {
                     tell(&s, &n);
                 }
+                // Only a job that got an answer counts as done; a skipped one is hunted again on resume.
+                s.hunted.push(job.key.clone());
             }
-            s.hunted.push(job.key.clone());
             s.save();
         });
     }

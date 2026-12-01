@@ -835,6 +835,25 @@ pub fn report_sarif(findings: &[Finding], version: &str) -> Value {
     })
 }
 
+/// True when a job failed because the connection did (VPN dropped, Wi-Fi gone, a gateway timing out), not because
+/// the model is broken: the job is tried again once the network is back, and the model stays in the audit.
+pub fn is_network_error(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    [
+        "network error", "connection broke", "timed out", "timeout", "connection refused", "connection reset",
+        "connection closed", "connection aborted", "broken pipe", "dns", "failed to lookup", "no route to host",
+        "network is unreachable", "host is down", "http 502", "http 503", "http 504", "status code 502",
+        "status code 503", "status code 504", "bad gateway", "service unavailable", "gateway timeout",
+    ]
+    .iter()
+    .any(|m| e.contains(m))
+}
+
+/// Seconds to wait before trying again after `failures` network errors in a row: 5, 10, 20, 40, then every 60.
+pub fn network_backoff(failures: u32) -> u64 {
+    (5u64 << failures.saturating_sub(1).min(4)).min(60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -951,5 +970,27 @@ mod tests {
         let fix = md.split("## Fix it all").nth(1).unwrap();
         assert!(fix.contains("````markdown") && fix.contains("### F1") && fix.contains("Wrap every shell call in one helper."));
         assert_eq!(report_sarif(&[f], "1")["runs"][0]["results"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn network_errors_are_told_apart_from_broken_models() {
+        for e in [
+            "https://api.blablador.fz-juelich.de/v1/chat/completions: Network Error: Network Error: Error encountered in the status line: timed out reading response",
+            "the connection broke: timed out reading response",
+            "Connection refused (os error 61)",
+            "failed to lookup address information",
+            "HTTP 504 Gateway Timeout",
+        ] {
+            assert!(is_network_error(e), "{e}");
+        }
+        for e in ["HTTP 404: model not found", "HTTP 401 Unauthorized", "quota exceeded", "gave no answer"] {
+            assert!(!is_network_error(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_wait_for_the_network_grows_to_a_minute() {
+        assert_eq!((1..=7).map(network_backoff).collect::<Vec<_>>(), vec![5, 10, 20, 40, 60, 60, 60]);
+        assert_eq!(network_backoff(0), 5);
     }
 }
