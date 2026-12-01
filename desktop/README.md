@@ -30,4 +30,14 @@ Bump `version` in `Cargo.toml` with the other apps.
 composer (`src/aside.rs`), reading the chat up to where that reply started, and the reply is told to carry on. The
 answer is kept as a chat of its own, with the chat it came from as context.
 
-Not yet ported: OCR of scanned PDFs, images, voice, Drama 3 speech, agent file tools, MCP, skills, scheduled tasks.
+Pictures, sound and video (`src/media.rs`, `src/audio.rs`): reply modes above the message box (Text, Image, Video,
+Speech; also `/text`, `/image [ask]`, `/video [ask]`, `/speech [text]`) that stay on until ended or the chat changes.
+Image draws with alias-flux2, or edits an attached picture with alias-image; Video is alias-video (`videos/sync`, an
+attached picture as first frame), played in the system's player from a decrypted temporary copy; Speech is Drama 3.
+The chat model also gets `generate_image` on Blablador. Every file is kept encrypted in `media/` with the chat, has
+Save…, and Regenerate makes it again the same way. 🎤 Dictate records with cpal and writes Whisper's text into the
+box; 🔊 Read aloud says a reply with Drama 3; 🗣 Talk (`/talk`) listens continuously, sends each turn after a pause
+and says the answer (the microphone is ignored while it speaks, there is no echo cancellation). Linux needs ALSA
+(`libasound2-dev`) to build.
+
+Not yet ported: OCR of scanned PDFs, voice cloning, agent file tools, MCP, skills, scheduled tasks.

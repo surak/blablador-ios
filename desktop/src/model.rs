@@ -18,6 +18,9 @@ pub enum Role {
 pub struct Attachment {
     pub name: String,
     pub text: String,
+    /// A picture's own bytes, kept encrypted in media/ (media.rs): an Image reply edits it, a Video reply opens on it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -70,6 +73,19 @@ pub struct Message {
     /// The chat a question was asked aside (/btw) in, so the kept chat says where it came from.
     #[serde(default)]
     pub aside_of: Option<String>,
+    /// Pictures, sound and videos this reply made, as files in media/ (media.rs).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audio: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub videos: Vec<String>,
+    /// What made the reply (generate_image, edit_image, generate_speech, generate_video), so Regenerate draws, speaks
+    /// or films it again instead of answering it as a question; `request` is the text it was asked with.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub request: Option<String>,
     /// "Searching the web…" and the like while the reply is being written; not saved.
     #[serde(skip)]
     pub status: Option<String>,
@@ -90,8 +106,23 @@ impl Message {
             tokens: None,
             created: Utc::now(),
             aside_of: None,
+            images: vec![],
+            audio: vec![],
+            videos: vec![],
+            task: None,
+            request: None,
             status: None,
         }
+    }
+
+    /// Every file of media/ this message names.
+    pub fn media(&self) -> impl Iterator<Item = &String> {
+        self.images.iter().chain(&self.audio).chain(&self.videos).chain(self.attachments.iter().filter_map(|a| a.picture.as_ref()))
+    }
+
+    /// The picture attached to this message, if any (the last one).
+    pub fn picture(&self) -> Option<&String> {
+        self.attachments.iter().rev().find_map(|a| a.picture.as_ref())
     }
 }
 
@@ -115,6 +146,11 @@ pub struct Conversation {
 }
 
 impl Conversation {
+    /// Every file of media/ the chat names, to delete with it.
+    pub fn media(&self) -> Vec<String> {
+        self.messages.iter().chain(&self.context).flat_map(|m| m.media().cloned()).collect()
+    }
+
     pub fn new() -> Conversation {
         let now = Utc::now();
         Conversation { id: Uuid::new_v4(), title: "New chat".into(), messages: vec![], knowledge: vec![], context: vec![], created: now, updated: now, ephemeral: false }
@@ -155,6 +191,11 @@ pub struct Settings {
     /// Folder commands run in.
     pub workspace: Option<String>,
     pub dark: bool,
+    /// Video mode's length in seconds and shape (16:9, 9:16, 1:1).
+    pub video_seconds: u32,
+    pub video_aspect: String,
+    /// The language spoken to the microphone (ISO 639-1, such as "de"); empty lets Whisper guess.
+    pub speech_language: String,
 }
 
 impl Default for Settings {
@@ -173,6 +214,9 @@ impl Default for Settings {
             commands: false,
             workspace: None,
             dark: true,
+            video_seconds: 4,
+            video_aspect: "16:9".into(),
+            speech_language: String::new(),
         }
     }
 }

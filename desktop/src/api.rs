@@ -64,6 +64,13 @@ impl Api {
         let client = reqwest::Client::builder()
             .user_agent(concat!("Blablador-desktop/", env!("CARGO_PKG_VERSION")))
             .connect_timeout(Duration::from_secs(30))
+            // Something between here and Blablador forgets a connection that is quiet for about a minute, and a
+            // video is minutes of quiet while it is made: the request then hung or failed with "timed out". Pings
+            // and keep-alives keep it alive, as curl's and the Mac app's do.
+            .http2_keep_alive_interval(Duration::from_secs(20))
+            .http2_keep_alive_while_idle(true)
+            .http2_keep_alive_timeout(Duration::from_secs(20))
+            .tcp_keepalive(Duration::from_secs(60))
             .build()
             .expect("HTTP client");
         Api { endpoint: endpoint.trim().trim_end_matches('/').to_string(), key: key.trim().to_string(), timeout_minutes, client }
@@ -160,6 +167,21 @@ impl Api {
     /// A plain JSON POST, e.g. for the Room Mapper's chat/completions commands.
     pub async fn post_json(&self, path: &str, body: &Value, timeout: Duration) -> Result<Value> {
         Ok(Self::checked(self.post(path, body, timeout)?.send().await?).await?.json().await?)
+    }
+
+    /// A JSON POST whose answer is a file (Drama 3's sound), returned whole.
+    pub async fn post_for_bytes(&self, path: &str, body: &Value, timeout: Duration) -> Result<Vec<u8>> {
+        Ok(Self::checked(self.post(path, body, timeout)?.send().await?).await?.bytes().await?.to_vec())
+    }
+
+    /// A multipart/form-data POST (images/edits, videos/sync, audio/transcriptions); the answer comes back whole.
+    pub async fn post_form(&self, path: &str, form: crate::media::Form, timeout: Duration) -> Result<Vec<u8>> {
+        if self.key.is_empty() {
+            return Err(anyhow!("No API key set. Add your Blablador API key in Settings."));
+        }
+        let (content_type, body) = form.finish();
+        let request = self.client.post(self.url(path)).bearer_auth(&self.key).header("Content-Type", content_type).body(body).timeout(timeout);
+        Ok(Self::checked(request.send().await?).await?.bytes().await?.to_vec())
     }
 
     /// What a vision model sees in a picture (a data URL), as text.

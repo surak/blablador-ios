@@ -42,7 +42,7 @@ Options:
       --all             every other served chat model hunts too
       --focus L,…       only these lenses: injection, access, secrets, files, memory, supply
       --budget N        at most N hunting jobs (default 150)
-  -j, --jobs N          model jobs at a time (default 6, at most 2 per model)
+  -j, --jobs N          model jobs at a time (default: every model at once, 2 jobs each)
       --out FILE        also write the report here (.md; the SARIF goes next to it)
       --no-scanners     don't run semgrep, gitleaks or osv-scanner
       --resume ID       carry on an interrupted audit
@@ -55,16 +55,9 @@ Options:
 
 const UNIT_BYTES: u64 = 60_000;
 const MAX_FILE: u64 = 400_000;
-/// The longest any job may take. Most get less (`Job::limit`): a model that dawdles holds the whole audit up, and
-/// running out of time sets it aside for the rest of the audit and hands its job to another.
-const JOB_TIMEOUT: Duration = Duration::from_secs(25 * 60);
-
-/// Time for a hunting job: 6 minutes, and a minute more for each 5 kB of code, up to `JOB_TIMEOUT`.
-fn hunt_limit(bytes: u64) -> Duration {
-    Duration::from_secs(6 * 60 + bytes / 5_000 * 60).min(JOB_TIMEOUT)
-}
-const CHECK_LIMIT: Duration = Duration::from_secs(8 * 60);
-const MAP_LIMIT: Duration = Duration::from_secs(12 * 60);
+/// What `ask` says when a job ran past a limit. No job has one (a model takes as long as it takes), so this is
+/// only reached if a caller gives one.
+const TOO_LONG: &str = "took too long";
 const PER_MODEL: usize = 2;
 /// Plugins a child doesn't need: an auditor reads, it doesn't search the web, remember, delegate or schedule.
 const CHILD_OFF: &[&str] = &["skills", "memory", "checkpoints", "blablador", "mcp", "web", "agents", "swarm", "processes", "plan", "hooks", "hermes"];
@@ -89,7 +82,8 @@ struct Options {
 }
 
 fn parse(argv: &[String]) -> Result<Options, String> {
-    let mut o = Options { budget: 150, jobs: 6, scanners: true, ..Default::default() };
+    // jobs 0: as many as the roster allows, worked out once the models are known.
+    let mut o = Options { budget: 150, jobs: 0, scanners: true, ..Default::default() };
     let mut it = argv.iter();
     let list = |v: &str| v.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect::<Vec<_>>();
     while let Some(a) = it.next() {
@@ -104,7 +98,7 @@ fn parse(argv: &[String]) -> Result<Options, String> {
                 }
             }
             "--budget" => o.budget = value()?.parse().map_err(|_| "--budget wants a number")?,
-            "-j" | "--jobs" => o.jobs = value()?.parse::<usize>().map_err(|_| "--jobs wants a number")?.clamp(1, 32),
+            "-j" | "--jobs" => o.jobs = value()?.parse::<usize>().map_err(|_| "--jobs wants a number")?.clamp(1, 64),
             "--out" => o.out = Some(PathBuf::from(value()?)),
             "--no-scanners" => o.scanners = false,
             "--resume" => o.resume = Some(value()?),
@@ -231,7 +225,9 @@ fn audit(o: Options, cwd: &Path) -> Result<(), String> {
     }
 
     let state = if let Some(id) = &o.resume {
-        let s = State::load(id)?;
+        let mut s = State::load(id)?;
+        // Models set aside last time may be back: everyone gets another chance.
+        s.unavailable.clear();
         say(&format!("Resuming audit {id} of {} at phase {}.", s.target.display(), s.phase));
         s
     } else {
@@ -306,7 +302,9 @@ fn audit(o: Options, cwd: &Path) -> Result<(), String> {
             }
         });
     }
-    let run = Runner { state: state.clone(), cancel: cancel.clone(), workers: o.jobs };
+    // Every model works at once, up to PER_MODEL jobs each, unless -j says otherwise.
+    let workers = if o.jobs > 0 { o.jobs } else { (state.lock().unwrap().roster.all().len() + 1) * PER_MODEL };
+    let run = Runner { state: state.clone(), cancel: cancel.clone(), workers };
 
     if phase(&state) == 0 {
         if o.scanners {
@@ -849,8 +847,6 @@ struct Runner {
 #[derive(Clone)]
 struct Job {
     key: String,
-    /// How long a model may take over it.
-    limit: Duration,
     label: String,
     prompt: String,
     /// Models to try in order; the first that answers does the job.
@@ -924,7 +920,7 @@ impl Runner {
                     let _ = std::fs::create_dir_all(&working);
                     let live_file = working.join(format!("{}.json", job.key.replace(['/', ' ', ':'], "_")));
                     let head = serde_json::json!({"key": job.key, "label": job.label, "model": model});
-                    let result = ask(&model, &job.prompt, &target, &log, job.limit, &self.cancel, Some((live_file.clone(), head)));
+                    let result = ask(&model, &job.prompt, &target, &log, None, &self.cancel, Some((live_file.clone(), head)));
                     let _ = std::fs::remove_file(&live_file);
                     *load.lock().unwrap().get_mut(&model).unwrap() -= 1;
                     match result {
@@ -952,8 +948,18 @@ impl Runner {
                             let _ = e;
                             return;
                         }
+                        Err(e) if e == TOO_LONG => {
+                            // Hung, not broken: only this job moves to the next model; this one stays in the audit.
+                            let s = self.state.lock().unwrap();
+                            tell(&s, &format!("  {model} stopped answering on {}; another model takes this job", job.label));
+                            drop(s);
+                            let mut job = job;
+                            job.models.retain(|m| m != &model);
+                            queue.lock().unwrap().push_back(job);
+                        }
                         Err(e) => {
-                            // A model that fails is set aside for the rest of the audit; the job goes back for the next one.
+                            // A model that errors (down, out of quota, refusing) is set aside for the rest of the audit;
+                            // the job goes back for the next one.
                             let mut s = self.state.lock().unwrap();
                             tell(&s, &format!("  {model} failed on {}: {}; it sits out the rest of the audit", job.label, util::clip(&e, 160)));
                             if !s.unavailable.contains(&model) {
@@ -979,7 +985,7 @@ impl Runner {
         let manifests = manifests(&target, files);
         let mut models = vec![roster.mapper.clone()];
         models.extend(roster.core.iter().cloned());
-        let job = Job { key: "map".into(), limit: MAP_LIMIT, label: "map".into(), prompt: rules::map_prompt(&tree.join("\n"), &manifests), models };
+        let job = Job { key: "map".into(), label: "map".into(), prompt: rules::map_prompt(&tree.join("\n"), &manifests), models };
         let answer = Mutex::new(None);
         self.run(vec![job], |_, done| *answer.lock().unwrap() = done.map(|d| d.1));
         let answer = answer.into_inner().unwrap().unwrap_or_default();
@@ -1021,7 +1027,7 @@ impl Runner {
                         continue;
                     }
                     let leads: Vec<String> = u.files.iter().flat_map(|f| s.leads.get(f).into_iter().flatten().map(move |l| format!("{f}: {l}"))).collect();
-                    jobs.push(Job { key, limit: hunt_limit(u.bytes), label: format!("{} ({lens})", u.name), prompt: rules::hunt_prompt(u, lens, &s.threat_model, &leads), models: order });
+                    jobs.push(Job { key, label: format!("{} ({lens})", u.name), prompt: rules::hunt_prompt(u, lens, &s.threat_model, &leads), models: order });
                 }
             }
         }
@@ -1079,7 +1085,7 @@ impl Runner {
                 if let Some(first) = models.first() {
                     *load.entry(first.clone()).or_default() += 1;
                 }
-                jobs.push(Job { limit: CHECK_LIMIT, key: format!("verify-{}-{slot}", f.id), label: format!("check {} {}", f.id, util::clip(&f.title, 60)), prompt: rules::verify_prompt(f), models });
+                jobs.push(Job { key: format!("verify-{}-{slot}", f.id), label: format!("check {} {}", f.id, util::clip(&f.title, 60)), prompt: rules::verify_prompt(f), models });
             }
         }
         tell(&s, &format!("Audit 3/5: checking {} findings with {} reviews by other model families", s.findings.len(), jobs.len()));
@@ -1130,7 +1136,7 @@ impl Runner {
             models.insert(0, kimi);
         }
         tell(&s, &format!("Audit 5/5: writing one fix plan for {} findings with {}", confirmed.len() + undecided.len(), models.first().cloned().unwrap_or_default()));
-        let job = Job { key: "plan".into(), limit: MAP_LIMIT, label: "fix plan".into(), prompt: rules::plan_prompt(&confirmed, &undecided), models };
+        let job = Job { key: "plan".into(), label: "fix plan".into(), prompt: rules::plan_prompt(&confirmed, &undecided), models };
         let answer = Mutex::new(None);
         self.run(vec![job], |_, done| *answer.lock().unwrap() = done.map(|d| d.1));
         let mut st = self.state.lock().unwrap();
@@ -1152,7 +1158,7 @@ impl Runner {
                 // Everyone has spoken: a core model that didn't find it may still judge.
                 models.extend(s.roster.core.iter().filter(|m| f.finders.first().is_none_or(|x| rules::family(x) != rules::family(m))).cloned());
                 models.dedup();
-                Job { limit: CHECK_LIMIT, key: format!("judge-{}", f.id), label: format!("judge {} {}", f.id, util::clip(&f.title, 60)), prompt: rules::judge_prompt(f), models }
+                Job { key: format!("judge-{}", f.id), label: format!("judge {} {}", f.id, util::clip(&f.title, 60)), prompt: rules::judge_prompt(f), models }
             })
             .collect();
         tell(&s, &format!("Audit 4/5: {} disputed findings to judge", jobs.len()));
@@ -1242,7 +1248,7 @@ fn threat_text(map: &serde_json::Value) -> String {
 /// which is how a model that is down or out of quota shows.
 /// While a job runs, what its model has done so far — the files it opened and what it wrote — goes to `live`
 /// (about once a second), so the chats can show it working instead of an empty trace until it ends.
-fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Duration, cancel: &AtomicBool, live: Option<(PathBuf, serde_json::Value)>) -> Result<(String, u64), String> {
+fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Option<Duration>, cancel: &AtomicBool, live: Option<(PathBuf, serde_json::Value)>) -> Result<(String, u64), String> {
     let me = util::own_exe().ok_or("Can't find bla's own program (moved or deleted by an upgrade?).")?;
     let mut cmd = Command::new(me);
     cmd.args(["--json", "--quiet", "--mode", "careful", "-m", model]);
@@ -1300,10 +1306,12 @@ fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Duration, cance
         if let Ok(Some(_)) = child.try_wait() {
             break None;
         }
-        if cancel.load(Ordering::Relaxed) || start.elapsed() > limit {
+        // No time limit: a model takes as long as it takes. `limit` is None for every job; only Ctrl-C stops one,
+        // and a dead connection ends the child's request by itself.
+        if cancel.load(Ordering::Relaxed) || limit.is_some_and(|l| start.elapsed() > l) {
             let _ = child.kill();
             let _ = child.wait();
-            break Some(if cancel.load(Ordering::Relaxed) { "stopped" } else { "took too long" });
+            break Some(if cancel.load(Ordering::Relaxed) { "stopped" } else { TOO_LONG });
         }
         std::thread::sleep(Duration::from_millis(100));
     };
@@ -1369,16 +1377,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn small_code_gets_little_time() {
-        assert_eq!(hunt_limit(800), Duration::from_secs(360));
-        assert_eq!(hunt_limit(60_000), Duration::from_secs(18 * 60));
-        assert_eq!(hunt_limit(10_000_000), JOB_TIMEOUT);
-    }
-
-    #[test]
     fn options() {
         let o = parse(&["src".into(), "--models".into(), "a, b".into(), "--focus".into(), "injection".into(), "-j".into(), "99".into()]).unwrap();
-        assert_eq!((o.target.as_deref(), o.models.len(), o.jobs, o.budget), (Some("src"), 2, 32, 150));
+        assert_eq!((o.target.as_deref(), o.models.len(), o.jobs, o.budget), (Some("src"), 2, 64, 150));
+        assert_eq!(parse(&[]).unwrap().jobs, 0, "no -j: every model at once");
         assert!(parse(&["--focus".into(), "vibes".into()]).is_err());
     }
 

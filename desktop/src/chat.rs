@@ -62,6 +62,12 @@ pub enum Event {
     Aside(crate::aside::Aside),
     /// The aside is answered: its answer, the chat it read, and what it looked up.
     AsideDone { aside: crate::aside::Aside, context: Vec<Value>, steps: Vec<Step> },
+    /// Whisper's text of what was dictated.
+    Dictated(Result<String, String>),
+    /// Whisper's text of a turn while talking (/talk).
+    Heard(Result<String, String>),
+    /// A Speech reply is ready: play it.
+    PlayFile(String),
     Error(String),
 }
 
@@ -99,6 +105,8 @@ pub struct Turn {
     /// Questions asked aside (/btw) while a reply is being written, by chat: the reply is told each round, so
     /// it doesn't answer them itself or wander off.
     pub aside_questions: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
+    /// The user is talking (/talk): the answer is written to be heard.
+    pub spoken: bool,
     pub reply: Message,
 }
 
@@ -121,6 +129,14 @@ pub fn wire(message: &Message) -> Value {
     let mut content = message.content.clone();
     for file in &message.attachments {
         content += &format!("\n\n[Attached file: {}]\n```\n{}\n```", file.name, file.text);
+    }
+    // What a reply made is not text; the model is told it is there, so a follow-up ("make it bluer") makes sense.
+    let made = [(message.images.len(), "picture"), (message.videos.len(), "video"), (message.audio.len(), "spoken audio")];
+    for (count, what) in made {
+        if count > 0 && message.role == Role::Assistant {
+            let line = if count == 1 { format!("[Made a {what}, shown to the user.]") } else { format!("[Made {count} {what}s, shown to the user.]") };
+            content = if content.is_empty() { line } else { format!("{content}\n\n{line}") };
+        }
     }
     json!({ "role": role, "content": content })
 }
@@ -188,6 +204,14 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
     if turn.settings.web_search {
         system += tools::WEB_PROMPT;
     }
+    // Drawing is Blablador's own image model, so only there.
+    let draws = turn.api.is_blablador();
+    if draws {
+        system += tools::IMAGE_PROMPT;
+    }
+    if turn.spoken {
+        system += &format!("\n\n{}", crate::audio::SPOKEN_PROMPT);
+    }
     if turn.settings.memory {
         system += &format!("\n\n{}", {
             let mut memory = turn.memory.lock().unwrap();
@@ -221,6 +245,9 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
     }
     if turn.settings.search_chats {
         tool_list.push(tools::search_chats_tool());
+    }
+    if draws {
+        tool_list.push(tools::generate_image_tool());
     }
     let folder = turn.settings.workspace.clone().map(PathBuf::from).filter(|f| f.is_dir());
     if turn.settings.commands && folder.is_some() {
@@ -317,7 +344,19 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
             reply.status = Some(status(&call.name, &arguments));
             events.send(Event::Reply { chat, message: reply.clone() });
 
-            let (output, state) = execute(turn, &call.name, &arguments, folder.as_ref(), &mut outside, events).await;
+            let (output, state) = if call.name == "generate_image" {
+                // The picture goes into the reply itself, shown above the answer and kept with the chat.
+                let prompt = arguments["prompt"].as_str().unwrap_or("").trim().to_string();
+                match crate::media::generate_image(&turn.api, if prompt.is_empty() { &question } else { &prompt }).await {
+                    Ok(bytes) => {
+                        reply.images.push(crate::media::save(&bytes, crate::media::picture_extension(&bytes)));
+                        ("The image was created and is shown to the user with your answer. Say in a sentence what it shows; don't describe how to make it.".to_string(), StepState::Done)
+                    }
+                    Err(error) => (format!("Error: {error:#}"), StepState::Failed),
+                }
+            } else {
+                execute(turn, &call.name, &arguments, folder.as_ref(), &mut outside, events).await
+            };
             if let Some(step) = reply.steps.iter_mut().find(|s| s.id == step_id) {
                 step.result = output.chars().take(4_000).collect();
                 step.state = state;
@@ -338,6 +377,7 @@ fn status(tool: &str, arguments: &Value) -> String {
         "forget" => "Forgetting…".into(),
         "search_chats" => "Looking through earlier chats…".into(),
         "run_command" => format!("Running {}…", text("command")),
+        "generate_image" => format!("Creating image with {}…", crate::media::image_model()),
         _ => format!("Using {tool}…"),
     }
 }

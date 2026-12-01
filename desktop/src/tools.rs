@@ -44,6 +44,17 @@ pub fn read_page_tool() -> Value {
 
 pub const WEB_PROMPT: &str = " You can use the web_search tool for current or uncertain information, and read_page to read a link the user gives you or a search result in full. Cite sources inline as [1], [2] matching the search results. When asked about a person, place or thing you don't know well, search the web first instead of saying you don't know.";
 
+pub fn generate_image_tool() -> Value {
+    function(
+        "generate_image",
+        "Create a new image from a text description. Use when the user asks to draw, create, generate or imagine a picture.",
+        json!({ "prompt": { "type": "string", "description": "Detailed description of the image, in English." } }),
+        &["prompt"],
+    )
+}
+
+pub const IMAGE_PROMPT: &str = " When the user asks you to draw, create or imagine a picture, call generate_image; the picture is shown with your answer.";
+
 pub fn remember_tool() -> Value {
     function(
         "remember",

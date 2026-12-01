@@ -21,6 +21,10 @@ pub enum Command {
     /// The folder typed after it, if any; otherwise one is asked for.
     Audit(String),
     Folder(String),
+    /// A reply mode (Text, Image, Video, Speech), and what to ask in it at once, if anything was typed after it.
+    Mode(crate::media::Mode, String),
+    /// Talking with Blablador on, off (`Some`) or over (`None`).
+    Talk(Option<bool>),
 }
 
 /// Name, what it does (shown in the suggestions) and whether it takes an argument.
@@ -38,6 +42,11 @@ pub const TABLE: &[(&str, &str)] = &[
     ("proteins", "Fold, design and sample proteins"),
     ("audit", "Security audit of a folder by several models (/audit PATH, /audit stop, /audit resume)"),
     ("btw", "Ask something aside, while the reply is written"),
+    ("text", "Answers in words again (ends Image, Video or Speech mode)"),
+    ("image", "Image mode: draw what is asked, or edit the attached picture (/image ASK)"),
+    ("video", "Video mode: a video with sound, from the ask or an attached picture (/video ASK)"),
+    ("speech", "Speech mode: Drama 3 says the text (/speech TEXT)"),
+    ("talk", "Talk with Blablador: listens, answers out loud (/talk off ends it)"),
 ];
 
 fn switch(arg: &str) -> Option<bool> {
@@ -50,6 +59,7 @@ fn switch(arg: &str) -> Option<bool> {
 
 /// The command typed, if the text is one. /btw is not here: it is a question, handled by `aside`.
 pub fn parse(text: &str) -> Option<Command> {
+    use crate::media::Mode;
     let t = text.trim();
     let rest = t.strip_prefix('/')?;
     let (name, arg) = match rest.split_once(char::is_whitespace) {
@@ -75,6 +85,11 @@ pub fn parse(text: &str) -> Option<Command> {
         "proteins" => Command::Proteins,
         "audit" => Command::Audit(expand(arg)),
         "folder" => Command::Folder(expand(arg)),
+        "text" => Command::Mode(Mode::Text, arg.to_string()),
+        "image" => Command::Mode(Mode::Image, arg.to_string()),
+        "video" => Command::Mode(Mode::Video, arg.to_string()),
+        "speech" => Command::Mode(Mode::Speech, arg.to_string()),
+        "talk" => Command::Talk(switch(arg)),
         _ => return None,
     })
 }
@@ -103,6 +118,21 @@ mod tests {
         assert_eq!(parse("/webs"), None);
         assert_eq!(parse("please /web"), None);
         assert_eq!(parse("/btw what time is it"), None, "a question, not a command");
+    }
+
+    #[test]
+    fn modes_take_what_to_ask() {
+        use crate::media::Mode;
+        assert_eq!(parse("/image"), Some(Command::Mode(Mode::Image, String::new())));
+        assert_eq!(parse("/image a potato on the moon"), Some(Command::Mode(Mode::Image, "a potato on the moon".into())));
+        assert_eq!(parse("/VIDEO  waves at night "), Some(Command::Mode(Mode::Video, "waves at night".into())));
+        assert_eq!(parse("/speech Guten Morgen"), Some(Command::Mode(Mode::Speech, "Guten Morgen".into())));
+        assert_eq!(parse("/text"), Some(Command::Mode(Mode::Text, String::new())));
+        assert_eq!(parse("/talk"), Some(Command::Talk(None)));
+        assert_eq!(parse("/talk off"), Some(Command::Talk(Some(false))));
+        assert_eq!(parse("/images"), None);
+        let names: Vec<&str> = suggestions("/t").iter().map(|(n, _)| *n).collect();
+        assert_eq!(names, ["text", "talk"]);
     }
 
     #[test]

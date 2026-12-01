@@ -3,6 +3,7 @@
 
 mod api;
 mod aside;
+mod audio;
 mod audit;
 mod app;
 mod chat;
@@ -13,6 +14,7 @@ mod extract;
 mod knowledge;
 mod mapper;
 mod markdown;
+mod media;
 mod model;
 mod proteins;
 mod storage;

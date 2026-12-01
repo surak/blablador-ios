@@ -7,7 +7,8 @@ use crate::effort;
 use crate::knowledge::{self, KnowledgeBase};
 use crate::markdown;
 use crate::model::{self, Attachment, Conversation, Message, MemoryStore, Role, Settings, StepState};
-use crate::{clipboard, extract, storage};
+use crate::media::{self, Mode};
+use crate::{audio, clipboard, extract, storage};
 use eframe::egui::{self, Color32, Key, RichText};
 use egui_commonmark::CommonMarkCache;
 use std::collections::{HashMap, HashSet};
@@ -28,6 +29,15 @@ struct PendingApproval {
 enum Action {
     Regenerate,
     Copy(String),
+    /// Read a reply aloud with Drama 3: its id and text.
+    ReadAloud(Uuid, String),
+    /// Play a saved sound file.
+    Play(String),
+    StopPlaying,
+    /// Open a video in the system's player.
+    OpenVideo(String),
+    /// Save a file of media/ where the user chooses, with this name.
+    SaveAs(String, String),
 }
 
 pub struct App {
@@ -80,6 +90,24 @@ pub struct App {
     /// "Forget everything" is waiting for its confirmation.
     confirm_forget_everything: bool,
     markdown: CommonMarkCache,
+    /// The reply mode, and the chat it was chosen in: another chat starts in Text.
+    mode: Mode,
+    mode_chat: Option<Uuid>,
+    /// Pictures of the chats as textures, by file name; None when one can't be read.
+    textures: HashMap<String, Option<egui::TextureHandle>>,
+    /// Dictation: the microphone while it records, then Whisper.
+    recorder: Option<audio::Recorder>,
+    transcribing: bool,
+    /// What is playing (a sound file's name, or "read-<id>" for a reply read aloud) and its player.
+    player: Option<(String, audio::Player)>,
+    /// Talking with Blablador (/talk): the open microphone, the reply to say when it is written, and the words
+    /// said lately, for the echo test.
+    talk: Option<audio::Talk>,
+    talk_reply: Option<Uuid>,
+    talk_said: Vec<String>,
+    talk_busy: bool,
+    /// The next reply is to a spoken question.
+    spoken_next: bool,
 }
 
 impl App {
@@ -127,7 +155,19 @@ impl App {
             confirm_delete_all: false,
             confirm_forget_everything: false,
             markdown: CommonMarkCache::default(),
+            mode: Mode::Text,
+            mode_chat: None,
+            textures: HashMap::new(),
+            recorder: None,
+            transcribing: false,
+            player: None,
+            talk: None,
+            talk_reply: None,
+            talk_said: Vec::new(),
+            talk_busy: false,
+            spoken_next: false,
         };
+        media::clear_decrypted();
         app.current = app.chats.first().map(|c| c.id);
         app.load_models();
         app
@@ -190,6 +230,7 @@ impl App {
         }
         for id in &going {
             self.stop(*id);
+            self.delete_media_of(*id);
             self.asides.retain(|a| a.chat != *id);
             self.aside_questions.lock().unwrap().remove(id);
         }
@@ -198,6 +239,14 @@ impl App {
             self.current = self.chats.first().map(|c| c.id);
         }
         self.save_chats();
+    }
+
+    /// Deletes the pictures, sound and videos a chat made or was sent.
+    fn delete_media_of(&mut self, id: Uuid) {
+        for name in self.chat(id).map(|c| c.media()).unwrap_or_default() {
+            media::delete(&name);
+            self.textures.remove(&name);
+        }
     }
 
     /// The open chat is a disappearing one.
@@ -273,6 +322,22 @@ impl App {
                 None
             }
             Command::Audit(arg) => self.audit_command(ctx, &arg),
+            Command::Mode(mode, ask) => {
+                self.mode = mode;
+                self.mode_chat = self.current;
+                if !ask.trim().is_empty() {
+                    self.input = ask;
+                    self.send();
+                    None
+                } else {
+                    Some(format!("{} mode", mode.name()))
+                }
+            }
+            Command::Talk(to) => {
+                let on = to.unwrap_or(self.talk.is_none());
+                self.set_talk(on);
+                Some(if self.talk.is_some() { "Talking: say something, Blablador answers out loud".into() } else { "Talking is off".into() })
+            }
             Command::Folder(path) => {
                 let folder = if std::path::Path::new(&path).is_dir() { Some(std::path::PathBuf::from(&path)) } else { rfd::FileDialog::new().pick_folder() };
                 folder.map(|f| {
@@ -380,6 +445,13 @@ impl App {
             match event {
                 Event::Reply { chat, message } => self.replace_message(chat, message),
                 Event::Done { chat, message } => {
+                    // A spoken question's answer is said, unless it failed or was stopped.
+                    if self.talk_reply == Some(message.id) {
+                        self.talk_reply = None;
+                        if self.talk.is_some() && message.error.is_none() && !message.content.trim().is_empty() {
+                            self.say(format!("read-{}", message.id), &message.content);
+                        }
+                    }
                     self.replace_message(chat, message);
                     self.running.remove(&chat);
                     if let Some(c) = self.chat_mut(chat) {
@@ -429,6 +501,27 @@ impl App {
                     }
                 }
                 Event::Error(error) => self.error = Some(error),
+                Event::Dictated(result) => {
+                    self.transcribing = false;
+                    match result {
+                        Ok(text) if text.is_empty() => self.notice = Some(("Nothing was heard".into(), std::time::Instant::now())),
+                        Ok(text) => {
+                            if !self.input.is_empty() && !self.input.ends_with(char::is_whitespace) {
+                                self.input.push(' ');
+                            }
+                            self.input.push_str(&text);
+                        }
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                Event::Heard(result) => {
+                    self.talk_busy = false;
+                    match result {
+                        Ok(text) => self.heard(text),
+                        Err(error) => self.error = Some(error),
+                    }
+                }
+                Event::PlayFile(name) => self.play_file(name),
                 Event::Aside(aside) => {
                     if let Some(existing) = self.asides.iter_mut().find(|a| a.id == aside.id) {
                         *existing = aside;
@@ -474,12 +567,27 @@ impl App {
             return;
         }
         // An edit of the last question: it and the answers after it go, and the new text is asked in their place.
+        // A picture, a voice or a video it had made is made again from the new text, not answered in words.
+        let mut redo: Option<Mode> = None;
         if let Some(edited) = self.editing.take() {
             if let Some(id) = self.current.filter(|id| !self.running.contains_key(id)) {
+                let mut gone = Vec::new();
                 if let Some(chat) = self.chat_mut(id) {
                     if let Some(at) = chat.messages.iter().position(|m| m.id == edited) {
+                        redo = chat.messages.get(at + 1).and_then(|m| m.task.as_deref()).and_then(Mode::of_task);
+                        // The picture the question carried stays with the new one.
+                        let kept = chat.messages[at].attachments.iter().filter(|a| a.picture.is_some()).cloned().collect::<Vec<_>>();
+                        gone = chat.messages[at + 1..].iter().flat_map(|m| m.media().cloned()).collect();
                         chat.messages.truncate(at);
+                        for attachment in kept {
+                            if !self.attachments.iter().any(|a| a.picture == attachment.picture) {
+                                self.attachments.push(attachment);
+                            }
+                        }
                     }
+                }
+                for name in gone {
+                    media::delete(&name);
                 }
             }
         }
@@ -499,6 +607,7 @@ impl App {
             // No chat yet: the question becomes the chat's first one.
             self.input = question;
         }
+        let mode_here = self.current.is_some() && self.mode_chat == self.current;
         if self.current.is_none_or(|id| self.chat(id).is_none()) {
             self.new_chat();
         }
@@ -506,18 +615,111 @@ impl App {
         if self.running.contains_key(&id) {
             return;
         }
-        if self.attachments.iter().any(|a| a.text == PICTURE_PENDING) {
+        // The mode chosen before the chat existed belongs to it.
+        if mode_here || self.mode_chat.is_none() {
+            self.mode_chat = Some(id);
+        }
+        let mode = redo.unwrap_or(self.mode);
+        if mode == Mode::Speech && self.input.trim().is_empty() {
+            return;
+        }
+        if mode == Mode::Text && self.attachments.iter().any(|a| a.text == PICTURE_PENDING) {
             self.error = Some("Still looking at the picture; send again in a moment.".into());
             return;
         }
         let text = self.input.trim().to_string();
         let mut question = Message::new(Role::User, text);
         question.attachments = std::mem::take(&mut self.attachments);
+        for attachment in question.attachments.iter_mut().filter(|a| a.text == PICTURE_PENDING) {
+            attachment.text = "[A picture]".into();
+        }
         self.input.clear();
+        let picture = question.picture().cloned();
+        let prompt = question.content.clone();
         let chat = self.chat_mut(id).unwrap();
+        if chat.title == "New chat" && mode != Mode::Text {
+            // No title is asked for a picture: the ask names the chat.
+            let title: String = if prompt.is_empty() { format!("{} from a picture", mode.name()) } else { prompt.chars().take(60).collect() };
+            chat.title = title;
+        }
         chat.messages.push(question);
         chat.updated = chrono::Utc::now();
-        self.start_reply(id);
+        match mode {
+            Mode::Text => self.start_reply(id),
+            mode => self.start_media(id, mode, prompt, picture),
+        }
+    }
+
+    /// Image, Video or Speech mode: the reply is a picture, a video or Drama 3's voice, made from `prompt` (and the
+    /// attached picture: edited, or the video's first frame), kept encrypted with the chat.
+    fn start_media(&mut self, id: Uuid, mode: Mode, prompt: String, picture: Option<String>) {
+        let mut reply = Message::new(Role::Assistant, "");
+        reply.task = mode.task(picture.is_some()).map(String::from);
+        reply.request = Some(prompt.clone());
+        let (seconds, aspect) = (self.settings.video_seconds, self.settings.video_aspect.clone());
+        reply.model = Some(match (mode, picture.is_some()) {
+            (Mode::Image, true) => media::IMAGE_EDIT_MODEL,
+            (Mode::Image, false) => media::image_model(),
+            (Mode::Video, _) => media::VIDEO_MODEL,
+            _ => media::SPEECH_MODEL,
+        }.to_string());
+        reply.status = Some(match (mode, picture.is_some()) {
+            (Mode::Image, true) => format!("Editing the picture with {}…", media::IMAGE_EDIT_MODEL),
+            (Mode::Image, false) => format!("Creating image with {}…", media::image_model()),
+            (Mode::Video, _) => format!("Making a {seconds}-second video with {}… This takes a few minutes.", media::VIDEO_MODEL),
+            _ => "Speaking with Drama 3…".into(),
+        });
+        let reply_id = reply.id;
+        if let Some(chat) = self.chat_mut(id) {
+            chat.messages.push(reply.clone());
+        }
+        self.save_chats();
+        let api = self.api();
+        let events = self.events.clone();
+        let handle = self.runtime.spawn(async move {
+            let source = picture.as_deref().and_then(media::load);
+            let made: anyhow::Result<()> = async {
+                match mode {
+                    Mode::Image => {
+                        let bytes = match &source {
+                            Some(original) => media::edit_image(&api, if prompt.is_empty() { "Improve this image" } else { &prompt }, original).await?,
+                            None if prompt.is_empty() => anyhow::bail!("Say what to draw."),
+                            None => media::generate_image(&api, &prompt).await?,
+                        };
+                        reply.images.push(media::save(&bytes, media::picture_extension(&bytes)));
+                    }
+                    Mode::Video => {
+                        let ask = if prompt.is_empty() { media::CONTINUE_PROMPT } else { &prompt };
+                        let bytes = media::generate_video(&api, ask, seconds, &aspect, source.as_deref()).await?;
+                        reply.videos.push(media::save(&bytes, "mp4"));
+                    }
+                    _ => {
+                        let mut sound = Vec::new();
+                        // Drama 3 takes so much at once; a long text is said in parts, kept as one file each.
+                        for piece in audio::speakable(&prompt) {
+                            let bytes = media::speech(&api, &piece, "mp3").await?;
+                            sound.push(media::save(&bytes, media::sound_extension(&bytes)));
+                        }
+                        if sound.is_empty() {
+                            anyhow::bail!("There is nothing to say.");
+                        }
+                        reply.audio = sound;
+                    }
+                }
+                Ok(())
+            }
+            .await;
+            reply.status = None;
+            if let Err(error) = made {
+                reply.error = Some(format!("{error:#}"));
+            }
+            let first_sound = reply.audio.first().cloned();
+            events.send(Event::Done { chat: id, message: reply });
+            if let Some(name) = first_sound {
+                events.send(Event::PlayFile(name));
+            }
+        });
+        self.running.insert(id, (reply_id, handle));
     }
 
     /// Asks a question aside: it goes into a chat of its own, with what was said in this one up to where the
@@ -587,6 +789,7 @@ impl App {
             needs_title,
             ephemeral,
             aside_questions: self.aside_questions.clone(),
+            spoken: std::mem::take(&mut self.spoken_next),
             reply: reply.clone(),
         };
         let reply_id = reply.id;
@@ -619,6 +822,9 @@ impl App {
             self.stop(id);
         }
         self.approvals.clear();
+        for id in self.chats.iter().map(|c| c.id).collect::<Vec<_>>() {
+            self.delete_media_of(id);
+        }
         self.chats.clear();
         self.current = None;
         self.save_chats();
@@ -638,11 +844,190 @@ impl App {
             return;
         }
         let Some(chat) = self.chat_mut(id) else { return };
+        let mut redo = None;
         if chat.messages.last().is_some_and(|m| m.role == Role::Assistant) {
-            chat.messages.pop();
+            let last = chat.messages.pop().unwrap();
+            redo = last.task.as_deref().and_then(Mode::of_task).map(|mode| (mode, last.request.clone()));
+            for name in last.media() {
+                media::delete(name);
+            }
         }
-        if chat.messages.last().is_some_and(|m| m.role == Role::User) {
-            self.start_reply(id);
+        let Some(question) = chat.messages.last().filter(|m| m.role == Role::User).cloned() else { return };
+        // A picture, a voice or a video is made again the same way; only a reply in words is answered again.
+        match redo {
+            Some((mode, request)) => self.start_media(id, mode, request.unwrap_or(question.content.clone()), question.picture().cloned()),
+            None => self.start_reply(id),
+        }
+    }
+
+    // MARK: sound
+
+    /// Says a reply with Drama 3, a few sentences at a time, the first heard while the rest is still being made.
+    fn say(&mut self, key: String, text: &str) {
+        self.stop_playing();
+        let pieces = audio::speakable(text);
+        if pieces.is_empty() {
+            return;
+        }
+        if self.talk.is_some() {
+            self.talk_said = pieces.iter().flat_map(|p| audio::words(p)).collect();
+            if let Some(talk) = &self.talk {
+                talk.speaking(true);
+            }
+        }
+        let (player, feed) = audio::Player::start();
+        self.player = Some((key, player));
+        let api = self.api();
+        let events = self.events.clone();
+        self.runtime.spawn(async move {
+            for piece in pieces {
+                let sound = match media::speech(&api, &piece, "wav").await {
+                    Ok(bytes) => audio::decode(&bytes),
+                    Err(error) => Err(format!("Drama 3: {error:#}")),
+                };
+                match sound {
+                    Ok(sound) => {
+                        // The player is gone: stopped.
+                        if feed.send(sound).is_err() {
+                            return;
+                        }
+                    }
+                    Err(error) => {
+                        events.send(Event::Error(error));
+                        return;
+                    }
+                }
+            }
+        });
+    }
+
+    /// Plays a saved sound file (a Speech reply).
+    fn play_file(&mut self, name: String) {
+        self.stop_playing();
+        let Some(bytes) = media::load(&name) else {
+            self.error = Some("The sound file is gone.".into());
+            return;
+        };
+        let (player, feed) = audio::Player::start();
+        self.player = Some((name, player));
+        let events = self.events.clone();
+        self.runtime.spawn_blocking(move || match audio::decode(&bytes) {
+            Ok(sound) => {
+                let _ = feed.send(sound);
+            }
+            Err(error) => events.send(Event::Error(error)),
+        });
+    }
+
+    fn stop_playing(&mut self) {
+        if let Some((_, player)) = self.player.take() {
+            player.stop();
+            if let Some(talk) = &self.talk {
+                talk.speaking(false);
+            }
+        }
+    }
+
+    /// The microphone button: starts dictating, or stops and writes down what was said.
+    fn dictate(&mut self) {
+        match self.recorder.take() {
+            None => match audio::Recorder::start() {
+                Ok(recorder) => {
+                    self.stop_playing();
+                    self.recorder = Some(recorder);
+                }
+                Err(error) => self.error = Some(error),
+            },
+            Some(recorder) => {
+                let samples = recorder.finish();
+                if (samples.len() as u32) < audio::WHISPER_RATE / 4 {
+                    return;
+                }
+                self.transcribing = true;
+                let wav = audio::wav16(&samples, audio::WHISPER_RATE);
+                let api = self.api();
+                let language = self.settings.speech_language.clone();
+                let events = self.events.clone();
+                self.runtime.spawn(async move {
+                    let text = media::transcribe(&api, &wav, Some(&language)).await.map_err(|e| format!("Whisper: {e:#}"));
+                    events.send(Event::Dictated(text));
+                });
+            }
+        }
+    }
+
+    /// Talking with Blablador: the microphone stays open, each pause sends what was said, and the answer is said.
+    fn set_talk(&mut self, on: bool) {
+        if !on {
+            self.talk = None;
+            self.talk_reply = None;
+            self.stop_playing();
+            return;
+        }
+        if self.talk.is_some() {
+            return;
+        }
+        self.recorder = None;
+        let context = self.events.context.clone();
+        match audio::Talk::start(move || context.request_repaint()) {
+            Ok(talk) => self.talk = Some(talk),
+            Err(error) => self.error = Some(error),
+        }
+    }
+
+    /// A turn heard while talking: our own voice coming back is dropped, talking while Blablador speaks stops it,
+    /// and anything else is asked in the open chat.
+    fn heard(&mut self, text: String) {
+        if self.talk.is_none() || text.trim().is_empty() {
+            return;
+        }
+        let words = audio::words(&text);
+        if audio::is_echo(&words, &self.talk_said) {
+            return;
+        }
+        if self.current.is_some_and(|id| self.running.contains_key(&id)) {
+            return;
+        }
+        self.stop_playing();
+        self.mode = Mode::Text;
+        self.input = text;
+        self.spoken_next = true;
+        self.send();
+        self.spoken_next = false;
+        self.talk_reply = self.current.and_then(|id| self.running.get(&id)).map(|(reply, _)| *reply);
+    }
+
+    /// Every frame: a player that finished goes, and turns heard while talking go to Whisper.
+    fn follow_sound(&mut self, ctx: &egui::Context) {
+        if let Some((_, player)) = &self.player {
+            if player.finished() {
+                if let Some(trouble) = player.take_trouble() {
+                    self.error = Some(trouble);
+                }
+                self.player = None;
+                if let Some(talk) = &self.talk {
+                    talk.speaking(false);
+                }
+            }
+        }
+        if let Some(talk) = &self.talk {
+            while let Ok(turn) = talk.turns.try_recv() {
+                if self.talk_busy {
+                    continue;
+                }
+                self.talk_busy = true;
+                let wav = audio::wav16(&turn, audio::WHISPER_RATE);
+                let api = self.api();
+                let language = self.settings.speech_language.clone();
+                let events = self.events.clone();
+                self.runtime.spawn(async move {
+                    let text = media::transcribe(&api, &wav, Some(&language)).await.map_err(|e| format!("Whisper: {e:#}"));
+                    events.send(Event::Heard(text));
+                });
+            }
+        }
+        if self.player.is_some() || self.recorder.is_some() || self.talk.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(100));
         }
     }
 
@@ -659,6 +1044,7 @@ impl App {
                 Ok(text) => self.attachments.push(Attachment {
                     name: path.file_name().unwrap_or_default().to_string_lossy().into(),
                     text: text.chars().take(extract::MAX_ATTACHMENT).collect(),
+                    picture: None,
                 }),
                 Err(error) => self.error = Some(format!("{error:#}")),
             }
@@ -694,7 +1080,9 @@ impl App {
     /// The chat's own model is asked first, then Blablador's default, which can see.
     /// The bytes are a picture file: what a file holds, or a pasted or dropped picture as `clipboard` encodes it.
     fn attach_picture(&mut self, name: String, bytes: Vec<u8>) {
-        self.attachments.push(Attachment { name: name.clone(), text: PICTURE_PENDING.into() });
+        // The picture itself is kept too (encrypted, like everything): Image mode edits it, Video mode starts from it.
+        let kept = media::save(&bytes, media::picture_extension(&bytes));
+        self.attachments.push(Attachment { name: name.clone(), text: PICTURE_PENDING.into(), picture: Some(kept) });
         let api = self.api();
         let events = self.events.clone();
         let model = self.settings.model.clone();
@@ -782,6 +1170,7 @@ impl App {
             }
             if let Some(id) = delete {
                 self.stop(id);
+                self.delete_media_of(id);
                 self.chats.retain(|c| c.id != id);
                 // Its aside cards go with it.
                 self.asides.retain(|a| a.chat != id);
@@ -902,6 +1291,7 @@ impl App {
             return actions;
         }
         let busy = self.running.contains_key(&chat.id);
+        let playing = self.player.as_ref().map(|(key, _)| key.clone());
         let last = chat.messages.len() - 1;
         let width = ui.available_width().min(860.0);
         egui::ScrollArea::vertical().auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
@@ -911,14 +1301,42 @@ impl App {
                     for (index, message) in chat.messages.iter().enumerate() {
                         ui.add_space(10.0);
                         match message.role {
-                            Role::User => user_message(ui, message),
+                            Role::User => {
+                                user_message(ui, message);
+                                // An attached picture, small, under the question it was sent with.
+                                if let Some(name) = message.picture() {
+                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
+                                        if let Some(texture) = texture(ui.ctx(), &mut self.textures, name) {
+                                            ui.add(egui::Image::new(&texture).max_size(egui::vec2(160.0, 160.0)).corner_radius(6.0));
+                                        }
+                                    });
+                                }
+                            }
                             Role::Assistant => {
                                 assistant_message(ui, message, &mut self.markdown);
+                                media_of(ui, message, &mut self.textures, playing.as_deref(), &mut actions);
                                 ui.horizontal(|ui| {
                                     if !message.content.is_empty() && ui.small_button("Copy").clicked() {
                                         actions.push(Action::Copy(message.content.clone()));
                                     }
-                                    if index == last && !busy && ui.small_button("Regenerate").clicked() {
+                                    if !message.content.trim().is_empty() && message.status.is_none() {
+                                        let key = format!("read-{}", message.id);
+                                        if playing.as_deref() == Some(key.as_str()) {
+                                            if ui.small_button("■ Stop").clicked() {
+                                                actions.push(Action::StopPlaying);
+                                            }
+                                        } else if ui.small_button("🔊 Read aloud").on_hover_text("Drama 3 reads the answer").clicked() {
+                                            actions.push(Action::ReadAloud(message.id, message.content.clone()));
+                                        }
+                                    }
+                                    let again = match message.task.as_deref() {
+                                        Some(media::TASK_IMAGE) => "Draw it again",
+                                        Some(media::TASK_EDIT_IMAGE) => "Edit it again",
+                                        Some(media::TASK_SPEECH) => "Say it again",
+                                        Some(media::TASK_VIDEO) => "Make it again",
+                                        _ => "Regenerate",
+                                    };
+                                    if index == last && !busy && ui.small_button(again).clicked() {
                                         actions.push(Action::Regenerate);
                                     }
                                     if let Some((prompt, completion)) = message.tokens {
@@ -1013,12 +1431,26 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 let mut remove = None;
                 for (index, file) in self.attachments.iter().enumerate() {
-                    if ui.button(if file.text == PICTURE_PENDING { format!("🖼 {} · reading…  ✕", file.name) } else { format!("📄 {}  ✕", file.name) }).on_hover_text("Remove").clicked() {
+                    let label = if file.text == PICTURE_PENDING && self.mode == Mode::Text {
+                        format!("🖼 {} · reading…  ✕", file.name)
+                    } else if file.picture.is_some() {
+                        format!("🖼 {}  ✕", file.name)
+                    } else {
+                        format!("📄 {}  ✕", file.name)
+                    };
+                    if ui.button(label).on_hover_text("Remove").clicked() {
                         remove = Some(index);
                     }
                 }
                 if let Some(index) = remove {
-                    self.attachments.remove(index);
+                    let removed = self.attachments.remove(index);
+                    // Not in any message yet, so nothing else names it.
+                    if let Some(name) = removed.picture {
+                        let in_chat = self.chats.iter().any(|c| c.messages.iter().any(|m| m.media().any(|n| *n == name)));
+                        if !in_chat {
+                            media::delete(&name);
+                        }
+                    }
                 }
             });
         }
@@ -1107,6 +1539,7 @@ impl App {
                 state.store(ui.ctx(), editor_id);
             }
         }
+        self.mode_bar(ui);
         ui.horizontal(|ui| {
             let button_width = 70.0;
             // Focus the composer whenever nothing else has focus and the window itself is focused, and before it
@@ -1138,7 +1571,7 @@ impl App {
                         ui.add(egui::TextEdit::multiline(&mut self.input)
                             .id(editor_id)
                             .return_key(egui::KeyboardShortcut::new(egui::Modifiers::SHIFT, Key::Enter))
-                            .hint_text("Message Blablador")
+                            .hint_text(self.mode.hint())
                             .desired_rows(lines.min(COMPOSER_MAX_ROWS))
                             .desired_width(f32::INFINITY));
                     });
@@ -1156,6 +1589,77 @@ impl App {
             });
         });
         ui.add_space(6.0);
+    }
+
+    /// The reply modes, the microphone and talking, above the message box.
+    fn mode_bar(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_wrapped(|ui| {
+            for mode in Mode::ALL {
+                let tip = match mode {
+                    Mode::Text => "Answers in words",
+                    Mode::Image => "Draws what you ask with FLUX.2, or edits an attached picture",
+                    Mode::Video => "Makes a video with sound; an attached picture is its first frame",
+                    Mode::Speech => "Drama 3 says your text out loud",
+                };
+                if ui.selectable_label(self.mode == mode, mode.name()).on_hover_text(tip).clicked() {
+                    self.mode = mode;
+                    self.mode_chat = self.current;
+                }
+            }
+            if self.mode == Mode::Video {
+                let seconds = self.settings.video_seconds;
+                let mut changed = false;
+                egui::ComboBox::from_id_salt("video-seconds").selected_text(format!("{seconds} s")).width(60.0).show_ui(ui, |ui| {
+                    for option in media::VIDEO_SECONDS {
+                        changed |= ui.selectable_value(&mut self.settings.video_seconds, option, format!("{option} seconds")).changed();
+                    }
+                });
+                let shape = media::VIDEO_ASPECTS.iter().find(|(id, _)| *id == self.settings.video_aspect).map(|(_, n)| *n).unwrap_or("Landscape");
+                egui::ComboBox::from_id_salt("video-aspect").selected_text(shape).show_ui(ui, |ui| {
+                    for (id, name) in media::VIDEO_ASPECTS {
+                        changed |= ui.selectable_value(&mut self.settings.video_aspect, id.to_string(), name).changed();
+                    }
+                });
+                if changed {
+                    self.settings.save();
+                }
+            }
+            ui.separator();
+            let label = if self.recorder.is_some() {
+                let (level, seconds) = self.recorder.as_ref().map(|r| (r.level(), r.started.elapsed().as_secs())).unwrap_or_default();
+                let bars = "▮".repeat(1 + (level * 4.0) as usize);
+                format!("■ Stop dictating · {seconds} s {bars}")
+            } else if self.transcribing {
+                "Writing it down…".into()
+            } else {
+                "🎤 Dictate".into()
+            };
+            let enabled = !self.transcribing && self.talk.is_none();
+            if ui.add_enabled(enabled, egui::Button::new(label).selected(self.recorder.is_some())).on_hover_text("Speak, then click again: Whisper writes it into the box").clicked() {
+                self.dictate();
+            }
+            let talking = self.talk.is_some();
+            if ui.add(egui::Button::new("🗣 Talk").selected(talking)).on_hover_text("Talk with Blablador: it listens, and answers out loud (/talk)").clicked() {
+                self.set_talk(!talking);
+            }
+            if let Some(talk) = &self.talk {
+                let state = if self.player.is_some() {
+                    "speaking".to_string()
+                } else if self.talk_busy {
+                    "writing it down…".into()
+                } else if self.talk_reply.is_some() {
+                    "thinking…".into()
+                } else if talk.hearing() {
+                    format!("hearing you {}", "▮".repeat(1 + (talk.level() * 4.0) as usize))
+                } else {
+                    "listening".into()
+                };
+                ui.weak(state);
+            }
+            if self.player.is_some() && ui.small_button("■ Stop").on_hover_text("Stop speaking").clicked() {
+                self.stop_playing();
+            }
+        });
     }
 
     fn settings_window(&mut self, ctx: &egui::Context) {
@@ -1202,6 +1706,16 @@ impl App {
                 if before != self.settings.timeout_minutes {
                     self.settings.save();
                 }
+                ui.end_row();
+
+                ui.label("Spoken language");
+                ui.horizontal(|ui| {
+                    if ui.add(egui::TextEdit::singleline(&mut self.settings.speech_language).hint_text("guess").desired_width(60.0)).lost_focus() {
+                        self.settings.speech_language = self.settings.speech_language.trim().to_lowercase();
+                        self.settings.save();
+                    }
+                    ui.weak("for dictation and talking, such as en or de");
+                });
                 ui.end_row();
 
                 ui.label("Command folder");
@@ -1441,13 +1955,81 @@ fn empty_state(ui: &mut egui::Ui) {
     });
 }
 
+/// A picture of media/ as a texture, made the first time it is drawn.
+fn texture(ctx: &egui::Context, cache: &mut HashMap<String, Option<egui::TextureHandle>>, name: &str) -> Option<egui::TextureHandle> {
+    cache
+        .entry(name.to_string())
+        .or_insert_with(|| {
+            let bytes = media::load(name)?;
+            let picture = image::load_from_memory(&bytes).ok()?.to_rgba8();
+            let size = [picture.width() as usize, picture.height() as usize];
+            let color = egui::ColorImage::from_rgba_unmultiplied(size, picture.as_raw());
+            Some(ctx.load_texture(name, color, egui::TextureOptions::LINEAR))
+        })
+        .clone()
+}
+
+/// What a reply made: its pictures, its sound and its videos, each with Save….
+fn media_of(ui: &mut egui::Ui, message: &Message, textures: &mut HashMap<String, Option<egui::TextureHandle>>, playing: Option<&str>, actions: &mut Vec<Action>) {
+    let stem = message.created.format("Blablador %Y-%m-%d %H.%M").to_string();
+    for (number, name) in message.images.iter().enumerate() {
+        match texture(ui.ctx(), textures, name) {
+            Some(texture) => {
+                let width = ui.available_width().min(512.0);
+                ui.add(egui::Image::new(&texture).max_size(egui::vec2(width, width)).corner_radius(8.0));
+            }
+            None => {
+                ui.weak("(This picture can't be shown.)");
+            }
+        }
+        if ui.small_button("Save…").on_hover_text("Save the picture").clicked() {
+            actions.push(Action::SaveAs(name.clone(), format!("{stem} {}", number + 1)));
+        }
+    }
+    if !message.audio.is_empty() {
+        ui.horizontal_wrapped(|ui| {
+            for (number, name) in message.audio.iter().enumerate() {
+                let part = if message.audio.len() > 1 { format!(" {}", number + 1) } else { String::new() };
+                if playing == Some(name.as_str()) {
+                    if ui.button(format!("■ Stop{part}")).clicked() {
+                        actions.push(Action::StopPlaying);
+                    }
+                } else if ui.button(format!("▶ Play{part}")).clicked() {
+                    actions.push(Action::Play(name.clone()));
+                }
+                if ui.small_button("Save…").clicked() {
+                    actions.push(Action::SaveAs(name.clone(), format!("{stem}{part}")));
+                }
+            }
+        });
+    }
+    for name in &message.videos {
+        egui::Frame::group(ui.style()).corner_radius(8.0).show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("🎬").size(28.0));
+                ui.vertical(|ui| {
+                    ui.strong("Video with sound");
+                    ui.horizontal(|ui| {
+                        if ui.button("▶ Play").on_hover_text("Opens in the system's player").clicked() {
+                            actions.push(Action::OpenVideo(name.clone()));
+                        }
+                        if ui.button("Save…").clicked() {
+                            actions.push(Action::SaveAs(name.clone(), stem.clone()));
+                        }
+                    });
+                });
+            });
+        });
+    }
+}
+
 fn user_message(ui: &mut egui::Ui, message: &Message) {
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
         egui::Frame::new().fill(ui.visuals().faint_bg_color.gamma_multiply(2.5)).corner_radius(10.0).inner_margin(10.0).show(ui, |ui| {
             ui.set_max_width(ui.available_width() * 0.8);
             ui.vertical(|ui| {
                 for file in &message.attachments {
-                    ui.weak(format!("📄 {}", file.name));
+                    ui.weak(format!("{} {}", if file.picture.is_some() { "🖼" } else { "📄" }, file.name));
                 }
                 if !message.content.is_empty() {
                     ui.add(egui::Label::new(&message.content).wrap().selectable(true));
@@ -1521,6 +2103,12 @@ impl eframe::App for App {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.handle_events();
+        self.follow_sound(ctx);
+        // A mode belongs to the chat it was chosen in; another chat starts in Text.
+        if self.current != self.mode_chat {
+            self.mode = Mode::Text;
+            self.mode_chat = self.current;
+        }
         // CI types into the window and reads back what reached the composer.
         if let Some(path) = std::env::var_os("BLABLADOR_INPUT_PROBE") {
             let (keys, texts, imes) = ctx.input(|i| {
@@ -1589,6 +2177,19 @@ impl eframe::App for App {
             match action {
                 Action::Regenerate => self.regenerate(),
                 Action::Copy(text) => ctx.copy_text(text),
+                Action::ReadAloud(id, text) => self.say(format!("read-{id}"), &text),
+                Action::Play(name) => self.play_file(name),
+                Action::StopPlaying => self.stop_playing(),
+                Action::OpenVideo(name) => {
+                    if let Err(error) = media::decrypted_copy(&name).and_then(|path| media::open_with_system(&path)) {
+                        self.error = Some(format!("{error:#}"));
+                    }
+                }
+                Action::SaveAs(name, suggested) => {
+                    if let Err(error) = media::save_as(&name, &suggested) {
+                        self.error = Some(format!("Couldn't save: {error:#}"));
+                    }
+                }
             }
         }
 
