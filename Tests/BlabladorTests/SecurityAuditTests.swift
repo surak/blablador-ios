@@ -56,6 +56,16 @@ final class SecurityAuditTests: XCTestCase {
     }
 
     @MainActor
+    func testRunningJobsShowInTheTrace() {
+        let audit = SecurityAudit()
+        audit.handle(#"{"type":"working","key":"map","label":"map","model":"m1","text":"→ read app.py"}"#)
+        XCTAssertTrue(audit.reasoningText().contains("**m1 · map** (working…)\n\n→ read app.py"), audit.reasoningText())
+        XCTAssertFalse(audit.transcript().contains("read app.py"), "the visible reply stays the steps")
+        audit.handle(#"{"type":"working_done","key":"map"}"#)
+        XCTAssertFalse(audit.reasoningText().contains("working…"))
+    }
+
+    @MainActor
     func testTheAnswerInTheChatFollowsTheAudit() {
         let audit = SecurityAudit()
         audit.handle(#"{"type":"start","id":"a1","dir":"/x","core":["m1"],"extra":[]}"#)

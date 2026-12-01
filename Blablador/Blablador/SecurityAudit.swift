@@ -8,6 +8,9 @@ enum AuditLine: Equatable {
     case event(String)
     /// A model's full answer to one job: kept out of the reply, in its thinking trace.
     case output(label: String, model: String, text: String)
+    /// A job still running and what its model has done so far (files opened, text written), replaced as it goes.
+    case working(key: String, label: String, model: String, text: String)
+    case workingDone(key: String)
     case progress(String, phase: Int?)
     case done(id: String, report: String?, sarif: String?, confirmed: Int, undecided: Int, reported: Int, markdown: String)
     case stopped(id: String)
@@ -25,6 +28,10 @@ enum AuditLine: Equatable {
         case "start": return .start(id: id, dir: object["dir"] as? String ?? "")
         case "event": return .event(text)
         case "output": return .output(label: object["label"] as? String ?? "", model: object["model"] as? String ?? "", text: text)
+        case "working":
+            return .working(key: object["key"] as? String ?? "", label: object["label"] as? String ?? "",
+                            model: object["model"] as? String ?? "", text: text)
+        case "working_done": return .workingDone(key: object["key"] as? String ?? "")
         case "progress": return .progress(text, phase: (object["phase"] as? NSNumber)?.intValue)
         case "done":
             return .done(id: id, report: object["report"] as? String, sarif: object["sarif"] as? String,
@@ -154,7 +161,13 @@ final class SecurityAudit: ObservableObject {
 
     /// Every model's full answer, for the reply's collapsed thinking trace.
     func reasoningText() -> String {
-        outputs.map { "**\($0.model) · \($0.label)**\n\n\($0.text)" }.joined(separator: "\n\n---\n\n")
+        let done = outputs.map { "**\($0.model) · \($0.label)**\n\n\($0.text)" }
+        // The jobs running now, so the trace shows the models at work instead of staying empty until one ends.
+        let running = working.keys.sorted().compactMap { working[$0] }.map { job -> String in
+            let text = job.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return "**\(job.model) · \(job.label)** (working…)\n\n\(text.isEmpty ? "Reading the code…" : text)"
+        }
+        return (done + running).joined(separator: "\n\n---\n\n")
     }
 
     private func show(finished: Bool = false) {
@@ -177,6 +190,8 @@ final class SecurityAudit: ObservableObject {
     @Published private(set) var progress = ""
     @Published private(set) var events: [String] = []
     @Published private(set) var outputs: [(label: String, model: String, text: String)] = []
+    /// The jobs running now, by key.
+    @Published private(set) var working: [String: (label: String, model: String, text: String)] = [:]
     @Published private(set) var result: Result?
     @Published private(set) var stopped = false
     @Published private(set) var error: String?
@@ -226,6 +241,7 @@ final class SecurityAudit: ObservableObject {
         self.store = store
         self.folder = folder
         if !keepEvents { events = []; outputs = []; auditID = nil }
+        working = [:]
         phase = nil; progress = ""; result = nil; stopped = false; error = nil
         buffer = Data(); sawJSON = false
         guard let bla = Self.executable else { error = Self.cannotAudit; show(finished: true); return }
@@ -285,6 +301,8 @@ final class SecurityAudit: ObservableObject {
         case let .start(id, _): auditID = id
         case let .event(text): events.append(text); show()
         case let .output(label, model, text): outputs.append((label, model, text)); show()
+        case let .working(key, label, model, text): working[key] = (label, model, text); show()
+        case let .workingDone(key): working[key] = nil; show()
         case let .progress(text, phase):
             progress = text
             if let phase { self.phase = phase }

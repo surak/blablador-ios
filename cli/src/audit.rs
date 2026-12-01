@@ -292,6 +292,20 @@ fn audit(o: Options, cwd: &Path) -> Result<(), String> {
     }
     let known: Vec<String> = files.iter().map(|(f, _)| f.clone()).collect();
     let state = Arc::new(Mutex::new(state));
+    // Jobs left half-done by an earlier, interrupted run are not running now.
+    let dir = state.lock().unwrap().dir();
+    let _ = std::fs::remove_dir_all(dir.join("working"));
+    // The apps see each running job's work as it happens.
+    if JSON.load(Ordering::Relaxed) {
+        let dir = dir.clone();
+        std::thread::spawn(move || {
+            let mut seen = BTreeMap::new();
+            loop {
+                emit_working(&dir, &mut seen);
+                std::thread::sleep(Duration::from_secs(1));
+            }
+        });
+    }
     let run = Runner { state: state.clone(), cancel: cancel.clone(), workers: o.jobs };
 
     if phase(&state) == 0 {
@@ -353,8 +367,8 @@ static THINKING: AtomicBool = AtomicBool::new(false);
 
 /// What a model answered for one job: kept in `outputs.jsonl` (so an attached viewer sees it too), sent to the apps,
 /// and printed dimmed under `-t`.
-fn output(dir: &Path, label: &str, model: &str, text: &str) {
-    let line = serde_json::json!({"type": "output", "label": label, "model": model, "text": text});
+fn output(dir: &Path, key: &str, label: &str, model: &str, text: &str) {
+    let line = serde_json::json!({"type": "output", "key": key, "label": label, "model": model, "text": text});
     {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("outputs.jsonl")) {
@@ -521,6 +535,31 @@ impl Drop for Lock {
 }
 
 
+/// The jobs running now and what each has done so far, from `working/`: sends a `working` line for each one that
+/// changed and `working_done` for each that ended. `seen` keeps what was last sent.
+fn emit_working(dir: &Path, seen: &mut BTreeMap<String, String>) {
+    let mut now: BTreeMap<String, serde_json::Value> = BTreeMap::new();
+    for e in std::fs::read_dir(dir.join("working")).into_iter().flatten().flatten() {
+        if let Ok(v) = std::fs::read_to_string(e.path()).map_err(|_| ()).and_then(|t| serde_json::from_str::<serde_json::Value>(&t).map_err(|_| ())) {
+            now.insert(v["key"].as_str().unwrap_or_default().to_string(), v);
+        }
+    }
+    for (key, v) in &now {
+        let text = v["text"].as_str().unwrap_or_default().to_string();
+        if seen.get(key) != Some(&text) {
+            let mut line = v.clone();
+            line["type"] = "working".into();
+            emit(line);
+            seen.insert(key.clone(), text);
+        }
+    }
+    let gone: Vec<String> = seen.keys().filter(|k| !now.contains_key(*k)).cloned().collect();
+    for key in gone {
+        emit(serde_json::json!({"type": "working_done", "key": key}));
+        seen.remove(&key);
+    }
+}
+
 /// Follows an audit another process runs, from its first step: its events, the models' answers and its progress
 /// as they are written, then its report. Ctrl-C asks that audit to stop (it finishes the jobs in flight); a second
 /// one only stops watching.
@@ -548,6 +587,7 @@ fn attach(id: Option<&str>) -> Result<(), String> {
         });
     }
     let (mut events_at, mut outputs_at, mut last_progress, mut asked_stop) = (0usize, 0usize, String::new(), false);
+    let mut working_seen = BTreeMap::new();
     loop {
         let alive_owner = owner();
         // Whole lines only: the audit may be half way through writing one.
@@ -569,6 +609,9 @@ fn attach(id: Option<&str>) -> Result<(), String> {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
                 show_output(&v);
             }
+        }
+        if json {
+            emit_working(&dir, &mut working_seen);
         }
         let p = std::fs::read_to_string(dir.join("progress")).unwrap_or_default();
         if json && p != last_progress && !p.is_empty() {
@@ -877,7 +920,12 @@ impl Runner {
                         continue;
                     };
                     let log = logs.join(format!("{}.txt", job.key.replace(['/', ' ', ':'], "_")));
-                    let result = ask(&model, &job.prompt, &target, &log, job.limit, &self.cancel);
+                    let working = logs.parent().unwrap_or(&logs).join("working");
+                    let _ = std::fs::create_dir_all(&working);
+                    let live_file = working.join(format!("{}.json", job.key.replace(['/', ' ', ':'], "_")));
+                    let head = serde_json::json!({"key": job.key, "label": job.label, "model": model});
+                    let result = ask(&model, &job.prompt, &target, &log, job.limit, &self.cancel, Some((live_file.clone(), head)));
+                    let _ = std::fs::remove_file(&live_file);
                     *load.lock().unwrap().get_mut(&model).unwrap() -= 1;
                     match result {
                         Ok((answer, tokens)) => {
@@ -897,7 +945,7 @@ impl Runner {
                                 let doing = ["scanning", "mapping", "hunting", "checking", "judging", "reporting"][s.phase.min(5) as usize];
                                 progress(&s, &format!("{doing} {n}/{total}"));
                             }
-                            output(&logs.parent().unwrap_or(&logs).to_path_buf(), &job.label, &model, &answer);
+                            output(&logs.parent().unwrap_or(&logs).to_path_buf(), &job.key, &job.label, &model, &answer);
                             done(&job, Some((model, answer)));
                         }
                         Err(e) if self.cancel.load(Ordering::Relaxed) => {
@@ -1192,7 +1240,9 @@ fn threat_text(map: &serde_json::Value) -> String {
 
 /// One model job: a child bla in careful mode, read-only, its events logged. Fails when the child gives no answer,
 /// which is how a model that is down or out of quota shows.
-fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Duration, cancel: &AtomicBool) -> Result<(String, u64), String> {
+/// While a job runs, what its model has done so far — the files it opened and what it wrote — goes to `live`
+/// (about once a second), so the chats can show it working instead of an empty trace until it ends.
+fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Duration, cancel: &AtomicBool, live: Option<(PathBuf, serde_json::Value)>) -> Result<(String, u64), String> {
     let me = util::own_exe().ok_or("Can't find bla's own program (moved or deleted by an upgrade?).")?;
     let mut cmd = Command::new(me);
     cmd.args(["--json", "--quiet", "--mode", "careful", "-m", model]);
@@ -1208,10 +1258,28 @@ fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Duration, cance
     let header = format!("model: {model}\n\n{prompt}\n\n---\n");
     let reader = std::thread::spawn(move || {
         let mut text = header;
+        let mut trace = String::new();
+        let mut written = Instant::now() - Duration::from_secs(5);
         if let Some(out) = stdout {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 text.push_str(&line);
                 text.push('\n');
+                if let (Some((path, head)), Ok(v)) = (&live, serde_json::from_str::<serde_json::Value>(&line)) {
+                    match v["type"].as_str().unwrap_or_default() {
+                        "tool_start" => {
+                            let what = v["summary"].as_str().filter(|s| !s.is_empty()).or(v["name"].as_str()).unwrap_or_default();
+                            trace.push_str(&format!("\n→ {}\n", util::clip(what, 200)));
+                        }
+                        "text" => trace.push_str(v["text"].as_str().unwrap_or_default()),
+                        _ => {}
+                    }
+                    if written.elapsed() > Duration::from_secs(1) {
+                        written = Instant::now();
+                        let mut entry = head.clone();
+                        entry["text"] = serde_json::Value::String(trace.clone());
+                        let _ = std::fs::write(path, entry.to_string());
+                    }
+                }
                 let mut g = shared.lock().unwrap();
                 let (o, reply) = &mut *g;
                 o.take(&line, reply);

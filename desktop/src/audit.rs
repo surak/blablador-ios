@@ -29,6 +29,8 @@ struct Shared {
     error: Option<String>,
     /// What each model answered, as (model · job, text): shown folded away, like a reply's thinking.
     outputs: Vec<(String, String)>,
+    /// The jobs running now, by key: (model · job, what it has done so far).
+    working: std::collections::BTreeMap<String, (String, String)>,
     /// Goes up with every change, so the chat rewrites the answer only when there is something new.
     version: u64,
 }
@@ -54,6 +56,13 @@ fn apply(s: &mut Shared, line: &str) {
         "error" => s.error = Some(text()),
         "done" => s.report = Some((v["markdown"].as_str().unwrap_or_default().to_string(), v["report"].as_str().unwrap_or_default().to_string())),
         "stopped" => s.stopped = true,
+        "working" => {
+            let title = format!("{} · {}", v["model"].as_str().unwrap_or_default(), v["label"].as_str().unwrap_or_default());
+            s.working.insert(v["key"].as_str().unwrap_or_default().to_string(), (title, v["text"].as_str().unwrap_or_default().trim().to_string()));
+        }
+        "working_done" => {
+            s.working.remove(v["key"].as_str().unwrap_or_default());
+        }
         "output" => s.outputs.push((
             format!("{} · {}", v["model"].as_str().unwrap_or_default(), v["label"].as_str().unwrap_or_default()),
             v["text"].as_str().unwrap_or_default().trim().to_string(),
@@ -96,8 +105,13 @@ fn render(s: &Shared) -> String {
 }
 
 /// The models' answers, for the reply's thinking section.
+/// The models' answers, for the reply's thinking section, then what the running jobs have done so far.
 fn trace(s: &Shared) -> String {
-    s.outputs.iter().map(|(title, text)| format!("**{title}**\n\n{text}")).collect::<Vec<_>>().join("\n\n---\n\n")
+    let done = s.outputs.iter().map(|(title, text)| format!("**{title}**\n\n{text}"));
+    let running = s.working.values().map(|(title, text)| {
+        format!("**{title}** (working…)\n\n{}", if text.is_empty() { "Reading the code…" } else { text })
+    });
+    done.chain(running).collect::<Vec<_>>().join("\n\n---\n\n")
 }
 
 /// Whether a process is alive, so a lock left by a crash is not taken for a running audit.
@@ -342,6 +356,10 @@ mod tests {
         apply(&mut s, r#"{"type":"output","label":"src (injection)","model":"m1","text":"No findings."}"#);
         assert!(!render(&s).contains("No findings."), "model answers stay out of the reply");
         assert_eq!(trace(&s), "**m1 · src (injection)**\n\nNo findings.");
+        apply(&mut s, r#"{"type":"working","key":"hunt-0","label":"src (files)","model":"m2","text":"→ read app.py"}"#);
+        assert!(trace(&s).contains("**m2 · src (files)** (working…)\n\n→ read app.py"), "{}", trace(&s));
+        apply(&mut s, r#"{"type":"working_done","key":"hunt-0"}"#);
+        assert!(!trace(&s).contains("working…"));
         let version = s.version;
         apply(&mut s, "not json");
         assert_eq!(s.version, version, "noise changes nothing");
