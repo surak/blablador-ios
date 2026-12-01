@@ -146,7 +146,8 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
 }
 
 fn fail(message: &str) -> ! {
-    eprintln!("{}", Style::stderr().red(message));
+    // Not eprintln!, which panics when stderr is already closed (the app that started us has quit).
+    let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", Style::stderr().red(message)));
     hold_window();
     std::process::exit(1)
 }

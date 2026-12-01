@@ -28,6 +28,19 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+// An audit outlives the app or terminal that started it (it can be attached to again), so writing to a closed pipe
+// must not end it: std's print macros panic on that, and with panic = "abort" the whole audit died. These shadow
+// them in this file and drop the error instead.
+macro_rules! println {
+    ($($t:tt)*) => {{ use std::io::Write; let _ = writeln!(std::io::stdout(), $($t)*); }};
+}
+macro_rules! print {
+    ($($t:tt)*) => {{ use std::io::Write; let _ = write!(std::io::stdout(), $($t)*); }};
+}
+macro_rules! eprintln {
+    ($($t:tt)*) => {{ use std::io::Write; let _ = writeln!(std::io::stderr(), $($t)*); }};
+}
+
 pub const USAGE: &str = "Usage: bla audit [PATH] [options]
        bla audit --roster
        bla audit --resume ID
@@ -1452,4 +1465,47 @@ mod tests {
         let files: Vec<String> = list_files(&root).into_iter().map(|f| f.0).collect();
         assert_eq!(files, ["src/a.rs"]);
     }
+
+    /// Run in a child by `a_closed_pipe_does_not_end_the_audit`, with its stdout and stderr already closed.
+    #[test]
+    fn writes_to_a_closed_pipe() {
+        if std::env::var_os("BLA_TEST_CLOSED_PIPE").is_none() {
+            return;
+        }
+        // Tell the parent to close the pipes, give it time, then write as an audit does.
+        {
+            use std::io::Write;
+            let _ = writeln!(std::io::stdout(), "CLOSE_NOW");
+            let _ = std::io::stdout().flush();
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        for i in 0..100 {
+            eprintln!("event {i}");
+            println!("{{\"type\":\"event\",\"text\":\"{i}\"}}");
+            print!(".");
+        }
+        // Before the test harness writes its own summary to the closed pipe.
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn a_closed_pipe_does_not_end_the_audit() {
+        // The app that started the audit quits: its ends of the pipes close, and the audit must carry on.
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "audit::tests::writes_to_a_closed_pipe", "--nocapture", "--test-threads=1"])
+            .env("BLA_TEST_CLOSED_PIPE", "1")
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+        let mut line = String::new();
+        while std::io::BufRead::read_line(&mut out, &mut line).unwrap() > 0 && !line.contains("CLOSE_NOW") {
+            line.clear();
+        }
+        drop(out);
+        drop(child.stderr.take());
+        assert!(child.wait().unwrap().success());
+    }
 }
+
