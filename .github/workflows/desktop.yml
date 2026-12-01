@@ -68,8 +68,11 @@ jobs:
           Start-Sleep 15
           if ($p.HasExited) { Get-ChildItem $env:APPDATA -Recurse -Filter blablador-error.log | Get-Content; throw "the app quit at start (exit $($p.ExitCode))" }
           Stop-Process $p
+      # On the ARM64 runner the window never takes the foreground (window_focused=Some(false)), so SendKeys lands
+      # nowhere and this can only be checked where a desktop session is really brought up: the x64 runner. ARM64 keeps
+      # the start-up check above.
       - name: Typing reaches the message box
-        if: runner.os == 'Windows'
+        if: matrix.target == 'x86_64-pc-windows-msvc'
         shell: pwsh
         run: |
           $env:BLABLADOR_NO_DIALOG = '1'
