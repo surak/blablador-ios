@@ -61,11 +61,20 @@ pub struct App {
     show_memory: bool,
     show_knowledge: bool,
     mapper: crate::mapper::Mapper,
+    audit: crate::audit::Audit,
     proteins: crate::proteins::Proteins,
     new_memory: String,
     new_base: String,
     renaming: Option<(Uuid, String)>,
     error: Option<String>,
+    /// A short confirmation after a / command, such as "Web search is on", and when it was shown.
+    notice: Option<(String, std::time::Instant)>,
+    /// A / command waiting for `update`, which has the context its windows and dialogs need.
+    pending_command: Option<crate::commands::Command>,
+    /// Up in an empty message box brought back this message to edit: sending replaces it and what came after.
+    editing: Option<Uuid>,
+    /// The chat and message the running audit writes its answer into, and the version last written.
+    audit_answer: Option<(Uuid, Uuid, u64)>,
     /// "Delete all chats" is waiting for its confirmation.
     confirm_delete_all: bool,
     /// "Forget everything" is waiting for its confirmation.
@@ -105,6 +114,11 @@ impl App {
             show_memory: false,
             show_knowledge: false,
             mapper: Default::default(),
+            notice: None,
+            pending_command: None,
+            editing: None,
+            audit_answer: None,
+            audit: Default::default(),
             proteins: Default::default(),
             new_memory: String::new(),
             new_base: String::new(),
@@ -213,6 +227,141 @@ impl App {
         self.save_chats();
     }
 
+    /// Carries out a / command, as clicking the side panel or the toolbar would.
+    fn run_command(&mut self, ctx: &egui::Context, command: crate::commands::Command) {
+        use crate::commands::Command;
+        let flip = |value: &mut bool, to: Option<bool>| {
+            *value = to.unwrap_or(!*value);
+            *value
+        };
+        let say = |on: bool, what: &str| format!("{what} is {}", if on { "on" } else { "off" });
+        let notice = match command {
+            Command::Files => {
+                if let Some(paths) = rfd::FileDialog::new().pick_files() {
+                    self.attach(paths);
+                }
+                None
+            }
+            Command::Paste => (!self.paste_attachment()).then(|| "Nothing to attach on the clipboard".to_string()),
+            Command::Web(to) => Some(say(flip(&mut self.settings.web_search, to), "Web search")),
+            Command::Memory(to) => Some(say(flip(&mut self.settings.memory, to), "Memory")),
+            Command::Commands(to) => {
+                if self.settings.workspace.is_none() {
+                    Some("Choose a folder first: /folder PATH".to_string())
+                } else {
+                    Some(say(flip(&mut self.settings.commands, to), "Running commands"))
+                }
+            }
+            Command::MemoryWindow => {
+                self.show_memory = true;
+                None
+            }
+            Command::Knowledge => {
+                self.show_knowledge = true;
+                None
+            }
+            Command::Settings => {
+                self.show_settings = true;
+                None
+            }
+            Command::Room => {
+                self.mapper.open = true;
+                None
+            }
+            Command::Proteins => {
+                self.proteins.open = true;
+                None
+            }
+            Command::Audit(arg) => self.audit_command(ctx, &arg),
+            Command::Folder(path) => {
+                let folder = if std::path::Path::new(&path).is_dir() { Some(std::path::PathBuf::from(&path)) } else { rfd::FileDialog::new().pick_folder() };
+                folder.map(|f| {
+                    self.settings.workspace = Some(f.display().to_string());
+                    format!("Commands run in {}", f.display())
+                })
+            }
+        };
+        self.settings.save();
+        if let Some(text) = notice {
+            self.notice = Some((text, std::time::Instant::now()));
+        }
+    }
+
+    /// `/audit [folder | stop | resume]`. Starting asks for the folder unless one is typed, then puts the request
+    /// and its answer in the open chat; the answer is the audit's steps as they happen, then its report.
+    fn audit_command(&mut self, ctx: &egui::Context, arg: &str) -> Option<String> {
+        match arg.trim() {
+            "stop" => {
+                if !self.audit.running() {
+                    return Some("No audit is running".into());
+                }
+                self.audit.stop();
+                return Some("Stopping after the jobs that are running…".into());
+            }
+            "resume" => {
+                if !self.audit.resumable() {
+                    return Some("There is no stopped audit to carry on".into());
+                }
+                let api = self.api();
+                self.audit.resume(ctx, &api);
+                let folder = self.audit.folder().map(|f| f.display().to_string()).unwrap_or_default();
+                self.audit_in_chat(format!("/audit resume ({folder})"));
+                return None;
+            }
+            _ => {}
+        }
+        if self.audit.running() {
+            return Some("An audit is already running; /audit stop stops it".into());
+        }
+        let typed = std::path::PathBuf::from(arg.trim());
+        let folder = if !arg.trim().is_empty() && typed.is_dir() { Some(typed) } else { rfd::FileDialog::new().set_title("Folder to audit").pick_folder() };
+        let folder = folder?;
+        let api = self.api();
+        self.audit.start(ctx, &api, folder.clone());
+        self.audit_in_chat(format!("/audit {}", folder.display()));
+        None
+    }
+
+    /// The request and an answer to fill, in the open chat (a new one when there is none).
+    fn audit_in_chat(&mut self, question: String) {
+        if self.current.is_none_or(|id| self.chat(id).is_none()) {
+            self.new_chat();
+        }
+        let id = self.current.unwrap();
+        let name = self.audit.folder().and_then(|f| f.file_name()).map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let answer = Message::new(Role::Assistant, self.audit.answer().0);
+        let answer_id = answer.id;
+        if let Some(chat) = self.chat_mut(id) {
+            chat.messages.push(Message::new(Role::User, question));
+            chat.messages.push(answer);
+            if chat.title == "New chat" {
+                chat.title = format!("Security audit of {name}");
+            }
+            chat.updated = chrono::Utc::now();
+        }
+        self.audit_answer = Some((id, answer_id, 0));
+        self.save_chats();
+    }
+
+    /// Writes what the audit has done into its answer whenever there is something new, and saves at the end.
+    fn follow_audit(&mut self) {
+        let Some((chat, message, seen)) = self.audit_answer else { return };
+        let (text, version, ended) = self.audit.answer();
+        if version == seen {
+            return;
+        }
+        if let Some(m) = self.chat_mut(chat).and_then(|c| c.messages.iter_mut().find(|m| m.id == message)) {
+            m.content = text;
+        }
+        self.audit_answer = if ended { None } else { Some((chat, message, version)) };
+        if ended {
+            if let Some(c) = self.chat_mut(chat) {
+                c.updated = chrono::Utc::now();
+            }
+            self.save_chats();
+        }
+    }
+
     fn handle_events(&mut self) {
         while let Ok(event) = self.receiver.try_recv() {
             match event {
@@ -304,6 +453,22 @@ impl App {
         let text = self.input.trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
             return;
+        }
+        // Everything in the side panel and the toolbar can be typed as a / command.
+        if let Some(command) = crate::commands::parse(&text) {
+            self.input.clear();
+            self.pending_command = Some(command);
+            return;
+        }
+        // An edit of the last question: it and the answers after it go, and the new text is asked in their place.
+        if let Some(edited) = self.editing.take() {
+            if let Some(id) = self.current.filter(|id| !self.running.contains_key(id)) {
+                if let Some(chat) = self.chat_mut(id) {
+                    if let Some(at) = chat.messages.iter().position(|m| m.id == edited) {
+                        chat.messages.truncate(at);
+                    }
+                }
+            }
         }
         // /btw is answered beside the reply, not in place of it, so it may be asked while one is being
         // written. In a chat that doesn't exist yet there is nothing to ask beside: it starts the chat.
@@ -621,6 +786,11 @@ impl App {
                     *flag = !*flag;
                 }
             }
+            // The same as typing /audit: asks for the folder, and the audit is answered in the chat.
+            let label = if self.audit.running() { "Security audit (running)" } else { "Security audit…" };
+            if ui.add_sized([ui.available_width(), 24.0], egui::Button::new(label).selected(self.audit.running())).clicked() {
+                self.pending_command = Some(crate::commands::Command::Audit(String::new()));
+            }
         });
     }
 
@@ -844,6 +1014,44 @@ impl App {
         // Enter sends, Shift+Enter starts a new line.
         let focused = ui.memory(|m| m.has_focus(editor_id));
         let enter = focused && !busy && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Enter));
+        // Up in an empty box edits the last question, as in a terminal; Esc lets it go.
+        if focused && !busy && self.input.is_empty() && self.attachments.is_empty() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::ArrowUp)) {
+            if let Some(last) = self.current.and_then(|id| self.chat(id)).and_then(|c| c.messages.iter().rev().find(|m| m.role == Role::User)).map(|m| (m.id, m.content.clone())) {
+                self.input = last.1;
+                self.editing = Some(last.0);
+                // The caret goes to the end, where the user would go on typing.
+                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id) {
+                    let end = egui::text::CCursor::new(self.input.chars().count());
+                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
+                    state.store(ui.ctx(), editor_id);
+                }
+            }
+        }
+        if self.editing.is_some() && (self.input.is_empty() || ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, Key::Escape))) {
+            if !self.input.is_empty() {
+                self.input.clear();
+            }
+            self.editing = None;
+        }
+        if self.editing.is_some() {
+            ui.weak("Editing your last message: sending replaces it and its answer · Esc to cancel");
+        }
+        // The / commands that match what is typed; clicking one puts it in the box.
+        let suggestions = crate::commands::suggestions(&self.input);
+        if !suggestions.is_empty() {
+            egui::Frame::group(ui.style()).show(ui, |ui| {
+                for (name, text) in suggestions {
+                    let label = egui::RichText::new(format!("/{name}")).strong();
+                    ui.horizontal(|ui| {
+                        if ui.add(egui::Button::new(label).frame(false)).clicked() {
+                            self.input = format!("/{name} ");
+                            ui.memory_mut(|m| m.request_focus(editor_id));
+                        }
+                        ui.weak(text);
+                    });
+                }
+            });
+        }
         // Typing while no text field has the keyboard goes into the composer: on Windows the window can be focused
         // with nothing inside it focused, and then every key fell on the floor.
         let stray = !ui.ctx().wants_keyboard_input()
@@ -858,13 +1066,15 @@ impl App {
                 typed
             });
             if !typed.is_empty() {
-                self.input.push_str(&typed);
+                // Where the caret was, not the end: Windows drops the focus by itself now and then, and typing in
+                // the middle of a sentence then jumped to the end with the letter added there.
+                let state = egui::TextEdit::load_state(ui.ctx(), editor_id);
+                let range = state.as_ref().and_then(|s| s.cursor.char_range());
+                let (_, caret) = insert_typed(&mut self.input, range.map(|r| (r.primary.index, r.secondary.index)), &typed);
                 ui.memory_mut(|m| m.request_focus(editor_id));
-                if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), editor_id) {
-                    let end = egui::text::CCursor::new(self.input.chars().count());
-                    state.cursor.set_char_range(Some(egui::text::CCursorRange::one(end)));
-                    state.store(ui.ctx(), editor_id);
-                }
+                let mut state = state.unwrap_or_default();
+                state.cursor.set_char_range(Some(egui::text::CCursorRange::one(egui::text::CCursor::new(caret))));
+                state.store(ui.ctx(), editor_id);
             }
         }
         ui.horizontal(|ui| {
@@ -1317,6 +1527,9 @@ impl eframe::App for App {
             self.new_chat();
         }
 
+        if let Some(command) = self.pending_command.take() {
+            self.run_command(ctx, command);
+        }
         egui::SidePanel::left("chats").resizable(true).default_width(230.0).show(ctx, |ui| self.sidebar(ui));
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -1328,6 +1541,14 @@ impl eframe::App for App {
                         self.error = None;
                     }
                 });
+            }
+            if let Some((text, at)) = self.notice.clone() {
+                if at.elapsed() < std::time::Duration::from_secs(4) {
+                    ui.label(egui::RichText::new(text).strong());
+                    ctx.request_repaint_after(std::time::Duration::from_millis(500));
+                } else {
+                    self.notice = None;
+                }
             }
             ui.add_space(4.0);
         });
@@ -1348,6 +1569,7 @@ impl eframe::App for App {
         for (question, answer) in self.mapper.take_notes() {
             self.record(question, answer);
         }
+        self.follow_audit();
         self.proteins.update(ctx, &self.runtime, &api);
         for note in self.proteins.take_notes() {
             self.record(note.question, note.answer);
@@ -1381,6 +1603,20 @@ impl eframe::App for App {
 /// Lines the message box grows with before it scrolls inside itself.
 const COMPOSER_MAX_ROWS: usize = 6;
 
+/// Puts `typed` where the caret is (replacing a selection), or at the end when there is no caret; returns where it
+/// went and the caret after it, both in characters.
+fn insert_typed(text: &mut String, caret: Option<(usize, usize)>, typed: &str) -> (usize, usize) {
+    let count = text.chars().count();
+    let (from, to) = match caret {
+        Some((a, b)) => (a.min(b).min(count), a.max(b).min(count)),
+        None => (count, count),
+    };
+    let byte = |i: usize| text.char_indices().nth(i).map(|(b, _)| b).unwrap_or(text.len());
+    let (bf, bt) = (byte(from), byte(to));
+    text.replace_range(bf..bt, typed);
+    (from, from + typed.chars().count())
+}
+
 /// A `TextEdit` insets its text by 2 points on every side, and a scroll bar takes about this much.
 const TEXT_MARGIN: f32 = 2.0;
 const SCROLLBAR: f32 = 10.0;
@@ -1399,7 +1635,9 @@ const PICTURE_PENDING: &str = "(looking at the picture…)";
 /// showed as boxes. Only fallbacks, so the look stays the same; a font that isn't there is skipped.
 fn add_system_fonts(ctx: &egui::Context) {
     let candidates: &[&str] = if cfg!(windows) {
-        &["C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\seguisym.ttf", "C:\\Windows\\Fonts\\cambria.ttc"]
+        // Emoji (drawn in one colour) and Chinese, Japanese and Korean, which egui's own fonts have none of.
+        &["C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\seguisym.ttf", "C:\\Windows\\Fonts\\cambria.ttc",
+          "C:\\Windows\\Fonts\\seguiemj.ttf", "C:\\Windows\\Fonts\\msyh.ttc", "C:\\Windows\\Fonts\\YuGothR.ttc", "C:\\Windows\\Fonts\\malgun.ttf"]
     } else if cfg!(target_os = "macos") {
         &["/System/Library/Fonts/Supplemental/Arial Unicode.ttf", "/System/Library/Fonts/Apple Symbols.ttf"]
     } else {
@@ -1420,6 +1658,17 @@ fn add_system_fonts(ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_stray_key_goes_where_the_caret_is() {
+        let mut text = "héllo world".to_string();
+        assert_eq!(super::insert_typed(&mut text, Some((5, 5)), ","), (5, 6));
+        assert_eq!(text, "héllo, world");
+        assert_eq!(super::insert_typed(&mut text, Some((12, 7)), "you"), (7, 10));
+        assert_eq!(text, "héllo, you");
+        assert_eq!(super::insert_typed(&mut text, None, "!"), (10, 11));
+        assert_eq!(text, "héllo, you!");
+    }
+
     use super::*;
 
     /// Lays the text out at `width` and counts the rows, as the composer does while it decides its height.

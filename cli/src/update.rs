@@ -27,6 +27,7 @@ const REMEMBER: u64 = 6 * 60 * 60;
 pub fn platform() -> Option<&'static str> {
     match (std::env::consts::OS, std::env::consts::ARCH) {
         ("windows", "x86_64") => Some("windows-x86_64"),
+        ("windows", "aarch64") => Some("windows-arm64"),
         ("linux", "x86_64") => Some("linux-x86_64"),
         ("linux", "aarch64") => Some("linux-arm64"),
         ("macos", "aarch64") => Some("macos-arm64"),

@@ -1502,7 +1502,25 @@ fn status(info: &Info) -> String {
         parts.push(price::line(info.input_tokens, info.output_tokens));
     }
     parts.push(info.cwd.clone());
+    if let Some(audit) = audit_line() {
+        parts.push(audit);
+    }
     format!("  {}", parts.join(" · "))
+}
+
+/// A running audit's progress, read at most once a second: the status line is drawn far more often.
+fn audit_line() -> Option<String> {
+    #[cfg(test)]
+    return None;
+    #[cfg(not(test))]
+    {
+        static CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
+        let mut c = CACHE.lock().ok()?;
+        if c.as_ref().map(|(at, _)| at.elapsed() > Duration::from_secs(1)).unwrap_or(true) {
+            *c = Some((Instant::now(), crate::audit::live()));
+        }
+        c.as_ref().and_then(|(_, line)| line.clone())
+    }
 }
 
 /// The selected text, row by row.
@@ -2123,12 +2141,28 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
     let started = Instant::now();
     let mut last_tick = usize::MAX;
     let mut was_blinking = false;
+    // What audits are doing goes into the transcript as it happens: from audits started after this chat, read once a second.
+    let opened = std::time::SystemTime::now();
+    let mut audit_seen = std::collections::BTreeMap::new();
+    let mut audit_checked = Instant::now();
     loop {
         let tick = (started.elapsed().as_millis() / 90) as usize;
         {
             let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
             if s.stop {
                 break;
+            }
+            if audit_checked.elapsed() > Duration::from_secs(1) {
+                audit_checked = Instant::now();
+                for line in crate::audit::new_events(&mut audit_seen, opened) {
+                    // Before a reply still being written, so the reply isn't cut in two.
+                    let item = Item::new(Kind::Notice, clean(&line));
+                    match s.items.iter().rposition(|i| !i.done) {
+                        Some(at) => s.items.insert(at, item),
+                        None => s.items.push(item),
+                    }
+                    s.changed();
+                }
             }
             if s.toast.as_ref().is_some_and(|(_, t)| t.elapsed() > Duration::from_secs(3)) {
                 s.toast = None;

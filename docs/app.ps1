@@ -1,4 +1,5 @@
-# Installs or updates the Blablador app on Windows: downloads the latest Blablador-<version>-windows-x86_64.zip,
+# Installs or updates the Blablador app on Windows: downloads the latest Blablador-<version>-windows-x86_64.zip
+# (windows-arm64 on ARM PCs),
 # checks it against SHA256SUMS.txt, puts Blablador.exe in %LOCALAPPDATA%\Programs\Blablador, adds Start menu and
 # Desktop shortcuts and starts it. The API key and chats are kept (they live in Credential Manager and AppData).
 #
@@ -13,7 +14,12 @@ $ProgressPreference = 'SilentlyContinue'
 $repo = 'surak/blablador-ios'
 
 $release = Invoke-RestMethod "https://api.github.com/repos/$repo/releases/latest" -UseBasicParsing
-$asset = $release.assets | Where-Object { $_.name -like '*-windows-x86_64.zip' -and $_.name -notlike '*-bla-*' } | Select-Object -First 1
+# The machine's own architecture: PROCESSOR_ARCHITECTURE says AMD64 inside an emulated x64 PowerShell on an ARM PC.
+$osArch = try { [string][System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { $env:PROCESSOR_ARCHITECTURE }
+$platform = if ($osArch -match '^(Arm64|ARM64)$') { 'windows-arm64' } else { 'windows-x86_64' }
+$asset = $release.assets | Where-Object { $_.name -like "*-$platform.zip" -and $_.name -notlike '*-bla-*' } | Select-Object -First 1
+# A release from before the ARM builds: the x64 app runs on ARM PCs too, emulated.
+if (-not $asset) { $asset = $release.assets | Where-Object { $_.name -like '*-windows-x86_64.zip' -and $_.name -notlike '*-bla-*' } | Select-Object -First 1 }
 $sums = $release.assets | Where-Object { $_.name -eq 'SHA256SUMS.txt' } | Select-Object -First 1
 if (-not $asset -or -not $sums) { throw "the latest release has no Windows app; see https://github.com/$repo/releases/latest" }
 Write-Host "Blablador $($release.tag_name) -> $Dir"

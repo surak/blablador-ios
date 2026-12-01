@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 
 mod agent;
+mod audit;
 mod config;
 mod context;
 mod decide;
@@ -37,6 +38,7 @@ use util::Style;
 
 const USAGE: &str = "Usage: bla [options] [question…]
        bla login | logout | sessions | plugins | trust | update | swarm [ID]
+       bla audit [PATH] [options]   a security audit by several models (bla audit --help)
        bla serve --telegram [--telegram-allow ID]…
 
 Asks Blablador and lets it work in the current folder: read, edit and write files and run commands,
@@ -165,6 +167,18 @@ fn main() {
             println!("{}", update::report().unwrap_or_else(|| format!("Could not reach GitHub; read {}/latest.", update::RELEASES)));
         }
         return;
+    }
+
+    // A security audit by several models, with options of its own.
+    if argv.first().is_some_and(|a| a == "audit") {
+        match audit::main(&argv[1..], &cwd) {
+            Ok(()) => return,
+            Err(text) if text == audit::USAGE => {
+                println!("{text}");
+                return;
+            }
+            Err(text) => fail(&text),
+        }
     }
 
     // The members of the newest swarm (or the one named) side by side, in a terminal of its own.

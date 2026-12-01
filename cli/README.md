@@ -158,6 +158,26 @@ the chat id, `/help` lists them. Each chat keeps its own conversation. Ctrl-C st
 
 `BLA_TELEGRAM_API` points it at a bot API server of your own instead of Telegram's.
 
+### Security audits
+
+`bla audit` reviews a codebase for vulnerabilities with several Blablador models at once, and they check each
+other: a finding only counts when two models of other families confirm it from the code (or a judge decides
+when they split). It only reads; it never changes a file or runs the project.
+
+```sh
+bla audit                          # this folder
+bla audit ~/src/service --out audit.md   # also write audit.md and audit.sarif here
+bla audit --focus injection,files  # only some lenses (injection, access, secrets, files, memory, supply)
+bla audit --all                    # every other chat model hunts too
+bla audit --roster                 # the models, which are online, how each has done so far
+bla audit --resume 20261201-140708-1a2b   # carry on after Ctrl-C
+```
+
+semgrep, gitleaks and osv-scanner are used for leads when installed (`--no-scanners` skips them). Reports, state
+and each model job's transcript are in `~/.bla/audits/<id>/`. In a chat, `/audit` starts one in the background:
+`/jobs` shows its output and the status line its progress. Language models miss things and invent things, so
+check each finding before acting on it.
+
 ## Permissions
 
 bla asks less than it used to, and about the same as Claude Code with edits accepted. Reads and changes inside
@@ -250,6 +270,7 @@ Everything lives in `~/.bla` (or `BLA_HOME`): `settings.json`, `sessions/`, `ski
 | blablador | Blablador's other models: `look_at_image` (vision), `ocr_image`, `generate_image`, `transcribe_audio`, and `blablador_models`, a catalog of every served model in `~/.bla/models.json` (new ones are looked up on Hugging Face or the web and described) |
 | web | `web_search` on Blablador's SearXNG and `read_page` for public pages, PDFs and shared Google Docs; local and private addresses are refused |
 | agents | `task`: subagents. `explore` ones are read-only and run in parallel; `general` ones may edit, after the usual permission check |
+| audit | `bla audit [PATH]` (or `/audit` as a background job): a read-only security audit by several models. Hunters of different families read each part of the code through one lens at a time; every finding must be confirmed from the code by two other model families, or by a judge when they split. Report in Markdown and SARIF under `~/.bla/audits/<id>/`. `--roster` shows the models, `--models A,B,C` picks the core, `--all` adds every chat model as a hunter, `--focus injection,files`, `--budget N`, `--resume ID`. While one runs, the chat's status line ends with its progress (`audit project: hunting 12/40 · 3 reported, 1 confirmed`) |
 | swarm | `/swarm TASK`: the chat coordinates named workers (`@parser`, `@fix-1`…, `@fix` reaches the group) and a verifier per 2–4 of them on one board (`~/.bla/swarms/<id>/board.jsonl`); idle workers sleep for free, each runs `bla --json` in its own resumed session, optionally in its own git worktree (branch `swarm/<id>/<name>`). Members run on deepseek-v4.1-flash-at-hzdr and fall back by role when it fails: alias-code for editors, alias-large for verifiers and read-only ones, then alias-huge and alias-fast. At most 8 members. `/swarm board`, `/swarm tell NAME TEXT`, `/swarm stop`; `bla swarm [ID]` in another terminal shows every member side by side, live |
 | processes | `bash_background`, `bash_output`, `bash_kill` for dev servers, watchers and long builds; `/jobs` |
 | plan | `update_plan` checklists; `/goal TEXT` keeps bla working until the goal is reached and verified (`/goal clear` ends it), with `goalMaxSteps` model requests rather than `maxSteps` |

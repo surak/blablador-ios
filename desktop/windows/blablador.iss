@@ -11,6 +11,14 @@
 #ifndef Source
   #define Source "."
 #endif
+; x64compatible for the x64 build (also runs, emulated, on ARM PCs); arm64 for the ARM64 build, whose installer is
+; Blablador-<version>-windows-arm64-setup.exe (Suffix "-arm64").
+#ifndef Arch
+  #define Arch "x64compatible"
+#endif
+#ifndef Suffix
+  #define Suffix ""
+#endif
 
 [Setup]
 AppId={{6A1D2F3E-8B7C-4C61-9E0A-B1A8D0C2F7E5}
@@ -24,11 +32,11 @@ DisableProgramGroupPage=yes
 DisableReadyPage=yes
 DisableWelcomePage=yes
 PrivilegesRequired=lowest
-ArchitecturesAllowed=x64compatible
-ArchitecturesInstallIn64BitMode=x64compatible
+ArchitecturesAllowed={#Arch}
+ArchitecturesInstallIn64BitMode={#Arch}
 CloseApplications=yes
 ChangesEnvironment=yes
-OutputBaseFilename=Blablador-{#Version}-windows-setup
+OutputBaseFilename=Blablador-{#Version}-windows{#Suffix}-setup
 SetupIconFile=blablador.ico
 UninstallDisplayIcon={app}\Blablador.exe
 WizardStyle=modern

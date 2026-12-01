@@ -12,6 +12,25 @@ struct WhatsNewItem: Identifiable, Hashable {
 
 enum WhatsNew {
     static let releases: [(version: String, items: [WhatsNewItem])] = [
+        ("3.16.0", [
+            WhatsNewItem(icon: "checkmark.shield", title: "A security audit of your code",
+                         text: "Security audit… in the + panel asks for a folder and hands it to several Blablador "
+                         + "models that check each other: hunters of different families read each part of the code "
+                         + "through one lens at a time, and a finding only counts when two models of other families "
+                         + "confirm it from the code itself. It only reads — no file is changed and nothing is run. "
+                         + "The steps show as they happen, and the report lands in your chats, in Markdown and as "
+                         + "SARIF for your tools. Stop keeps what was found; Resume carries on where it left off."),
+            WhatsNewItem(icon: "terminal", title: "Every button is now a / command",
+                         text: "Type / and the whole + panel is there: /photos, /image a red fox, /web off, /memory on, "
+                         + "/skills, /tasks, /permissions, /room, /proteins, and on the Mac /folder PATH and "
+                         + "/audit PATH. The argument is what the panel would have asked for. Only an exact name "
+                         + "followed by a space is a command, so \"/etc/hosts is…\" is still a question."),
+            WhatsNewItem(icon: "keyboard_return", title: "Up brings back your last question",
+                         text: "On the Mac, pressing Up in an empty message box puts the chat's last question back for "
+                         + "editing; sending it asks again in its place, leaving one answer where there were two. Esc, "
+                         + "or emptying the box, lets it go. The Windows and Linux app got the same, along with the "
+                         + "/ commands and the audit in its side panel."),
+        ]),
         ("3.15.4", [
             WhatsNewItem(icon: "photo", title: "A picture stays a picture",
                          text: "Regenerate, or editing the ask, of a picture, voice or video reply asked a plain text "

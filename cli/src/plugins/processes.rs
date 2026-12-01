@@ -153,6 +153,11 @@ impl Jobs {
         }
     }
 
+    /// Whether a job of this name is still running.
+    fn is_running(&self, name: &str) -> bool {
+        self.list.lock().unwrap().iter_mut().any(|j| j.name == name && j.status().starts_with("running"))
+    }
+
     fn listing(&self) -> String {
         let mut list = self.list.lock().unwrap();
         if list.is_empty() {
@@ -282,10 +287,39 @@ impl Plugin for Processes {
         vec![Arc::new(Start(self.jobs.clone())), Arc::new(Output(self.jobs.clone())), Arc::new(Kill(self.jobs.clone()))]
     }
     fn commands(&self) -> Vec<CommandSpec> {
-        vec![CommandSpec { name: "jobs".into(), help: "background jobs and their state".into() }]
+        vec![
+            CommandSpec { name: "jobs".into(), help: "background jobs and their state".into() },
+            CommandSpec { name: "audit".into(), help: "a security audit by several models, in the background (/audit --help)".into() },
+        ]
     }
-    fn command(&self, _ctx: &Ctx, name: &str, _args: &str, _messages: &mut Vec<crate::llm::Message>) -> Option<Result<CommandResult, String>> {
-        (name == "jobs").then(|| Ok(CommandResult::Output(self.jobs.listing())))
+    fn command(&self, ctx: &Ctx, name: &str, args: &str, _messages: &mut Vec<crate::llm::Message>) -> Option<Result<CommandResult, String>> {
+        match name {
+            "jobs" => Some(Ok(CommandResult::Output(self.jobs.listing()))),
+            // `bla audit` as a background job of this chat: /jobs shows how far it is, and the model can read it.
+            // Questions about the audit are answered here; only a real audit becomes a job.
+            "audit" if args.split_whitespace().any(|a| a == "--roster") => {
+                Some(ctx.provider.models().map(|served| CommandResult::Output(crate::audit::roster_now(&served))))
+            }
+            "audit" if args.split_whitespace().any(|a| a == "--help" || a == "-h") => {
+                Some(Ok(CommandResult::Output(crate::audit::USAGE.replace("bla audit", "/audit"))))
+            }
+            "audit" => Some((|| {
+                // The job may not have written its lock yet when /audit is typed twice in a row.
+                if self.jobs.is_running("audit") {
+                    return Err("An audit is already running in this chat; /jobs shows it.".to_string());
+                }
+                if let Some((id, target)) = crate::audit::running() {
+                    return Err(crate::audit::already_running_message(&id, &target));
+                }
+                let me = crate::util::own_exe().ok_or("Can't find bla's own program to start the audit from.")?;
+                let quoted = format!("'{}'", me.to_string_lossy().replace('\'', "'\\''"));
+                let id = self.jobs.start(&format!("{quoted} audit {}", args.trim()), Some("audit"), &ctx.session.cwd)?;
+                Ok(CommandResult::Output(format!(
+                    "The audit runs as job {id}. /jobs shows its progress; the report is written to ~/.bla/audits/ when it ends."
+                )))
+            })()),
+            _ => None,
+        }
     }
     fn session_end(&self, _session: &Session) {
         self.jobs.kill_all();

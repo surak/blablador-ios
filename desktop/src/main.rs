@@ -3,9 +3,11 @@
 
 mod api;
 mod aside;
+mod audit;
 mod app;
 mod chat;
 mod clipboard;
+mod commands;
 mod effort;
 mod extract;
 mod knowledge;

@@ -15,6 +15,17 @@ data class WhatsNewItem(val icon: String, val title: String, val text: String, v
 
 object WhatsNew {
     val releases: List<Pair<String, List<WhatsNewItem>>> = listOf(
+        "3.16.0" to listOf(
+            WhatsNewItem("check", "A security audit of your code",
+                "Several Blablador models that check each other look a folder over for vulnerabilities: hunters of " +
+                    "different families read each part of the code through one lens at a time, and a finding only counts " +
+                    "when two models of other families confirm it from the code itself. It only reads — no file is " +
+                    "changed and nothing is run — and the report lands in your chats."),
+            WhatsNewItem("terminal", "Every button is now a / command",
+                "Type / and the whole + panel is there: /photos, /image a red fox, /web off, /memory on, /skills, " +
+                    "/tasks, /permissions, /room, /proteins. The argument is what the panel would have asked for. Only " +
+                    "an exact name followed by a space is a command, so \"/etc/hosts is…\" is still a question."),
+        ),
         "3.15.4" to listOf(
             WhatsNewItem("photo", "A picture stays a picture",
                 "Regenerate, or editing the ask, of a picture, voice or video reply asked a plain text question: " +

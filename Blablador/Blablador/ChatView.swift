@@ -542,6 +542,7 @@ struct ChatView: View {
         }
     }
 
+
     private func send() {
         guard Date().timeIntervalSince(shareArrived) > 1 else { return }
         if speech.isRecording { speech.stop() }
@@ -765,7 +766,7 @@ struct Suggestion: Hashable {
             Suggestion(icon: "lightbulb", text: "Explain quantum computing in simple terms")
         ]
 #if os(macOS)
-        all.append(Suggestion(icon: "terminal", text: "Work on code in a folder: read, edit, run", action: .panel(.workspace, fill: nil)))
+        all.append(Suggestion(icon: "terminal", text: "Work on code in a folder: read, edit, run", action: .panel(.workspace(), fill: nil)))
 #endif
         return all
     }
@@ -879,6 +880,12 @@ private struct ComposerView: View {
     @State private var showPanel = false
     /// Something picked in the panel that opens another sheet once the panel has closed.
     @State private var pendingAction: ToolsPanel.Action?
+    /// A page of the panel opened by a / command.
+    @State private var page: ToolsPanel.Page?
+    /// A short line above the field saying what a / command switched (a toggle has nothing else to show).
+    @State private var notice: String?
+    /// The user message Up put back in the box (macOS): sending edits it with `ChatStore.edit` instead.
+    @State private var editingID: UUID?
 
     /// Lines the field grows with; beyond that it scrolls inside itself.
     private static let maxLines = 6
@@ -952,6 +959,21 @@ private struct ComposerView: View {
                     if !mentions.contains(mention) { mentions.append(mention) }
                 }
             }
+            if editingID != nil {
+                Label("Editing your last message · Esc to cancel", systemImage: "pencil")
+                    .scaledFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 4)
+            }
+            if let notice {
+                Label(notice, systemImage: "checkmark.circle")
+                    .scaledFont(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 4)
+                    .transition(.opacity)
+            }
             if let query = slashQuery {
                 SlashSuggestions(query: query) { command in draft = "/\(command) " }
             }
@@ -996,10 +1018,27 @@ private struct ComposerView: View {
                     .focused(focused)
                     .padding(.vertical, 10)
                     .padding(.leading, 4)
-                    .onSubmit { if canSend { onSend() } }
+                    .onSubmit { if canSend { submit() } }
                     .lineLimit(1...Self.maxLines)
                     .fixedSize(horizontal: false, vertical: true)
-                    .composerReturnKey(send: onSend, canSend: { canSend }, draft: $draft)
+                    .composerReturnKey(send: submit, canSend: { canSend }, draft: $draft)
+#if os(macOS)
+                    .onKeyPress(keys: [.upArrow], phases: .down) { press in
+                        // Arrow keys carry the numeric-pad and function flags on the Mac: only real modifiers count.
+                        guard draft.isEmpty, press.modifiers.intersection([.shift, .control, .option, .command]).isEmpty, !store.isStreaming,
+                              let last = store.current?.messages.last(where: { $0.role == .user && !$0.content.isEmpty })
+                        else { return .ignored }
+                        editingID = last.id
+                        draft = last.content
+                        return .handled
+                    }
+                    .onKeyPress(.escape) {
+                        guard editingID != nil else { return .ignored }
+                        editingID = nil
+                        draft = ""
+                        return .handled
+                    }
+#endif
 
                 Button {
                     speech.toggle()
@@ -1024,7 +1063,7 @@ private struct ComposerView: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Stop generating")
                 } else if canSend {
-                    Button(action: onSend) {
+                    Button(action: submit) {
                         Image(systemName: speechMode ? "waveform" : imageMode ? "paintbrush.pointed.fill" : videoMode ? "film.fill" : "arrow.up")
                             .scaledFont(.body, weight: .semibold)
                             .frame(width: 40, height: 40)
@@ -1061,6 +1100,8 @@ private struct ComposerView: View {
         .animation(.spring(duration: 0.25), value: canSend)
         .animation(.spring(duration: 0.25), value: attachments.count)
         .animation(.spring(duration: 0.25), value: documents.count)
+        .onChange(of: draft) { _, text in if text.isEmpty { editingID = nil } }
+        .onChange(of: store.current?.id) { _, _ in editingID = nil }
         .onChange(of: imageMode) { _, on in if on { speechMode = false; videoMode = false } }
         .onChange(of: speechMode) { _, on in if on { imageMode = false; videoMode = false } }
         .onChange(of: videoMode) { _, on in if on { imageMode = false; speechMode = false } }
@@ -1110,6 +1151,26 @@ private struct ComposerView: View {
         }
         .sheet(isPresented: $showDecision) {
             DecisionView().environmentObject(store)
+        }
+        .sheet(item: $page) { page in
+            NavigationStack {
+                Group {
+                    switch page {
+                    case .voices: VoicesView()
+                    case .connect: MCPServersView()
+                    case .skills: SkillsView()
+                    case .tasks: TasksView()
+                    case .permissions: PermissionsView()
+                    }
+                }
+                .toolbar {
+                    ToolbarItem(placement: .confirmationAction) { Button("Done") { self.page = nil } }
+                }
+            }
+            .environmentObject(store)
+#if os(macOS)
+            .frame(minWidth: 480, minHeight: 480)
+#endif
         }
         .sheet(isPresented: $showRoomMapper) {
             RoomMapperView().environmentObject(store)
@@ -1349,6 +1410,40 @@ private struct ComposerView: View {
         }
     }
 
+    /// Sends the draft, unless it is a / command for something in the + panel: then that runs instead.
+    private func submit() {
+        if let id = editingID {
+            editingID = nil
+            if store.current?.messages.contains(where: { $0.id == id }) == true, !store.isStreaming {
+                store.edit(id, to: draft)
+                draft = ""
+                return
+            }
+        }
+        if runSlashCommand() { return }
+        onSend()
+    }
+
+    private func runSlashCommand() -> Bool {
+        guard let (_, argument) = SlashCommand.parse(draft), let action = SlashCommand.action(for: draft) else { return false }
+        switch action {
+        case let .mode(_, ask): draft = ask
+        case .securityAudit, .workspace, .toggle(_, on: .some): draft = ""
+        default: draft = argument
+        }
+        pendingAction = action
+        runPendingAction()
+        return true
+    }
+
+    private func showNotice(_ text: String) {
+        withAnimation { notice = text }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(2.5))
+            if notice == text { withAnimation { notice = nil } }
+        }
+    }
+
     private func runPendingAction() {
         guard let action = pendingAction else { return }
         pendingAction = nil
@@ -1361,12 +1456,34 @@ private struct ComposerView: View {
         case .decide: showDecision = true
         case .mapRoom: showRoomMapper = true
         case .proteins: showProteins = true
+        case let .securityAudit(path):
+#if os(macOS)
+            if let message = SecurityAudit.shared.begin(typed: (path as NSString).expandingTildeInPath, store: store) {
+                showNotice(message)
+            }
+#endif
+        case let .mode(mode, _):
+            imageMode = mode == .image
+            videoMode = mode == .video
+            speechMode = mode == .speech
+            focused.wrappedValue = true
+        case let .toggle(tool, on):
+            let on = on ?? !tool.isOn(store)
+            tool.set(on, store)
+            showNotice("\(tool.title) is \(on ? "on" : "off")")
+        case let .page(page): self.page = page
         case .newKnowledge: showKnowledge = true
         case .cloneVoice: showCloneVoice = true
         case .talk: store.talking = true
-        case .workspace:
+        case let .workspace(path):
 #if os(macOS)
-            if let url = chooseWorkspace() { store.workspace = url }
+            let typed = (path as NSString).expandingTildeInPath
+            var isFolder: ObjCBool = false
+            if !typed.isEmpty, FileManager.default.fileExists(atPath: typed, isDirectory: &isFolder), isFolder.boolValue {
+                store.workspace = URL(fileURLWithPath: typed, isDirectory: true)
+            } else if let url = chooseWorkspace() {
+                store.workspace = url
+            }
 #endif
         }
     }

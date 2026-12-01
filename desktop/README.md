@@ -5,7 +5,7 @@ A native desktop client written in Rust (egui), sharing the version number and r
 Features: streaming chat with model and thinking-effort choice, encrypted chat history (AES-GCM, key in the
 system keyring or a private file when there is none), web search and page reading, long-term memory, search of
 earlier chats, shell commands in a chosen folder after approval, attached PDFs and text files, and knowledge bases
-(embeddings and rerank on Blablador), and 3D room: photos mapped into a floor plan and a point cloud by `alias-visual-geometry` (`src/mapper.rs`).
+(embeddings and rerank on Blablador), and 3D room: photos mapped into a floor plan and a point cloud by `alias-visual-geometry` (`src/mapper.rs`). Security audit (side panel): asks for a folder, then runs `bla audit <folder> --json` — several models hunt for vulnerabilities and two other model families must confirm each finding — showing each step live, with Stop and Resume; the report lands in the history as its own chat (`src/audit.rs`). It needs `bla` next to the app (the Windows installer puts it there), in the Mac app, or on the PATH.
 
 Proteins (`src/proteins.rs`): the five molecular models — ESMFold2, BioEmu2, RFdiffusion3, BindCraft and
 Proteina-Complexa. They are job APIs, not chat models: a submitted job is kept here (encrypted, like everything

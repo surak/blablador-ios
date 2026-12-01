@@ -308,13 +308,10 @@ fun DisappearingBanner(onEnd: () -> Unit) {
 /** Commands offered while "/" is typed as the whole draft. */
 @Composable
 fun SlashSuggestions(query: String, onPick: (String) -> Unit) {
-    val commands = listOf(
-        Triple("goal", Icons.Outlined.Flag, "Keep working until it's done"),
-        Triple("btw", Icons.Outlined.Chat, "Ask something aside, while the reply is written"),
-    ).filter { query.isEmpty() || it.first.startsWith(query.lowercase()) }
+    val commands = SlashCommands.matching(query)
     if (commands.isEmpty()) return
-    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp)) {
-        commands.forEach { (name, icon, text) ->
+    Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp).heightIn(max = 240.dp).verticalScroll(rememberScrollState())) {
+        commands.forEach { command -> val name = command.name; val icon = command.icon; val text = command.description
             Row(Modifier.fillMaxWidth().clickable { onPick(name) }.padding(horizontal = 12.dp, vertical = 9.dp),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 Icon(icon, null, Modifier.size(18.dp), tint = Brand.violet)

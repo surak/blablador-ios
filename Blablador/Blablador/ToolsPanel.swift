@@ -120,7 +120,71 @@ struct MentionChips: View {
 /// What the + button opens: attach, the kind of reply, tools, knowledge, connected services and more, each with
 /// its state visible instead of hidden in a menu.
 struct ToolsPanel: View {
-    enum Action { case camera, photos, files, paste, scanText, decide, mapRoom, proteins, workspace, newKnowledge, cloneVoice, talk }
+    enum Action: Hashable {
+        case camera, photos, files, paste, scanText, decide, mapRoom, proteins, newKnowledge, cloneVoice, talk
+        /// A folder typed after /audit or /folder; empty asks with a picker.
+        case securityAudit(path: String = ""), workspace(path: String = "")
+        /// Switch the kind of reply; `ask` goes into the composer.
+        case mode(ReplyMode, ask: String)
+        /// Turn a tool on, off, or (nil) the other way.
+        case toggle(ToolSwitch, on: Bool?)
+        /// One of the panel's pages, in a sheet of its own.
+        case page(Page)
+    }
+
+    enum ReplyMode: Hashable { case text, image, video, speech }
+    enum Page: String, Hashable, Identifiable { case voices, connect, skills, tasks, permissions; var id: String { rawValue } }
+
+    /// The panel's tool switches, and the settings they flip.
+    enum ToolSwitch: Hashable {
+        case web, python, calendar, drive, images, memory
+
+        var title: String {
+            switch self {
+            case .web: "Web search"
+            case .python: "Run Python"
+            case .calendar: "Calendar & contacts"
+            case .drive: "Google Drive"
+            case .images: "Create images"
+            case .memory: "Memory"
+            }
+        }
+
+        var icon: String {
+            switch self {
+            case .web: "globe"
+            case .python: "chevron.left.forwardslash.chevron.right"
+            case .calendar: "calendar"
+            case .drive: "externaldrive.connected.to.line.below"
+            case .images: "paintbrush.pointed"
+            case .memory: "brain"
+            }
+        }
+
+        @MainActor
+        func isOn(_ store: ChatStore) -> Bool {
+            switch self {
+            case .web: store.webSearchEnabled
+            case .python: store.pythonEnabled
+            case .calendar: UserDefaults.standard.bool(forKey: "deviceToolsEnabled")
+            case .drive: UserDefaults.standard.object(forKey: "googleDriveEnabled") as? Bool ?? true
+            case .images: store.imageToolsEnabled
+            case .memory: MemoryStore.shared.enabled
+            }
+        }
+
+        @MainActor
+        func set(_ on: Bool, _ store: ChatStore) {
+            switch self {
+            case .web: store.webSearchEnabled = on
+            case .python: store.pythonEnabled = on
+            case .calendar: UserDefaults.standard.set(on, forKey: "deviceToolsEnabled")
+            case .drive: UserDefaults.standard.set(on, forKey: "googleDriveEnabled")
+            case .images: store.imageToolsEnabled = on
+            case .memory: MemoryStore.shared.enabled = on
+            }
+        }
+    }
 
     @Binding var imageMode: Bool
     @Binding var videoMode: Bool
@@ -307,7 +371,7 @@ struct ToolsPanelContent: View {
                             link("Permissions", "hand.raised", "What the assistant may do without asking") { PermissionsView() }
                             Divider().padding(.leading, 44)
 #if os(macOS)
-                            Button { onAction(.workspace) } label: {
+                            Button { onAction(.workspace()) } label: {
                                 row("Work in a folder…", "terminal", store.workspace?.lastPathComponent ?? "Let the agent read, edit and run code") {
                                     Image(systemName: "chevron.right").foregroundStyle(.secondary)
                                 }
@@ -335,6 +399,15 @@ struct ToolsPanelContent: View {
                                 }
                             }
                             .buttonStyle(.plain)
+#if os(macOS)
+                            Divider().padding(.leading, 44)
+                            Button { onAction(.securityAudit()) } label: {
+                                row("Security audit…", "checkmark.shield", "Several models look for vulnerabilities in a folder") {
+                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
+#endif
                         }
                         .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
                     }

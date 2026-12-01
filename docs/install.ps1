@@ -26,11 +26,13 @@ function Get-Hash($file) {
 
 # ---------- Which build this machine needs ----------
 
-$arch = $env:PROCESSOR_ARCHITECTURE
-if ($arch -ne 'AMD64') {
-    throw "no build for $arch Windows; only 64-bit x86 is built. See https://github.com/$repo/releases/latest"
+# The machine's own architecture: PROCESSOR_ARCHITECTURE says AMD64 inside an emulated x64 PowerShell on an ARM PC.
+$osArch = try { [string][System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture } catch { $env:PROCESSOR_ARCHITECTURE }
+$platform = switch -regex ($osArch) {
+    '^(Arm64|ARM64)$' { 'windows-arm64' }
+    '^(X64|AMD64)$' { 'windows-x86_64' }
+    default { throw "no build for $osArch Windows; 64-bit x86 and ARM64 are built. See https://github.com/$repo/releases/latest" }
 }
-$platform = 'windows-x86_64'
 
 # ---------- Downloading ----------
 

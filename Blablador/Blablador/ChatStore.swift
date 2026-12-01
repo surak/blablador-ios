@@ -1467,6 +1467,22 @@ final class ChatStore: ObservableObject {
         return (conversation.id, reply.id)
     }
 
+    /// An activity asked from the composer (`/audit`): the request and a reply to fill go into the open chat, as a
+    /// question and its answer would, or into a new chat when none is open.
+    func appendActivity(title: String, request: String) -> (chat: UUID, message: UUID) {
+        guard let id = currentID, let c = conversations.firstIndex(where: { $0.id == id }) else {
+            let started = startActivityChat(title: title, request: request)
+            currentID = started.chat
+            return started
+        }
+        var reply = ChatMessage(role: .assistant, content: "")
+        reply.status = "Working…"
+        conversations[c].messages += [ChatMessage(role: .user, content: request), reply]
+        if conversations[c].messages.count == 2 { conversations[c].title = title }
+        persist()
+        return (id, reply.id)
+    }
+
     /// Rewrites the activity's reply; `images` replaces its pictures when given.
     func updateActivityChat(_ message: UUID, text: String, images: [String]? = nil, documents: [DocumentAttachment]? = nil, finished: Bool, failed: Bool = false) {
         updateMessage(message) {

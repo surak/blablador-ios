@@ -11,6 +11,8 @@
 
 /// The five molecular job APIs: their protocol, forms and the check on what they hand back.
 pub mod molecular;
+/// A security audit by several models that check each other.
+pub mod audit;
 
 /// The default chat model.
 pub const DEFAULT_MODEL: &str = "deepseek-v4.1-flash-at-hzdr";

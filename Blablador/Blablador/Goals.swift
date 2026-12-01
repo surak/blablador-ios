@@ -173,31 +173,137 @@ struct SlashSuggestions: View {
     let query: String
     let onPick: (String) -> Void
 
-    static let commands: [(name: String, icon: String, text: String)] = [
-        ("goal", "flag", "Keep working until it's done"),
-        ("btw", "bubble.left.and.text.bubble.right", "Ask something aside, while the reply is written")
-    ]
-
     var body: some View {
-        let matches = Self.commands.filter { query.isEmpty || $0.name.hasPrefix(query.lowercased()) }
+        let matches = SlashCommand.available.filter { query.isEmpty || $0.name.hasPrefix(query.lowercased()) }
         if !matches.isEmpty {
-            VStack(alignment: .leading, spacing: 2) {
-                ForEach(matches, id: \.name) { command in
-                    Button { onPick(command.name) } label: {
-                        HStack(spacing: 8) {
-                            Image(systemName: command.icon).foregroundStyle(Theme.gradient).frame(width: 20)
-                            Text("/" + command.name).bold()
-                            Text(command.text).foregroundStyle(.secondary).lineLimit(1)
-                            Spacer()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(matches, id: \.name) { command in
+                        Button { onPick(command.name) } label: {
+                            HStack(spacing: 8) {
+                                ToolIcon(name: command.icon, size: 16).foregroundStyle(Theme.gradient).frame(width: 20)
+                                Text("/" + command.name).bold()
+                                Text(command.text).foregroundStyle(.secondary).lineLimit(1)
+                                Spacer()
+                            }
+                            .scaledFont(.subheadline)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .contentShape(Rectangle())
                         }
-                        .scaledFont(.subheadline)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 7)
-                        .contentShape(Rectangle())
+                        .buttonStyle(.plain)
                     }
-                    .buttonStyle(.plain)
                 }
             }
+            .frame(maxHeight: 240)
+            .fixedSize(horizontal: false, vertical: true)
         }
+    }
+}
+
+/// Every / command: /goal and /btw (handled by `ChatStore.send`) and one for each entry of the + panel, which
+/// runs the same `ToolsPanel.Action` as the panel (`ComposerView.runSlashCommand`). One table for the
+/// suggestions and the dispatch; only an exact name followed by the end or a space is a command, so
+/// "/etc/hosts is…" is still sent as a message.
+struct SlashCommand {
+    enum Kind {
+        /// Sent as a message; the store handles it (/goal, /btw).
+        case message
+        /// Runs a panel action; the argument is what the action makes of the text after the name.
+        case action((String) -> ToolsPanel.Action)
+    }
+
+    let name: String
+    let icon: String
+    let text: String
+    var kind: Kind
+    var isAvailable: () -> Bool = { true }
+
+    private static func panel(_ name: String, _ icon: String, _ text: String, _ action: ToolsPanel.Action) -> SlashCommand {
+        SlashCommand(name: name, icon: icon, text: text, kind: .action { _ in action })
+    }
+
+    private static func mode(_ name: String, _ icon: String, _ text: String, _ mode: ToolsPanel.ReplyMode) -> SlashCommand {
+        SlashCommand(name: name, icon: icon, text: text, kind: .action { .mode(mode, ask: $0) })
+    }
+
+    private static func toggle(_ name: String, _ tool: ToolsPanel.ToolSwitch) -> SlashCommand {
+        SlashCommand(name: name, icon: tool.icon, text: "Turn \(tool.title) on or off (on/off)", kind: .action { argument in
+            switch argument.lowercased() {
+            case "on": .toggle(tool, on: true)
+            case "off": .toggle(tool, on: false)
+            default: .toggle(tool, on: nil)
+            }
+        })
+    }
+
+    @MainActor
+    static let all: [SlashCommand] = {
+        var all: [SlashCommand] = [
+            SlashCommand(name: "goal", icon: "flag", text: "Keep working until it's done", kind: .message),
+            SlashCommand(name: "btw", icon: "bubble.left.and.text.bubble.right", text: "Ask something aside, while the reply is written", kind: .message),
+            panel("photos", "photo.on.rectangle", "Attach photos", .photos),
+            panel("files", "doc", "Attach files", .files),
+            panel("paste", "doc.on.clipboard", "Paste a picture or files", .paste),
+            panel("scan", "text.viewfinder", "Scan text from pictures", .scanText),
+            SlashCommand(name: "camera", icon: "camera", text: "Take a photo", kind: .action { _ in .camera }, isAvailable: { CameraPicker.isAvailable }),
+            mode("text", "text.bubble", "Reply with text", .text),
+            mode("image", "paintbrush.pointed", "Reply with an image", .image),
+            mode("video", "film", "Reply with a video", .video),
+            mode("speech", "waveform", "Reply with speech", .speech),
+            panel("clone", "person.wave.2.fill", "Clone a voice", .cloneVoice),
+            panel("talk", "waveform", "Talk with Blablador", .talk),
+            panel("voices", "slider.horizontal.3", "Manage voices", .page(.voices)),
+            toggle("web", .web),
+            toggle("python", .python),
+            toggle("calendar", .calendar),
+        ]
+#if os(macOS)
+        all.append(SlashCommand(name: "drive", icon: ToolsPanel.ToolSwitch.drive.icon, text: "Turn Google Drive on or off (on/off)",
+                                kind: toggle("drive", .drive).kind, isAvailable: { !GoogleDrive.roots.isEmpty }))
+#endif
+        all += [
+            toggle("images", .images),
+            toggle("memory", .memory),
+            panel("knowledge", "plus.rectangle.on.folder", "Knowledge bases", .newKnowledge),
+            panel("connect", "link", "Connected tools (MCP)", .page(.connect)),
+            panel("skills", "wand.and.stars", "Skills", .page(.skills)),
+            panel("tasks", ToolIcon.schedule, "Scheduled tasks", .page(.tasks)),
+            panel("permissions", "hand.raised", "Permissions", .page(.permissions)),
+        ]
+#if os(macOS)
+        all.append(SlashCommand(name: "folder", icon: "terminal", text: "Work in a folder", kind: .action { .workspace(path: $0) }))
+#endif
+        all += [
+            panel("decide", "arrow.triangle.branch", "Decide with the Clef decision model", .decide),
+            panel("room", "cube.transparent", "3D room from photos", .mapRoom),
+            panel("proteins", "atom", "Fold, design and sample proteins", .proteins),
+        ]
+#if os(macOS)
+        all.append(SlashCommand(name: "audit", icon: "checkmark.shield", text: "Security audit of a folder by several models", kind: .action { .securityAudit(path: $0) }))
+#endif
+        return all
+    }()
+
+    /// The commands this device offers.
+    @MainActor
+    static var available: [SlashCommand] { all.filter { $0.isAvailable() } }
+
+    /// The command `text` starts with and the text after it, or nil when it starts with no command's exact name.
+    @MainActor
+    static func parse(_ text: String) -> (command: SlashCommand, argument: String)? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("/") else { return nil }
+        let word = trimmed.dropFirst().prefix { !$0.isWhitespace }.lowercased()
+        guard let command = available.first(where: { $0.name == word }) else { return nil }
+        let argument = trimmed.dropFirst(word.count + 1).trimmingCharacters(in: .whitespacesAndNewlines)
+        return (command, argument)
+    }
+
+    /// The panel action a typed draft runs, or nil when it is a message to send (no command, /goal, /btw).
+    @MainActor
+    static func action(for text: String) -> ToolsPanel.Action? {
+        guard let (command, argument) = parse(text), case let .action(make) = command.kind else { return nil }
+        return make(argument)
     }
 }

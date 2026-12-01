@@ -459,6 +459,35 @@ fun ChatScreen(vm: ChatViewModel) {
                     onNavigate = ::open,
                 ) {
                     val text = draft
+                    // A + panel entry typed as a command goes through the panel's own actions instead of being sent.
+                    val slash = SlashCommands.parse(text)
+                    if (slash != null && slash.first.target != SlashTarget.Send) {
+                        val (command, argument) = slash
+                        when (val target = command.target) {
+                            is SlashTarget.Panel -> {
+                                draft = argument
+                                // As in the panel: with no knowledge base yet, /knowledge starts one.
+                                actionRequest = if (target.action == PanelAction.Knowledge && vm.knowledge.bases.isEmpty()) PanelAction.NewKnowledge else target.action
+                            }
+                            is SlashTarget.Mode -> {
+                                imageMode = target.mode == "image"; videoMode = target.mode == "video"; speechMode = target.mode == "speech"
+                                draft = argument
+                            }
+                            is SlashTarget.Toggle -> {
+                                val on = when (target.tool) {
+                                    ToolSwitch.Web -> SlashCommands.switchValue(argument, vm.webSearchEnabled).also(vm::setWebSearch)
+                                    ToolSwitch.Python -> SlashCommands.switchValue(argument, vm.pythonEnabled).also(vm::setPython)
+                                    ToolSwitch.Calendar -> SlashCommands.switchValue(argument, vm.deviceToolsEnabled).also(vm::turnDeviceTools)
+                                    ToolSwitch.Images -> SlashCommands.switchValue(argument, vm.imageToolsEnabled).also(vm::setImageTools)
+                                    ToolSwitch.Memory -> SlashCommands.switchValue(argument, vm.memory.enabled).also(vm.memory::turn)
+                                }
+                                draft = ""
+                                android.widget.Toast.makeText(appContext, "${target.tool.label} is ${if (on) "on" else "off"}", android.widget.Toast.LENGTH_SHORT).show()
+                            }
+                            SlashTarget.Send -> {}
+                        }
+                        return@Composer
+                    }
                     val images = attachments.toList()
                     val docs = documents.toList()
                     val mentioned = mentions.toList()
