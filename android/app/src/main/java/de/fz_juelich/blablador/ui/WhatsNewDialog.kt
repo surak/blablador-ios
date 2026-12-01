@@ -21,6 +21,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.outlined.KeyboardReturn
 import androidx.compose.material.icons.outlined.AlternateEmail
 import androidx.compose.material.icons.outlined.Groups
+import androidx.compose.material.icons.outlined.Image
 import androidx.compose.material.icons.outlined.Person
 import androidx.compose.material.icons.outlined.TableChart
 import androidx.compose.material.icons.outlined.VpnKey
@@ -102,6 +103,7 @@ fun WhatsNewDialog(version: String, items: List<WhatsNewItem>, onTry: (WhatsNewI
                                         "groups" -> Icons.Outlined.Groups
                                         "table" -> Icons.Outlined.TableChart
                                         "key" -> Icons.Outlined.VpnKey
+                                        "photo" -> Icons.Outlined.Image
                                         "atom" -> Icons.Outlined.Biotech
                                         "check" -> Icons.Outlined.VerifiedUser
                                         "answer" -> Icons.Outlined.QuestionAnswer

@@ -12,6 +12,18 @@ struct WhatsNewItem: Identifiable, Hashable {
 
 enum WhatsNew {
     static let releases: [(version: String, items: [WhatsNewItem])] = [
+        ("3.15.4", [
+            WhatsNewItem(icon: "photo", title: "A picture stays a picture",
+                         text: "Regenerate, or editing the ask, of a picture, voice or video reply asked a plain text "
+                         + "question: the reply no longer knew what had made it. It remembers now, so the same kind "
+                         + "of answer is made again with the same request, and the menu says \"Draw it again\"."),
+            WhatsNewItem(icon: "key", title: "A saved key is never deleted first",
+                         text: "Saving the key emptied the keychain entry before writing the new value, so a write "
+                         + "that could not land left no key at all and the app asked for it again. It changes the "
+                         + "entry in place now, and keeps the old value if that fails. The key that encrypts your "
+                         + "chats had the same flaw, where it would not have asked a question but made everything "
+                         + "unreadable."),
+        ]),
         ("3.15.3", [
             WhatsNewItem(icon: "key", title: "Your key and your chats stay put",
                          text: "3.15.2 could come up with no API key and no chats after an update, though nothing "

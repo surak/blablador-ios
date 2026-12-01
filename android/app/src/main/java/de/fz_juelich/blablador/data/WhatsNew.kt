@@ -15,6 +15,17 @@ data class WhatsNewItem(val icon: String, val title: String, val text: String, v
 
 object WhatsNew {
     val releases: List<Pair<String, List<WhatsNewItem>>> = listOf(
+        "3.15.4" to listOf(
+            WhatsNewItem("photo", "A picture stays a picture",
+                "Regenerate, or editing the ask, of a picture, voice or video reply asked a plain text question: " +
+                    "the reply no longer knew what had made it. It remembers now, so the same kind of answer is made " +
+                    "again with the same request, and the menu says \"Draw it again\"."),
+            WhatsNewItem("key", "A saved key is never deleted first",
+                "Saving the key emptied the keychain entry before writing the new value, so a write that could not " +
+                    "land left no key at all and the app asked for it again. It changes the entry in place now, " +
+                    "and keeps the old value if that fails. The key that encrypts your chats had the same flaw, " +
+                    "where it would not have asked a question but made everything unreadable."),
+        ),
         "3.15.3" to listOf(
             WhatsNewItem("key", "Your key and your chats stay put",
                 "3.15.2 could come up with no API key and no chats after an update, though nothing was lost — it " +
