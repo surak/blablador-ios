@@ -916,11 +916,20 @@ struct MarkdownText: View, Equatable {
     private func render(_ block: Block) -> some View {
                 switch block {
                 case let .text(body):
+#if os(macOS)
+                    // One Text for all paragraphs, headings and lists: on the Mac a selection cannot cross from one
+                    // Text to the next, so with a Text per paragraph only one line could be selected and copied.
+                    Text(selectable(Self.parts(body)))
+                        .scaledFont(.body)
+                        .lineSpacing(3)
+                        .fixedSize(horizontal: false, vertical: true)
+#else
                     VStack(alignment: .leading, spacing: 8) {
                         ForEach(Array(Self.parts(body).enumerated()), id: \.offset) { _, part in
                             MarkdownText(part: part).equatable()
                         }
                     }
+#endif
                 case let .code(language, body):
                     CodeBlock(language: language, code: body)
                 case let .math(body):
@@ -1253,6 +1262,40 @@ struct MarkdownText: View, Equatable {
 #else
         return .system(level == 1 ? .title2 : level == 2 ? .title3 : .headline, weight: level <= 2 ? .bold : .semibold)
 #endif
+    }
+
+    /// The parts of a text block as one attributed string, styled like `partView`, for a single selectable Text.
+    private func selectable(_ parts: [Part]) -> AttributedString {
+        var out = AttributedString()
+        for (index, part) in parts.enumerated() {
+            if index > 0 { out += AttributedString("\n\n") }
+            switch part {
+            case let .heading(level, text):
+                var heading = inline(text)
+                heading.font = Self.headingFont(level: level, scale: textScale)
+                out += heading
+            case let .paragraph(lines):
+                out += attributed(lines)
+            case let .list(items):
+                for (n, item) in items.enumerated() {
+                    if n > 0 { out += AttributedString("\n") }
+                    var marker = AttributedString(String(repeating: "    ", count: item.depth) + item.marker + "  ")
+                    marker.foregroundColor = .secondary
+                    out += marker + inline(item.text)
+                }
+            case let .quote(lines):
+                var bar = AttributedString("▎ ")
+                bar.foregroundColor = .accentColor
+                var quote = attributed(lines)
+                quote.foregroundColor = .secondary
+                out += bar + quote
+            case .rule:
+                var rule = AttributedString(String(repeating: "─", count: 24))
+                rule.foregroundColor = .secondary
+                out += rule
+            }
+        }
+        return out
     }
 
     private func attributed(_ lines: [String]) -> AttributedString {
