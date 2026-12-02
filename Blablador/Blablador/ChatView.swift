@@ -45,6 +45,8 @@ struct ChatView: View {
     @State private var namingKnowledge = false
     @State private var newKnowledgeName = ""
     @FocusState private var inputFocused: Bool
+    @State private var focusTask: Task<Void, Never>?
+    @Environment(\.scenePhase) private var scenePhase
     /// The chat keeps the end of the reply in view until the user scrolls away from it.
     @State private var followsReply = true
 #if os(iOS)
@@ -144,9 +146,13 @@ struct ChatView: View {
             handleShare()
             handleSiri(siri.pendingCommand)
             // Back in this window: the keyboard goes to the composer again, not wherever it was left.
-            if state == .key { inputFocused = true }
+            if state == .key { focusComposer() }
         }
 #endif
+        // Back from the background (or the lock screen): ready to type again.
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .active { focusComposer() }
+        }
         .onChange(of: speech.transcript) { _, text in
             if speech.isRecording { draft = text }
         }
@@ -198,15 +204,17 @@ struct ChatView: View {
             }
     }
 
-    /// The composer has the keyboard as soon as the window appears, so typing, pasting an image and choosing a
-    /// suggestion all go there without a click. A label that holds the focus while the Mac window opens would keep
-    /// it, so the focus is asked for again once the window is really there.
+    /// The composer has the keyboard as soon as the app opens or comes back, so typing, pasting an image and
+    /// choosing a suggestion all go there without a click or a tap; on the phone the keyboard is up. A request made
+    /// before the field can take the focus is silently dropped (the window still opening, a label holding the
+    /// focus), so it is asked for again until the field really has it, for up to three seconds.
     private func focusComposer() {
-        for delay in [0, 250, 700] {
-            Task { @MainActor in
-                try? await Task.sleep(for: .milliseconds(delay))
-                guard isFrontWindow else { return }
-                inputFocused = true
+        focusTask?.cancel()
+        focusTask = Task { @MainActor in
+            for _ in 0..<20 {
+                if Task.isCancelled || inputFocused { return }
+                if isFrontWindow && !showHistory { inputFocused = true }
+                try? await Task.sleep(for: .milliseconds(150))
             }
         }
     }
