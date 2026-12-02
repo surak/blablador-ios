@@ -214,16 +214,19 @@ struct MessageView: View {
                         Label("Used skill: \(name)", systemImage: "wand.and.stars")
                             .scaledFont(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(message.remembered, id: \.self) { fact in
                         Label("Remembered: \(fact)", systemImage: "brain")
                             .scaledFont(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(message.forgotten, id: \.self) { fact in
                         Label("Forgot: \(fact)", systemImage: "brain")
                             .scaledFont(.caption)
                             .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                     ForEach(message.suggestedSkills) { skill in
                         SuggestedSkillCard(skill: skill)
@@ -909,6 +912,9 @@ struct MarkdownText: View, Equatable {
             .textSelection(.enabled)
             // About 80 characters per line at most, like a printed page; tables and code may be wider.
             .frame(maxWidth: 680 * textScale, alignment: .leading)
+            // Its full height, always: next to a long "Remembered" line SwiftUI otherwise squeezed the reply on the
+            // iPhone and cut it off with "…".
+            .fixedSize(horizontal: false, vertical: true)
         }
     }
 
