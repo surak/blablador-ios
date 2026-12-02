@@ -38,6 +38,11 @@ fn resolve() -> Option<String> {
             return Some(key.trim().to_string());
         }
     }
+    // The tests never read the user's own key: with a test build the Keychain asks the user (and the test waits on
+    // that dialog), and a real key must not reach a fake server.
+    if cfg!(test) {
+        return None;
+    }
     if let Some(key) = entry().and_then(|e| e.get_password().ok()) {
         return Some(key);
     }
