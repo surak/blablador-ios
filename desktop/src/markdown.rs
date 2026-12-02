@@ -237,6 +237,110 @@ fn plain_cell(cell: &str) -> String {
     text
 }
 
+/// A piece of a cell and how it is drawn.
+#[derive(Debug, Default, Clone, PartialEq)]
+struct Span {
+    text: String,
+    bold: bool,
+    italic: bool,
+    code: bool,
+    strike: bool,
+}
+
+/// A cell's inline Markdown — **bold**, *italic*, `code`, ~~struck~~ and [links](url), which keep their text — as
+/// styled pieces. A cell used to be drawn as plain text, its asterisks and backticks and all. `_` is left alone:
+/// in a cell it is far more often part of a name (snake_case) than emphasis.
+fn spans(cell: &str) -> Vec<Span> {
+    let text = cell.replace("<br>", "\n").replace("<br/>", "\n");
+    let chars: Vec<char> = text.chars().collect();
+    let closes = |from: usize, marker: &str| -> bool {
+        let m: Vec<char> = marker.chars().collect();
+        (from..chars.len().saturating_sub(m.len() - 1)).any(|i| chars[i..i + m.len()] == m[..])
+    };
+    let mut out: Vec<Span> = Vec::new();
+    let mut cur = Span::default();
+    let mut i = 0;
+    let push = |cur: &mut Span, out: &mut Vec<Span>| {
+        if !cur.text.is_empty() {
+            out.push(cur.clone());
+            cur.text.clear();
+        }
+    };
+    while i < chars.len() {
+        let at = |m: &str| chars[i..].iter().take(m.chars().count()).copied().eq(m.chars());
+        if cur.code {
+            if chars[i] == '`' {
+                push(&mut cur, &mut out);
+                cur.code = false;
+            } else {
+                cur.text.push(chars[i]);
+            }
+            i += 1;
+            continue;
+        }
+        if chars[i] == '`' && closes(i + 1, "`") {
+            push(&mut cur, &mut out);
+            cur.code = true;
+            i += 1;
+        } else if at("**") && (cur.bold || closes(i + 2, "**")) {
+            push(&mut cur, &mut out);
+            cur.bold = !cur.bold;
+            i += 2;
+        } else if at("~~") && (cur.strike || closes(i + 2, "~~")) {
+            push(&mut cur, &mut out);
+            cur.strike = !cur.strike;
+            i += 2;
+        } else if chars[i] == '*' && (cur.italic || closes(i + 1, "*")) {
+            push(&mut cur, &mut out);
+            cur.italic = !cur.italic;
+            i += 1;
+        } else if chars[i] == '[' {
+            // [text](url): the text only.
+            let rest: String = chars[i..].iter().collect();
+            if let Some(close) = rest.find("](") {
+                if let Some(end) = rest[close..].find(')') {
+                    cur.text.push_str(&rest[1..close]);
+                    i += rest[..close + end + 1].chars().count();
+                    continue;
+                }
+            }
+            cur.text.push('[');
+            i += 1;
+        } else {
+            cur.text.push(chars[i]);
+            i += 1;
+        }
+    }
+    push(&mut cur, &mut out);
+    out
+}
+
+/// A cell as one wrapped label in the reply's fonts and colours.
+fn cell_job(ui: &egui::Ui, cell: &str, header: bool) -> egui::text::LayoutJob {
+    let style = ui.style();
+    let body = egui::TextStyle::Body.resolve(style);
+    let mono = egui::TextStyle::Monospace.resolve(style);
+    let normal = style.visuals.text_color();
+    let strong = style.visuals.strong_text_color();
+    let mut job = egui::text::LayoutJob::default();
+    for span in spans(cell) {
+        let mut format = egui::TextFormat {
+            font_id: if span.code { mono.clone() } else { body.clone() },
+            color: if span.bold || header { strong } else { normal },
+            italics: span.italic,
+            ..Default::default()
+        };
+        if span.code {
+            format.background = style.visuals.code_bg_color;
+        }
+        if span.strike {
+            format.strikethrough = egui::Stroke::new(1.0, format.color);
+        }
+        job.append(&span.text, 0.0, format);
+    }
+    job
+}
+
 /// Shows an answer: its tables drawn to fit the window, everything else as Markdown.
 pub(crate) fn show(ui: &mut egui::Ui, cache: &mut CommonMarkCache, text: &str, id: egui::Id) {
     for (index, block) in blocks(text).into_iter().enumerate() {
@@ -319,11 +423,7 @@ fn row_ui(ui: &mut egui::Ui, cells: &[String], table: &Table, widths: &[f32], fi
             .show(ui, |ui| {
                 ui.set_width((widths[column] - CELL_PADDING).max(1.0));
                 ui.with_layout(egui::Layout::top_down(layout), |ui| {
-                    let mut text = egui::RichText::new(cell.replace("<br>", "\n"));
-                    if header {
-                        text = text.strong();
-                    }
-                    ui.add(egui::Label::new(text).wrap());
+                    ui.add(egui::Label::new(cell_job(ui, cell, header)).wrap());
                 });
             });
     }
@@ -332,6 +432,20 @@ fn row_ui(ui: &mut egui::Ui, cells: &[String], table: &Table, widths: &[f32], fi
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cell_shows_its_markdown_styled_not_its_markers() {
+        let pieces = spans("**Design & cost** is `NGG`, *quick* and ~~old~~ [docs](https://x.org)");
+        let text: String = pieces.iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(text, "Design & cost is NGG, quick and old docs");
+        assert!(pieces.iter().any(|s| s.bold && s.text == "Design & cost"));
+        assert!(pieces.iter().any(|s| s.code && s.text == "NGG"));
+        assert!(pieces.iter().any(|s| s.italic && s.text == "quick"));
+        assert!(pieces.iter().any(|s| s.strike && s.text == "old"));
+        // A lone marker is just a character, and snake_case keeps its underscores.
+        let lone: String = spans("2 * 3 and my_var_name").iter().map(|s| s.text.as_str()).collect();
+        assert_eq!(lone, "2 * 3 and my_var_name");
+    }
 
     fn table(header: &[&str], rows: &[&[&str]]) -> Table {
         Table {
