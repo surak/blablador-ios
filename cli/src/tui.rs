@@ -1557,7 +1557,8 @@ fn audit_line() -> Option<String> {
         static CACHE: Mutex<Option<(Instant, Option<String>)>> = Mutex::new(None);
         let mut c = CACHE.lock().ok()?;
         if c.as_ref().map(|(at, _)| at.elapsed() > Duration::from_secs(1)).unwrap_or(true) {
-            *c = Some((Instant::now(), crate::audit::live()));
+            let line = if crate::audit::FOLLOWING.load(std::sync::atomic::Ordering::Relaxed) { crate::audit::live() } else { None };
+            *c = Some((Instant::now(), line));
         }
         c.as_ref().and_then(|(_, line)| line.clone())
     }
@@ -2282,7 +2283,7 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
     let started = Instant::now();
     let mut last_tick = usize::MAX;
     let mut was_blinking = false;
-    // What audits are doing goes into the transcript as it happens: from audits started after this chat, read once a second.
+    // What audits are doing goes into the transcript as it happens, once this chat asked with /audit: read once a second.
     let opened = std::time::SystemTime::now();
     let mut audit_seen = std::collections::BTreeMap::new();
     let mut audit_checked = Instant::now();
@@ -2293,7 +2294,7 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
             if s.stop {
                 break;
             }
-            if audit_checked.elapsed() > Duration::from_secs(1) {
+            if audit_checked.elapsed() > Duration::from_secs(1) && crate::audit::FOLLOWING.load(std::sync::atomic::Ordering::Relaxed) {
                 audit_checked = Instant::now();
                 for feed in crate::audit::new_events(&mut audit_seen, opened) {
                     // Steps as notices; a model's answer folded like thinking, titled with the model and the job.

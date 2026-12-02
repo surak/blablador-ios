@@ -554,8 +554,9 @@ pub fn hunt_prompt(unit: &Unit, lens_name: &str, threat_model: &str, leads: &[St
     } else {
         format!("\n\nScanner leads in these files (check each, report only the real ones):\n- {}", leads.join("\n- "))
     };
+    let threat_model = if threat_model.trim().is_empty() { String::new() } else { format!("Threat model of the project:\n{}\n\n", threat_model.trim()) };
     format!(
-        "{READ_ONLY}\n\nYou are hunting for exploitable vulnerabilities. Lens: {lens_text}.\n\nThreat model of the project:\n{threat_model}\n\n\
+        "{READ_ONLY}\n\nYou are hunting for exploitable vulnerabilities. Lens: {lens_text}.\n\n{threat_model}\
 Read every one of these files in full (and whatever they call into, when you need it to follow the data):\n- {}{leads}\n\n\
 Report only issues of this lens: other hunters read the same files for the other kinds, so a finding outside \
 the lens is work done twice. Report only what you can show from the code: where attacker-controlled data comes from, the path it takes, and the line where \
@@ -835,9 +836,67 @@ pub fn report_sarif(findings: &[Finding], version: &str) -> Value {
     })
 }
 
+/// The same tool call (name and what it was on) this many times in one job means the model is going round in a
+/// circle: one audit's model read the same file 525 times in three hours, and the audit waited for it.
+pub const LOOP_LIMIT: u32 = 40;
+
+/// Counts a job's tool calls and says when one has come back `LOOP_LIMIT` times.
+#[derive(Default)]
+pub struct LoopGuard {
+    counts: std::collections::HashMap<String, u32>,
+}
+
+impl LoopGuard {
+    /// Notes a call; true once it is looping.
+    pub fn see(&mut self, name: &str, summary: &str) -> bool {
+        let n = self.counts.entry(format!("{name}\u{0}{summary}")).or_default();
+        *n += 1;
+        *n >= LOOP_LIMIT
+    }
+}
+
+/// True when a job failed because the connection did (VPN dropped, Wi-Fi gone, a gateway timing out), not because
+/// the model is broken: the job is tried again once the network is back, and the model stays in the audit.
+pub fn is_network_error(error: &str) -> bool {
+    let e = error.to_ascii_lowercase();
+    [
+        "network error", "connection broke", "timed out", "timeout", "connection refused", "connection reset",
+        "connection closed", "connection aborted", "broken pipe", "dns", "failed to lookup", "no route to host",
+        "network is unreachable", "host is down", "http 502", "http 503", "http 504", "status code 502",
+        "status code 503", "status code 504", "bad gateway", "service unavailable", "gateway timeout",
+    ]
+    .iter()
+    .any(|m| e.contains(m))
+}
+
+/// Seconds to wait before trying again after `failures` network errors in a row: 5, 10, 20, 40, then every 60.
+pub fn network_backoff(failures: u32) -> u64 {
+    (5u64 << failures.saturating_sub(1).min(4)).min(60)
+}
+
+/// How long a job may run before an idle model from another family starts the same job as well, the first answer
+/// winning: three times the median of the jobs this stage has finished, between 5 and 30 minutes; 15 minutes before
+/// any has finished. A model reasoning in circles keeps streaming, so no silence limit or loop guard catches it.
+pub fn race_after(finished_secs: &[u64]) -> u64 {
+    if finished_secs.is_empty() {
+        return 15 * 60;
+    }
+    let mut d = finished_secs.to_vec();
+    d.sort_unstable();
+    (d[d.len() / 2] * 3).clamp(5 * 60, 30 * 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_job_is_raced_after_three_typical_ones() {
+        assert_eq!(race_after(&[]), 900);
+        assert_eq!(race_after(&[10, 20, 30]), 300);
+        assert_eq!(race_after(&[200, 240, 9000]), 720);
+        assert_eq!(race_after(&[5000]), 1800);
+    }
 
     fn served(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| s.to_string()).collect()
@@ -952,4 +1011,41 @@ mod tests {
         assert!(fix.contains("````markdown") && fix.contains("### F1") && fix.contains("Wrap every shell call in one helper."));
         assert_eq!(report_sarif(&[f], "1")["runs"][0]["results"].as_array().unwrap().len(), 1);
     }
+
+    #[test]
+    fn network_errors_are_told_apart_from_broken_models() {
+        for e in [
+            "https://api.blablador.fz-juelich.de/v1/chat/completions: Network Error: Network Error: Error encountered in the status line: timed out reading response",
+            "the connection broke: timed out reading response",
+            "Connection refused (os error 61)",
+            "failed to lookup address information",
+            "HTTP 504 Gateway Timeout",
+        ] {
+            assert!(is_network_error(e), "{e}");
+        }
+        for e in ["HTTP 404: model not found", "HTTP 401 Unauthorized", "quota exceeded", "gave no answer"] {
+            assert!(!is_network_error(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_wait_for_the_network_grows_to_a_minute() {
+        assert_eq!((1..=7).map(network_backoff).collect::<Vec<_>>(), vec![5, 10, 20, 40, 60, 60, 60]);
+        assert_eq!(network_backoff(0), 5);
+    }
+
+    #[test]
+    fn a_model_repeating_one_call_is_looping_but_reading_in_chunks_is_not() {
+        let mut g = LoopGuard::default();
+        for i in 0..30 {
+            assert!(!g.see("read", "app/api/admin.py"), "call {i}");
+            assert!(!g.see("bash", &format!("rg -n token app/{i}")));
+        }
+        assert!(!g.see("read", "app/main.py"));
+        let looping = (0..LOOP_LIMIT).map(|_| g.see("read", "app/api/admin.py")).any(|l| l);
+        assert!(looping);
+        // The same path through another tool is another call.
+        assert!(!LoopGuard::default().see("grep", "app/api/admin.py"));
+    }
 }
+
