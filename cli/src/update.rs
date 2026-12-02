@@ -173,6 +173,10 @@ fn installer_at(path: &Path) -> Option<String> {
                 .into(),
         );
     }
+    // A system package (Debian's, or any distribution's): /usr belongs to the package manager.
+    if ["/usr/bin/", "/usr/lib/", "/usr/libexec/", "/nix/store/", "/snap/"].iter().any(|m| text.starts_with(m)) {
+        return Some("This bla came with your system's packages, which update it: sudo apt upgrade (or your system's equivalent).".into());
+    }
     // The Microsoft Store package: its folder is read-only and the Store updates it.
     if text.contains("/WindowsApps/") {
         return Some("This bla came with Blablador from the Microsoft Store, which updates it.".into());
@@ -678,6 +682,8 @@ mod tests {
             ("/Users/x/.cargo/bin/bla", "cargo install"),
             (r"C:\Users\x\.cargo\bin\bla.exe", "cargo install"),
             (r"C:\Program Files\WindowsApps\Blablador_3.17.0.0_x64__abc\bla.exe", "Microsoft Store"),
+            ("/usr/bin/bla", "apt upgrade"),
+            ("/nix/store/abc-bla-3.17.0/bin/bla", "your system's packages"),
         ];
         for (path, expected) in cases {
             let said = installer_at(Path::new(path)).unwrap_or_else(|| panic!("{path} must be left alone"));
