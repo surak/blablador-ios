@@ -2,7 +2,7 @@
 <!-- The Microsoft Store package (MSIX), filled in and packed by the msix job of .github/workflows/desktop.yml.
      @NAME@, @PUBLISHER@ and @PUBLISHER_NAME@ are the identity Partner Center gave the app (repository variables
      MSIX_NAME, MSIX_PUBLISHER, MSIX_PUBLISHER_NAME); the Store signs the package, so no certificate is needed.
-     Two entries: the app, and bla, which has no tile but is on the PATH as `bla` through an execution alias. -->
+     One entry, the app; bla is on the PATH as `bla` through an execution alias. -->
 <Package
   xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
   xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
@@ -26,11 +26,9 @@
     <Application Id="Blablador" Executable="Blablador.exe" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements DisplayName="Blablador" Description="Chat with the Helmholtz Blablador models"
         BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
-    </Application>
-    <Application Id="bla" Executable="bla.exe" EntryPoint="Windows.FullTrustApplication">
-      <uap:VisualElements DisplayName="bla" Description="Blablador's command line" AppListEntry="none"
-        BackgroundColor="transparent" Square150x150Logo="Assets\Square150x150Logo.png" Square44x44Logo="Assets\Square44x44Logo.png" />
       <Extensions>
+        <!-- bla, the command line, on the PATH as `bla`. It hangs off the app's own entry: a second entry without a
+             tile is a "headless app", which the Store refuses without a waiver. -->
         <uap3:Extension Category="windows.appExecutionAlias" Executable="bla.exe" EntryPoint="Windows.FullTrustApplication">
           <uap3:AppExecutionAlias>
             <desktop:ExecutionAlias Alias="bla.exe" />
