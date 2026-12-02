@@ -162,6 +162,12 @@ fn installer() -> Option<String> {
     installer_at(&exe_path())
 }
 
+/// Installed by the system's package manager, which also decides when it is updated.
+fn from_system_packages(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    ["/usr/bin/", "/usr/lib/", "/usr/libexec/", "/nix/store/", "/snap/"].iter().any(|m| text.starts_with(m))
+}
+
 fn installer_at(path: &Path) -> Option<String> {
     let text = path.to_string_lossy().replace('\\', "/");
     if text.contains(".app/Contents/Resources/") {
@@ -172,7 +178,7 @@ fn installer_at(path: &Path) -> Option<String> {
         );
     }
     // A system package (Debian's, or any distribution's): /usr belongs to the package manager.
-    if ["/usr/bin/", "/usr/lib/", "/usr/libexec/", "/nix/store/", "/snap/"].iter().any(|m| text.starts_with(m)) {
+    if from_system_packages(path) {
         return Some("This bla came with your system's packages, which update it: sudo apt upgrade (or your system's equivalent).".into());
     }
     // The Microsoft Store package: its folder is read-only and the Store updates it.
@@ -434,6 +440,11 @@ fn hand_over() -> ! {
 /// The latest version, from the remembered answer while it is fresh and from GitHub otherwise. Used where waiting on
 /// the network would be rude (`bla -v`).
 pub fn latest_if_stale() -> Option<String> {
+    // A packaged bla does not look on GitHub by itself (at the start of a chat, in --version): its updates come with
+    // the system's, and distributions expect a program not to go online unasked. `bla update` still looks.
+    if from_system_packages(&exe_path()) {
+        return None;
+    }
     match remembered() {
         Some((when, tag)) if now().saturating_sub(when) < REMEMBER => Some(tag),
         _ => latest().inspect(|tag| remember(tag)),
@@ -687,6 +698,8 @@ mod tests {
             let said = installer_at(Path::new(path)).unwrap_or_else(|| panic!("{path} must be left alone"));
             assert!(said.contains(expected), "{path}: {said}");
         }
+        assert!(from_system_packages(Path::new("/usr/bin/bla")));
+        assert!(!from_system_packages(Path::new("/usr/local/bin/bla")));
         // A bla the install script put on the PATH is ours.
         for path in ["/usr/local/bin/bla", "/Applications/bla", r"C:\Users\x\AppData\Local\Programs\bla\bla.exe"] {
             assert_eq!(installer_at(Path::new(path)), None, "{path} may update itself");

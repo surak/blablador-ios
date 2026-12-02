@@ -1,0 +1,204 @@
+.TH BLA 1 "December 2026" "bla 3.17" "User Commands"
+.SH NAME
+bla \- command-line coding agent for the Helmholtz Blablador AI service
+.SH SYNOPSIS
+.B bla
+.RI [ options ]
+.RI [ question \&...]
+.br
+.B bla
+.BR login " | " logout " | " sessions " | " plugins " | " trust " | " update " | " swarm
+.RI [ ID ]
+.br
+.B bla audit
+.RI [ PATH ]
+.RI [ options ]
+.br
+.B bla serve \-\-telegram
+.RB [ \-\-telegram\-allow
+.IR ID ]\&...
+.SH DESCRIPTION
+.B bla
+asks Helmholtz Blablador, the AI inference service of the J\[:u]lich
+Supercomputing Centre, or any OpenAI\-compatible endpoint, and lets the model
+work in the current folder: it reads, searches, edits and writes files and runs
+commands, asking before it changes anything.
+.PP
+With a
+.I question
+on the command line,
+.B bla
+answers it and exits. Text piped into
+.B bla
+is added to the question, for example:
+.PP
+.RS
+.EX
+git diff | bla "write a commit message"
+.EE
+.RE
+.PP
+Without a question, in a terminal,
+.B bla
+starts a full\-screen chat. In the chat,
+.B /help
+lists the commands,
+.BI ! command
+runs a shell command,
+.BI @ file
+attaches a file, Ctrl\-C stops the answer and Ctrl\-D quits.
+.PP
+Everything in
+.B bla
+is a plugin: the file and shell tools, web search, memory, MCP servers, sub\-agents,
+swarms of agents, hooks and skills.
+.SH COMMANDS
+.TP
+.B login
+Gets an API key: opens the Blablador Token Generator in the browser, where the
+key is approved with one click, and stores it.
+.B logout
+forgets it.
+.TP
+.B sessions
+Lists the saved sessions of this folder, for
+.BR \-\-resume .
+.TP
+.B plugins
+Lists the plugins and their tools.
+.TP
+.B trust
+Trusts the project in the current folder, so that its
+.IR .bla/settings.json ,
+hooks, plugins, skills and
+.I .mcp.json
+are used.
+.TP
+.B update
+Looks for a newer release. A
+.B bla
+installed by the system's package manager is never replaced; this only says
+which version is the latest.
+.TP
+.BR swarm " [\fIID\fR]"
+Shows a swarm of agents at work: one pane per member and their shared board.
+.TP
+.BR audit " [\fIPATH\fR]"
+Runs a read\-only security audit of a code base with several models at once:
+map, hunt, verify, judge and report. See
+.BR "bla audit \-\-help" .
+.TP
+.B serve \-\-telegram
+Answers in a Telegram chat. The chats that may talk to it must be listed with
+.BR \-\-telegram\-allow ;
+everyone else is refused.
+.SH OPTIONS
+.TP
+.BR \-m ", " \-\-model " \fIID\fR"
+Model to use.
+.TP
+.BR \-e ", " \-\-effort " \fILEVEL\fR"
+Thinking effort: off, low, medium, high or max.
+.TP
+.BR \-s ", " \-\-system " \fITEXT\fR"
+Extra instructions for the model.
+.TP
+.BR \-t ", " \-\-thinking
+Shows the model's thinking.
+.TP
+.BR \-c ", " \-\-continue
+Continues the last session in this folder.
+.TP
+.BR \-r ", " \-\-resume " \fIID\fR"
+Resumes a session (see
+.BR "bla sessions" ).
+.TP
+.BI \-\-mode " MODE"
+Permissions:
+.B default
+(edits allowed),
+.BR careful ,
+.B plan
+or
+.BR yolo .
+.TP
+.BR \-y ", " \-\-yes
+Approves everything that would ask (in careful mode).
+.TP
+.B \-\-no\-tools
+Just answers, without tools.
+.TP
+.BI \-\-no\-plugin " NAME"
+Turns a plugin off for this run; can be repeated.
+.TP
+.B \-\-json
+Writes events as JSON lines, for scripts and other programs.
+.TP
+.B \-\-telegram
+With
+.BR serve :
+answers on Telegram, with the bot token in
+.B BLA_TELEGRAM_TOKEN
+or
+.IR ~/.bla/telegram.json .
+.TP
+.BI \-\-telegram\-allow " ID"
+A Telegram chat that may talk to it; can be repeated, and at least one is
+required.
+.TP
+.B \-\-speak
+With
+.BR serve :
+reads the answers aloud as voice notes.
+.TP
+.B \-\-quiet
+No update check at the start of a chat.
+.TP
+.BR \-l ", " \-\-models
+Lists the models.
+.TP
+.BR \-v ", " \-\-version
+Shows the version.
+.TP
+.BR \-h ", " \-\-help
+Shows a short help.
+.SH ENVIRONMENT
+.TP
+.B BLABLADOR_API_KEY
+The API key. Without it,
+.B bla
+uses the key stored by
+.B bla login
+in the desktop's secret service (GNOME Keyring, KWallet), or in
+.IR ~/.bla/.apikey .
+The key is never handed to the commands
+.B bla
+runs.
+.TP
+.B BLABLADOR_ENDPOINT
+An OpenAI\-compatible endpoint other than Blablador's.
+.TP
+.BR BLA_NO_AUTO_UPDATE ", " BLA_NO_UPDATE_CHECK
+Turn off the update check of a
+.B bla
+installed from the upstream releases. A packaged
+.B bla
+does not check by itself.
+.SH FILES
+.TP
+.I ~/.bla/
+Settings, sessions, memory, skills, plugins, audits and swarms.
+.TP
+.I ~/.bla/mcp.json
+MCP servers for every project.
+.TP
+.I .bla/settings.json
+Settings of a project, used once the project is trusted; an untrusted project
+can only tighten permissions.
+.SH SEE ALSO
+.UR https://surak.github.io/blablador-ios/
+Blablador apps
+.UE ,
+.UR https://github.com/surak/blablador-ios
+source and bug reports
+.UE
