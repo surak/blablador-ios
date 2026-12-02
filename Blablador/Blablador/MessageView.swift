@@ -1363,6 +1363,34 @@ private struct SelectTextView: View {
 
 /// The model's thinking trace, folded to its last line while the model thinks (and to the title afterwards);
 /// tapping it shows all of it.
+/// A thinking trace cut into pieces small enough to draw: at paragraph breaks, and a paragraph longer than `limit`
+/// at line breaks or, failing those, anywhere.
+enum ThinkingChunks {
+    static func split(_ text: String, limit: Int = 2000) -> [String] {
+        var chunks: [String] = []
+        for paragraph in text.trimmingCharacters(in: .whitespacesAndNewlines).components(separatedBy: "\n\n") {
+            let paragraph = paragraph.trimmingCharacters(in: .newlines)
+            if paragraph.isEmpty { continue }
+            var current = ""
+            for line in paragraph.components(separatedBy: "\n") {
+                var line = Substring(line)
+                while line.count > limit {
+                    if !current.isEmpty { chunks.append(current); current = "" }
+                    chunks.append(String(line.prefix(limit)))
+                    line = line.dropFirst(limit)
+                }
+                if !current.isEmpty && current.count + line.count + 1 > limit {
+                    chunks.append(current)
+                    current = ""
+                }
+                current += current.isEmpty ? String(line) : "\n" + line
+            }
+            if !current.isEmpty { chunks.append(current) }
+        }
+        return chunks
+    }
+}
+
 private struct ThinkingView: View {
     let text: String
     let isThinking: Bool
@@ -1408,11 +1436,17 @@ private struct ThinkingView: View {
             if expanded {
                 ScrollViewReader { proxy in
                     ScrollView {
-                        Text(text.trimmingCharacters(in: .whitespacesAndNewlines))
-                            .scaledFont(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        // In pieces, drawn only when scrolled to: one Text of a long trace (an audit's runs to
+                        // hundreds of kilobytes) is too big to draw, and the box stayed empty.
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(Array(ThinkingChunks.split(text).enumerated()), id: \.offset) { _, chunk in
+                                Text(chunk)
+                                    .scaledFont(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                            }
+                        }
                         Color.clear.frame(height: 1).id("end")
                     }
                     .frame(maxHeight: 260)
