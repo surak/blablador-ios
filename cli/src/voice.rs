@@ -505,11 +505,11 @@ fn input_stream(into: Arc<Mutex<Vec<f32>>>) -> Result<cpal::Stream, String> {
     let host = cpal::default_host();
     let device = host.default_input_device().ok_or("No microphone.")?;
     let config = device.default_input_config().map_err(|e| format!("microphone: {e}"))?;
-    let rate = config.sample_rate().0;
+    let rate = config.sample_rate();
     let channels = config.channels() as usize;
     let format = config.sample_format();
     let config: cpal::StreamConfig = config.into();
-    let trouble = |e: cpal::StreamError| eprintln!("microphone: {e}");
+    let trouble = |e: cpal::Error| eprintln!("microphone: {e}");
     let mut carry = 0.0f32;
     let step = rate as f32 / WHISPER_RATE as f32;
     let mut take = move |samples: &[f32]| {
@@ -525,15 +525,15 @@ fn input_stream(into: Arc<Mutex<Vec<f32>>>) -> Result<cpal::Stream, String> {
         buf.extend(out);
     };
     let stream = match format {
-        cpal::SampleFormat::F32 => device.build_input_stream(&config, move |d: &[f32], _: &_| take(d), trouble, None),
+        cpal::SampleFormat::F32 => device.build_input_stream(config.clone(), move |d: &[f32], _: &_| take(d), trouble, None),
         cpal::SampleFormat::I16 => device.build_input_stream(
-            &config,
+            config.clone(),
             move |d: &[i16], _: &_| take(&d.iter().map(|s| *s as f32 / i16::MAX as f32).collect::<Vec<_>>()),
             trouble,
             None,
         ),
         cpal::SampleFormat::U16 => device.build_input_stream(
-            &config,
+            config.clone(),
             move |d: &[u16], _: &_| take(&d.iter().map(|s| (*s as f32 - 32768.0) / 32768.0).collect::<Vec<_>>()),
             trouble,
             None,
@@ -628,18 +628,18 @@ fn output_stream(from: Arc<Mutex<VecDeque<f32>>>) -> Result<(cpal::Stream, u32, 
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or("No loudspeaker.")?;
     let config = device.default_output_config().map_err(|e| format!("loudspeaker: {e}"))?;
-    let rate = config.sample_rate().0;
+    let rate = config.sample_rate();
     let channels = config.channels() as usize;
     let format = config.sample_format();
     let config: cpal::StreamConfig = config.into();
-    let trouble = |e: cpal::StreamError| eprintln!("loudspeaker: {e}");
+    let trouble = |e: cpal::Error| eprintln!("loudspeaker: {e}");
     let next = move |n: usize| -> Vec<f32> {
         let mut buf = from.lock().unwrap_or_else(|e| e.into_inner());
         (0..n).map(|_| buf.pop_front().unwrap_or(0.0)).collect()
     };
     let stream = match format {
         cpal::SampleFormat::F32 => device.build_output_stream(
-            &config,
+            config.clone(),
             move |d: &mut [f32], _: &_| {
                 let got = next(d.len());
                 for (slot, s) in d.iter_mut().zip(got) {
@@ -650,7 +650,7 @@ fn output_stream(from: Arc<Mutex<VecDeque<f32>>>) -> Result<(cpal::Stream, u32, 
             None,
         ),
         cpal::SampleFormat::I16 => device.build_output_stream(
-            &config,
+            config.clone(),
             move |d: &mut [i16], _: &_| {
                 let got = next(d.len());
                 for (slot, s) in d.iter_mut().zip(got) {
@@ -661,7 +661,7 @@ fn output_stream(from: Arc<Mutex<VecDeque<f32>>>) -> Result<(cpal::Stream, u32, 
             None,
         ),
         cpal::SampleFormat::U16 => device.build_output_stream(
-            &config,
+            config.clone(),
             move |d: &mut [u16], _: &_| {
                 let got = next(d.len());
                 for (slot, s) in d.iter_mut().zip(got) {
@@ -764,38 +764,38 @@ fn decode_wav(bytes: &[u8]) -> Result<(Vec<f32>, u32), String> {
 }
 
 fn decode_mp3(bytes: &[u8]) -> Result<(Vec<f32>, u32), String> {
-    use symphonia::core::audio::SampleBuffer;
-    use symphonia::core::codecs::DecoderOptions;
-    use symphonia::core::formats::FormatOptions;
+    use symphonia::core::codecs::audio::AudioDecoderOptions;
+    use symphonia::core::formats::probe::Hint;
+    use symphonia::core::formats::{FormatOptions, TrackType};
     use symphonia::core::io::MediaSourceStream;
     use symphonia::core::meta::MetadataOptions;
-    use symphonia::core::probe::Hint;
 
+    let unreadable = |e: &dyn std::fmt::Display| format!("The speech came back in a sound file bla can't read: {e}");
     let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes.to_vec())), Default::default());
     let mut hint = Hint::new();
     hint.with_extension("mp3");
-    let probed = symphonia::default::get_probe()
-        .format(&hint, source, &FormatOptions::default(), &MetadataOptions::default())
-        .map_err(|e| format!("The speech came back in a sound file bla can't read: {e}"))?;
-    let mut format = probed.format;
-    let track = format.default_track().ok_or("The speech came back empty.")?;
-    let rate = track.codec_params.sample_rate.unwrap_or(24_000);
+    let mut format = symphonia::default::get_probe()
+        .probe(&hint, source, FormatOptions::default(), MetadataOptions::default())
+        .map_err(|e| unreadable(&e))?;
+    let track = format.default_track(TrackType::Audio).ok_or("The speech came back empty.")?;
     let id = track.id;
+    let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("The speech came back empty.")?;
+    let mut rate = params.sample_rate.unwrap_or(24_000);
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
-        .map_err(|e| format!("The speech came back in a sound file bla can't read: {e}"))?;
+        .make_audio_decoder(params, &AudioDecoderOptions::default())
+        .map_err(|e| unreadable(&e))?;
     let mut out: Vec<f32> = Vec::new();
-    let mut buffer: Option<SampleBuffer<f32>> = None;
-    while let Ok(packet) = format.next_packet() {
-        if packet.track_id() != id {
+    let mut frame: Vec<f32> = Vec::new();
+    while let Ok(Some(packet)) = format.next_packet() {
+        if packet.track_id != id {
             continue;
         }
         let Ok(decoded) = decoder.decode(&packet) else { continue };
-        let spec = *decoded.spec();
-        let buf = buffer.get_or_insert_with(|| SampleBuffer::new(decoded.capacity() as u64, spec));
-        buf.copy_interleaved_ref(decoded);
-        let channels = spec.channels.count().max(1);
-        out.extend(buf.samples().chunks(channels).map(|f| f.iter().sum::<f32>() / channels as f32));
+        rate = decoded.spec().rate();
+        let channels = decoded.spec().channels().count().max(1);
+        frame.resize(decoded.samples_interleaved(), 0.0);
+        decoded.copy_to_slice_interleaved(&mut frame);
+        out.extend(frame.chunks(channels).map(|f| f.iter().sum::<f32>() / channels as f32));
     }
     if out.is_empty() {
         return Err("The speech came back empty.".into());
