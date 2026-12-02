@@ -46,12 +46,10 @@ pub fn current() -> &'static str {
 pub fn latest() -> Option<String> {
     let url = format!("https://github.com/{REPO}/releases/latest");
     // The redirect is the answer: with no redirects followed, ureq hands the 3xx back as it is.
-    let agent: ureq::Agent = ureq::Agent::config_builder()
+    let agent: ureq::Agent = crate::http::config()
         .timeout_connect(Some(Duration::from_secs(5)))
         .timeout_per_read(Some(Duration::from_secs(5)))
-        .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
         .max_redirects(0)
-        .http_status_as_error(false)
         .build()
         .into();
     let response = agent.head(&url).call().ok()?;

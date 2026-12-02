@@ -154,7 +154,7 @@ pub fn body(state: &str, questions: &[Question]) -> Value {
 /// Sends the decision; returns the answers by question id.
 pub fn ask(endpoint: &str, key: &str, state: &str, questions: &[Question]) -> Result<Value, String> {
     let url = format!("{}/systemone", endpoint.trim_end_matches('/'));
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(90))).http_status_as_error(false).build().into();
+    let agent: ureq::Agent = crate::http::config().timeout_global(Some(Duration::from_secs(90))).build().into();
     let response = agent.post(&url).header("Authorization", &format!("Bearer {key}")).send_json(body(state, questions));
     match crate::http::check(response) {
         Ok(r) => {

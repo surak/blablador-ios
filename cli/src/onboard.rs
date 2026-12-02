@@ -35,7 +35,7 @@ pub fn probe(endpoint: &str, key: &str, timeout: Duration) -> Result<Probe, Stri
         return Err("There is no key to try.".into());
     }
     let url = format!("{}/models", normalize(endpoint));
-    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(timeout)).http_status_as_error(false).build().into();
+    let agent: ureq::Agent = crate::http::config().timeout_global(Some(timeout)).build().into();
     let response = match crate::http::check(agent.get(&url).header("Authorization", &format!("Bearer {key}")).call()) {
         Ok(r) => r,
         Err(crate::http::Failure::Status(code, r)) => {

@@ -26,16 +26,21 @@ impl std::fmt::Display for Failure {
 /// The most a body is read into memory: well above any answer or release bla handles.
 const LIMIT: u64 = 512 * 1024 * 1024;
 
-/// An agent with bla's user agent. `read` is how long the connection may stay silent, per read, before it counts as
-/// dead; it restarts with every read, so a long answer that keeps streaming is never cut.
-pub fn agent(connect: Duration, read: Option<Duration>) -> ureq::Agent {
+/// Where every agent of bla starts: its user agent, error statuses handed back with their body, and certificates
+/// checked by the system (the Keychain on macOS, the Windows store, /etc/ssl/certs on Linux), so a certificate
+/// authority the system trusts, such as an institute's own, works in bla too. Distributions such as Debian ship ureq
+/// without a bundled list of authorities, on purpose.
+pub fn config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     ureq::Agent::config_builder()
-        .timeout_connect(Some(connect))
-        .timeout_per_read(read)
         .http_status_as_error(false)
         .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
-        .build()
-        .into()
+        .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
+}
+
+/// An agent for bla. `read` is how long the connection may stay silent, per read, before it counts as dead; it
+/// restarts with every read, so a long answer that keeps streaming is never cut.
+pub fn agent(connect: Duration, read: Option<Duration>) -> ureq::Agent {
+    config().timeout_connect(Some(connect)).timeout_per_read(read).build().into()
 }
 
 /// A 2xx answer, or why not.
