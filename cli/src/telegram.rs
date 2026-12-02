@@ -370,12 +370,8 @@ struct Bot {
 
 impl Bot {
     fn new(token: &str, base: &str) -> Bot {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(20))
-            // Longer than the long poll, or every wait would end in a timeout.
-            .timeout_read(Duration::from_secs(POLL_SECONDS + 30))
-            .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
-            .build();
+        // Silence allowed longer than the long poll, or every wait would end in a timeout.
+        let agent = crate::http::agent(Duration::from_secs(20), Some(Duration::from_secs(POLL_SECONDS + 30)));
         Bot { token: token.to_string(), base: base.trim_end_matches('/').to_string(), agent }
     }
 
@@ -383,12 +379,12 @@ impl Bot {
         let answer = self
             .agent
             .post(&format!("{}/bot{}/{method}", self.base, self.token))
-            .set("Content-Type", "application/json")
-            .send_string(&body.to_string());
-        let value: Value = match answer {
-            Ok(r) => r.into_json().map_err(|e| format!("Telegram: {e}"))?,
-            Err(ureq::Error::Status(code, r)) => {
-                let text = r.into_string().unwrap_or_default();
+            .header("Content-Type", "application/json")
+            .send(body.to_string());
+        let value: Value = match crate::http::check(answer) {
+            Ok(r) => crate::http::json(r).map_err(|e| format!("Telegram: {e}"))?,
+            Err(crate::http::Failure::Status(code, r)) => {
+                let text = crate::http::text(r).unwrap_or_default();
                 // The token is in the URL, never in what we print.
                 return Err(format!("Telegram said {code}: {}", crate::util::clip(text.trim(), 300)));
             }
@@ -433,12 +429,12 @@ impl Bot {
         );
         body.extend(mp3);
         body.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
-        self.agent
+        let answer = self
+            .agent
             .post(&format!("{}/bot{}/sendAudio", self.base, self.token))
-            .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
-            .send_bytes(&body)
-            .map_err(|e| format!("Telegram: {e}"))
-            .map(|_| ())
+            .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
+            .send(&body[..]);
+        crate::http::check(answer).map_err(|e| format!("Telegram: {e}")).map(|_| ())
     }
 
     /// A file somebody sent, as bytes.
@@ -449,10 +445,9 @@ impl Bot {
         let answer = self
             .agent
             .get(&format!("{}/file/bot{}/{path}", self.base, self.token))
-            .call()
-            .map_err(|e| format!("Telegram: {e}"))?;
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut answer.into_reader(), &mut bytes).map_err(|e| format!("Telegram: {e}"))?;
+            .call();
+        let answer = crate::http::check(answer).map_err(|e| format!("Telegram: {e}"))?;
+        let bytes = crate::http::bytes(answer).map_err(|e| format!("Telegram: {e}"))?;
         Ok((bytes, name))
     }
 }

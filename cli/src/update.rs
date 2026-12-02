@@ -45,19 +45,20 @@ pub fn current() -> &'static str {
 /// of the form `v1.2.3` counts as no answer, so a stray tag can never make everyone look out of date.
 pub fn latest() -> Option<String> {
     let url = format!("https://github.com/{REPO}/releases/latest");
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(5))
+    // The redirect is the answer: with no redirects followed, ureq hands the 3xx back as it is.
+    let agent: ureq::Agent = ureq::Agent::config_builder()
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_per_read(Some(Duration::from_secs(5)))
         .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
-        .redirects(0)
-        .build();
-    let response = match agent.head(&url).call() {
-        Ok(r) => r,
-        // The redirect is the answer; ureq hands a 3xx that was not followed over as a status error.
-        Err(ureq::Error::Status(300..=399, r)) => r,
-        Err(_) => return None,
-    };
-    let location = response.header("location")?;
+        .max_redirects(0)
+        .http_status_as_error(false)
+        .build()
+        .into();
+    let response = agent.head(&url).call().ok()?;
+    if !response.status().is_redirection() {
+        return None;
+    }
+    let location = crate::http::header(&response, "location")?;
     let tag = location.rsplit('/').next()?;
     parse_version(tag)
 }
@@ -200,18 +201,14 @@ fn bare_name(version: &str, platform: &str) -> String {
 }
 
 fn download(url: &str) -> Result<Vec<u8>, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(120))
-        .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
-        .build();
-    let response = agent.get(url).call().map_err(|e| match e {
-        ureq::Error::Status(404, _) => format!("{url}: not in this release (404)"),
-        ureq::Error::Status(code, _) => format!("{url}: HTTP {code}"),
+    let agent = crate::http::agent(Duration::from_secs(10), Some(Duration::from_secs(120)));
+    let response = crate::http::check(agent.get(url).call()).map_err(|e| match e {
+        crate::http::Failure::Status(404, _) => format!("{url}: not in this release (404)"),
+        crate::http::Failure::Status(code, _) => format!("{url}: HTTP {code}"),
         other => format!("{url}: {other}"),
     })?;
     let mut bytes = Vec::new();
-    response.into_reader().take(80 * 1024 * 1024).read_to_end(&mut bytes).map_err(|e| format!("{url}: {e}"))?;
+    crate::http::reader(response).take(80 * 1024 * 1024).read_to_end(&mut bytes).map_err(|e| format!("{url}: {e}"))?;
     Ok(bytes)
 }
 

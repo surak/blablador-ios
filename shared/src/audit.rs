@@ -864,6 +864,8 @@ pub fn is_network_error(error: &str) -> bool {
         "connection closed", "connection aborted", "broken pipe", "dns", "failed to lookup", "no route to host",
         "network is unreachable", "host is down", "http 502", "http 503", "http 504", "status code 502",
         "status code 503", "status code 504", "bad gateway", "service unavailable", "gateway timeout",
+        // ureq 3's words for the same things.
+        "host not found", "connection failed", "reading stalled",
     ]
     .iter()
     .any(|m| e.contains(m))
@@ -889,6 +891,16 @@ pub fn race_after(finished_secs: &[u64]) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn ureq_3_network_errors_count_as_network_errors() {
+        for e in ["host not found", "connection failed", "body data reading stalled", "timeout: per read", "io: Connection reset by peer"] {
+            assert!(is_network_error(e), "{e}");
+        }
+        for e in ["bad uri: x", "too many redirects", "invalid proxy url"] {
+            assert!(!is_network_error(e), "{e}");
+        }
+    }
 
     #[test]
     fn a_slow_job_is_raced_after_three_typical_ones() {

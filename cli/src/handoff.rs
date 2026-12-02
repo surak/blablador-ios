@@ -14,10 +14,10 @@ pub fn base() -> String {
 }
 
 fn post(url: &str, body: &str) -> Result<(u16, String), String> {
-    let request = ureq::post(url).timeout(Duration::from_secs(15)).set("Content-Type", "application/json");
-    match request.send_string(body) {
-        Ok(r) => Ok((r.status(), r.into_string().unwrap_or_default())),
-        Err(ureq::Error::Status(code, r)) => Ok((code, r.into_string().unwrap_or_default())),
+    let agent: ureq::Agent = ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(15))).http_status_as_error(false).build().into();
+    // Every status comes back with its body: the caller tells a refusal from a slow-down by both.
+    match agent.post(url).header("Content-Type", "application/json").send(body) {
+        Ok(r) => Ok((r.status().as_u16(), crate::http::text(r).unwrap_or_default())),
         Err(e) => Err(e.to_string()),
     }
 }

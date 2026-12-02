@@ -7,6 +7,7 @@ mod config;
 mod context;
 mod decide;
 mod handoff;
+mod http;
 
 /// The reasoning efforts bla offers, as in the apps.
 const EFFORTS: [&str; 5] = ["off", "low", "medium", "high", "max"];

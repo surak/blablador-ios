@@ -43,8 +43,8 @@ impl Api {
 
     fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
         let key = self.live_key()?;
-        let r = self.agent.post(&format!("{}/{path}", self.endpoint)).set("Authorization", &format!("Bearer {key}")).set("Content-Type", "application/json");
-        answer(r.send_string(&body.to_string()))
+        let r = self.agent.post(&format!("{}/{path}", self.endpoint)).header("Authorization", &format!("Bearer {key}")).header("Content-Type", "application/json");
+        answer(r.send(body.to_string()))
     }
 
     fn post_multipart(&self, path: &str, fields: &[(&str, &str)], file: (&str, &str, &[u8])) -> Result<Value, String> {
@@ -61,22 +61,23 @@ impl Api {
         let r = self
             .agent
             .post(&format!("{}/{path}", self.endpoint))
-            .set("Authorization", &format!("Bearer {key}"))
-            .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"));
-        answer(r.send_bytes(&body))
+            .header("Authorization", &format!("Bearer {key}"))
+            .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"));
+        answer(r.send(&body[..]))
     }
 
     fn get_json(&self, url: &str, auth: bool) -> Result<Value, String> {
-        let mut r = self.agent.get(url).timeout(Duration::from_secs(15));
+        let mut r = self.agent.get(url).config().timeout_global(Some(Duration::from_secs(15))).build();
         if auth {
             let key = self.live_key()?;
-            r = r.set("Authorization", &format!("Bearer {key}"));
+            r = r.header("Authorization", &format!("Bearer {key}"));
         }
         answer(r.call())
     }
 
     fn get_text(&self, url: &str) -> Result<String, String> {
-        self.agent.get(url).timeout(Duration::from_secs(15)).call().map_err(|e| e.to_string())?.into_string().map_err(|e| e.to_string())
+        let r = self.agent.get(url).config().timeout_global(Some(Duration::from_secs(15))).build().call();
+        crate::http::text(crate::http::check(r).map_err(|e| e.to_string())?)
     }
 
     /// A chat completion with one image; the answer's text.
@@ -91,11 +92,11 @@ impl Api {
     }
 }
 
-fn answer(result: Result<ureq::Response, ureq::Error>) -> Result<Value, String> {
-    match result {
-        Ok(r) => r.into_json().map_err(|e| e.to_string()),
-        Err(ureq::Error::Status(code, r)) => {
-            let text = r.into_string().unwrap_or_default();
+fn answer(result: Result<crate::http::Response, ureq::Error>) -> Result<Value, String> {
+    match crate::http::check(result) {
+        Ok(r) => crate::http::json(r),
+        Err(crate::http::Failure::Status(code, r)) => {
+            let text = crate::http::text(r).unwrap_or_default();
             let message = serde_json::from_str::<Value>(&text)
                 .ok()
                 .and_then(|v| v["error"]["message"].as_str().or(v["detail"].as_str()).map(String::from))
@@ -469,11 +470,7 @@ pub struct Blablador {
 
 impl Blablador {
     pub fn new(endpoint: &str, key: String, model: &str) -> Blablador {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(20))
-            .timeout_read(Duration::from_secs(600))
-            .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
-            .build();
+        let agent = crate::http::agent(Duration::from_secs(20), Some(Duration::from_secs(600)));
         let api = Api { endpoint: endpoint.trim_end_matches('/').to_string(), key, agent };
         let catalog = Arc::new(Catalog::new(api.clone(), crate::util::bla_home().join("models.json")));
         Blablador {

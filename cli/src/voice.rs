@@ -814,11 +814,7 @@ struct Api {
 
 impl Api {
     fn new(endpoint: &str, key: String) -> Api {
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(20))
-            .timeout_read(Duration::from_secs(120))
-            .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
-            .build();
+        let agent = crate::http::agent(Duration::from_secs(20), Some(Duration::from_secs(120)));
         Api { endpoint: endpoint.trim_end_matches('/').to_string(), key, agent }
     }
 
@@ -845,11 +841,11 @@ impl Api {
         let answer = self
             .agent
             .post(&format!("{}/audio/transcriptions", self.endpoint))
-            .set("Authorization", &format!("Bearer {}", self.key))
-            .set("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
-            .send_bytes(&body)
-            .map_err(|e| format!("Whisper: {e}"))?;
-        let value: serde_json::Value = answer.into_json().map_err(|e| format!("Whisper: {e}"))?;
+            .header("Authorization", &format!("Bearer {}", self.key))
+            .header("Content-Type", &format!("multipart/form-data; boundary={boundary}"))
+            .send(&body[..]);
+        let answer = crate::http::check(answer).map_err(|e| format!("Whisper: {e}"))?;
+        let value: serde_json::Value = crate::http::json(answer).map_err(|e| format!("Whisper: {e}"))?;
         Ok(value.get("text").and_then(|t| t.as_str()).unwrap_or_default().trim().to_string())
     }
 
@@ -867,12 +863,11 @@ impl Api {
         let answer = self
             .agent
             .post(&format!("{}/audio/speech", self.endpoint))
-            .set("Authorization", &format!("Bearer {}", self.key))
-            .set("Content-Type", "application/json")
-            .send_string(&body.to_string())
-            .map_err(|e| format!("Drama 3: {e}"))?;
-        let mut bytes = Vec::new();
-        std::io::Read::read_to_end(&mut answer.into_reader(), &mut bytes).map_err(|e| format!("Drama 3: {e}"))?;
+            .header("Authorization", &format!("Bearer {}", self.key))
+            .header("Content-Type", "application/json")
+            .send(body.to_string());
+        let answer = crate::http::check(answer).map_err(|e| format!("Drama 3: {e}"))?;
+        let bytes = crate::http::bytes(answer).map_err(|e| format!("Drama 3: {e}"))?;
         if bytes.is_empty() {
             return Err("Drama 3 sent nothing back.".into());
         }

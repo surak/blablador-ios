@@ -30,21 +30,13 @@ impl OpenAi {
         if !endpoint.starts_with("https://") && !endpoint.starts_with("http://") {
             return Err(format!("{endpoint} is not an http(s) address"));
         }
-        let agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(20))
-            .timeout_read(SILENCE)
-            .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
-            .build();
+        let agent = crate::http::agent(Duration::from_secs(20), Some(SILENCE));
         Ok(OpenAi { endpoint, key, agent })
     }
 
     /// The same, giving up after `silence` without a byte instead of `SILENCE` (the tests' short wait).
     pub fn with_silence(mut self, silence: Duration) -> OpenAi {
-        self.agent = ureq::AgentBuilder::new()
-            .timeout_connect(Duration::from_secs(20))
-            .timeout_read(silence)
-            .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
-            .build();
+        self.agent = crate::http::agent(Duration::from_secs(20), Some(silence));
         self
     }
 
@@ -57,20 +49,20 @@ impl OpenAi {
         Ok(key)
     }
 
-    fn post(&self, path: &str, body: &Value) -> Result<ureq::Response, String> {
+    fn post(&self, path: &str, body: &Value) -> Result<crate::http::Response, String> {
         // The key as it is now, not as it was at startup: a key given by /login in the chat must work at once, and
         // bla can be started with no key at all.
         let key = self.live_key()?;
-        match self
-            .agent
-            .post(&format!("{}/{path}", self.endpoint))
-            .set("Authorization", &format!("Bearer {key}"))
-            .set("Content-Type", "application/json")
-            .send_string(&body.to_string())
-        {
+        match crate::http::check(
+            self.agent
+                .post(&format!("{}/{path}", self.endpoint))
+                .header("Authorization", &format!("Bearer {key}"))
+                .header("Content-Type", "application/json")
+                .send(body.to_string()),
+        ) {
             Ok(r) => Ok(r),
-            Err(ureq::Error::Status(code, r)) => {
-                let text = r.into_string().unwrap_or_default();
+            Err(crate::http::Failure::Status(code, r)) => {
+                let text = crate::http::text(r).unwrap_or_default();
                 let message = serde_json::from_str::<Value>(&text)
                     .ok()
                     .and_then(|v| v["error"]["message"].as_str().or(v["detail"].as_str()).map(String::from))
@@ -222,7 +214,7 @@ impl Provider for OpenAi {
             other => other?,
         };
         let mut state = StreamState::new();
-        let reader = BufReader::new(response.into_reader());
+        let reader = BufReader::new(crate::http::reader(response));
         for line in reader.lines() {
             if cancel.load(Ordering::Relaxed) {
                 state.finish = "cancelled".into();
@@ -250,10 +242,10 @@ impl Provider for OpenAi {
         let response = self
             .agent
             .get(&format!("{}/models", self.endpoint))
-            .set("Authorization", &format!("Bearer {key}"))
-            .call()
-            .map_err(|e| e.to_string())?;
-        let v: Value = response.into_json().map_err(|e| e.to_string())?;
+            .header("Authorization", &format!("Bearer {key}"))
+            .call();
+        let response = crate::http::check(response).map_err(|e| e.to_string())?;
+        let v: Value = crate::http::json(response)?;
         let mut ids: Vec<String> = v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(String::from)).collect();
         ids.sort();
         Ok(ids)
@@ -264,10 +256,10 @@ impl Provider for OpenAi {
         let response = self
             .agent
             .get(&format!("{}/models", self.endpoint))
-            .set("Authorization", &format!("Bearer {key}"))
-            .call()
-            .map_err(|e| e.to_string())?;
-        let v: Value = response.into_json().map_err(|e| e.to_string())?;
+            .header("Authorization", &format!("Bearer {key}"))
+            .call();
+        let response = crate::http::check(response).map_err(|e| e.to_string())?;
+        let v: Value = crate::http::json(response)?;
         let mut list: Vec<(String, Option<u64>)> = v["data"]
             .as_array()
             .into_iter()
@@ -280,8 +272,8 @@ impl Provider for OpenAi {
 
     fn context_length(&self, model: &str) -> Option<u64> {
         let key = self.live_key().ok()?;
-        let response = self.agent.get(&format!("{}/models", self.endpoint)).set("Authorization", &format!("Bearer {key}")).call().ok()?;
-        let v: Value = response.into_json().ok()?;
+        let response = crate::http::check(self.agent.get(&format!("{}/models", self.endpoint)).header("Authorization", &format!("Bearer {key}")).call()).ok()?;
+        let v: Value = crate::http::json(response).ok()?;
         let entry = v["data"].as_array()?.iter().find(|m| m["id"].as_str() == Some(model))?;
         crate::context::from_entry(entry)
     }
