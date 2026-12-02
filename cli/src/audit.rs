@@ -1330,7 +1330,9 @@ fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Option<Duration
                             let what = v["summary"].as_str().filter(|s| !s.is_empty()).or(v["name"].as_str()).unwrap_or_default();
                             trace.push_str(&format!("\n→ {}\n", util::clip(what, 200)));
                         }
-                        "text" => trace.push_str(v["text"].as_str().unwrap_or_default()),
+                        // What the model is thinking, as it streams: without it a model reasoning for minutes looked
+                        // dead in the apps' thought process.
+                        "text" | "thinking" => trace.push_str(v["text"].as_str().unwrap_or_default()),
                         _ => {}
                     }
                     if written.elapsed() > Duration::from_secs(1) {
