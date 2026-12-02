@@ -172,6 +172,10 @@ fn installer_at(path: &Path) -> Option<String> {
                 .into(),
         );
     }
+    // The Microsoft Store package: its folder is read-only and the Store updates it.
+    if text.contains("/WindowsApps/") {
+        return Some("This bla came with Blablador from the Microsoft Store, which updates it.".into());
+    }
     for (marker, command) in [
         ("/Caskroom/", "brew upgrade --cask surak/tap/blablador"),
         ("/Cellar/", "brew upgrade bla"),
@@ -676,6 +680,7 @@ mod tests {
             ("/usr/local/homebrew/bin/bla", "brew upgrade bla"),
             ("/Users/x/.cargo/bin/bla", "cargo install"),
             (r"C:\Users\x\.cargo\bin\bla.exe", "cargo install"),
+            (r"C:\Program Files\WindowsApps\Blablador_3.17.0.0_x64__abc\bla.exe", "Microsoft Store"),
         ];
         for (path, expected) in cases {
             let said = installer_at(Path::new(path)).unwrap_or_else(|| panic!("{path} must be left alone"));
