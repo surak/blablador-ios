@@ -1,0 +1,64 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="What the Blablador apps and bla keep, what they send, and where.">
+  <title>Privacy · Blablador</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <style>
+    :root { color-scheme: light dark; --bg: #fff; --surface: #f3f3f5; --text: #111114; --muted: #5d5d66; --border: #e2e2e7; --link: #245bc4; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg: #121214; --surface: #1d1d21; --text: #f3f3f5; --muted: #a1a1aa; --border: #2c2c32; --link: #8bb6ff; }
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; background: var(--bg); color: var(--text); font: 17px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; }
+    header { border-bottom: 1px solid var(--border); }
+    header a { display: inline-flex; align-items: center; gap: .6rem; padding: 1rem 0; font-weight: 650; text-decoration: none; color: var(--text); }
+    header img { width: 28px; height: 28px; }
+    .wrap { max-width: 920px; margin: 0 auto; padding: 0 1.25rem; }
+    main { padding-bottom: 4rem !important; }
+    h1 { margin: 2.6rem 0 .45rem; font-size: clamp(2rem, 5vw, 3rem); letter-spacing: -.045em; line-height: 1.1; }
+    h2 { margin: 2.8rem 0 .55rem; border-top: 1px solid var(--border); padding-top: 1.2rem; }
+    p, li { max-width: 70ch; }
+    p { margin: .65rem 0; }
+    a { color: var(--link); }
+    .intro { color: var(--muted); }
+  </style>
+</head>
+<body>
+<header><div class="wrap"><a href="index.html"><img src="logo.svg" alt="">Blablador</a></div></header>
+<main class="wrap">
+  <h1>Privacy</h1>
+  <p class="intro">For the Blablador apps for Mac, iPhone, iPad, Android, Windows and Linux, and the <code>bla</code> command line. Last changed 2 December 2026.</p>
+
+  <h2>In short</h2>
+  <ul>
+    <li>The apps have no analytics, no advertising and no tracking. The developer receives nothing from them.</li>
+    <li>What you type is sent to the AI service you chose (Helmholtz Blablador unless you changed it) so it can answer.</li>
+    <li>Your chats, memories and files stay on your device, encrypted.</li>
+  </ul>
+
+  <h2>What stays on your device</h2>
+  <p>Chats, pictures, audio, videos, memories, knowledge bases, custom instructions and scheduled tasks are stored on your device, encrypted with a key kept in the system's secure storage (Keychain, Android Keystore, Windows Credential Manager or the Linux secret service). Your API key is kept there too. On Android they are also left out of backups. <strong>Forget everything</strong> in Settings deletes every chat and memory at once, and uninstalling the app removes the rest.</p>
+
+  <h2>What is sent, and to whom</h2>
+  <ul>
+    <li><strong>The AI service.</strong> Your messages, the chat so far and anything you attach (pictures, documents, recordings) go to the service the app is set up for, by default Helmholtz Blablador, run by the Jülich Supercomputing Centre at Forschungszentrum Jülich, Germany. That service's own terms and privacy policy apply to what it receives. If you set another endpoint, it goes there instead.</li>
+    <li><strong>Your API key and name.</strong> The key is sent with each request to that service. To greet you by name, the apps ask the Blablador Token Generator (token.blablador.fz-juelich.de) for the name of the key's owner. When you get a new key with one click, the app asks the Token Generator for it and you approve it in your browser.</li>
+    <li><strong>Web search.</strong> Only when web search is on and the model decides to search: the search words go to Blablador's search service (search.blablador.fz-juelich.de), and pages it reads are fetched directly.</li>
+    <li><strong>Updates.</strong> The apps ask GitHub whether a new version exists. The version installed from the Microsoft Store is updated by the Store instead.</li>
+    <li><strong>Services you connect.</strong> Tools you connect yourself (MCP servers, a Telegram bot for <code>bla</code>) receive what you send them.</li>
+  </ul>
+
+  <h2>Microphone and camera</h2>
+  <p>The microphone is used only while you dictate or talk with Blablador, and the camera only when you take a picture to send. Speech is turned into text on the device where possible, otherwise by the AI service's speech recognition.</p>
+
+  <h2>Children</h2>
+  <p>The apps are not aimed at children and collect nothing about anyone.</p>
+
+  <h2>Questions</h2>
+  <p>The apps are developed by Alexandre Strube. Ask questions or report problems on <a href="https://github.com/surak/blablador-ios/issues">GitHub</a>. If this policy changes, this page changes with it.</p>
+</main>
+</body>
+</html>
