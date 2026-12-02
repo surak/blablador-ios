@@ -40,8 +40,9 @@
     </Application>
   </Applications>
   <Capabilities>
+    <!-- The schema wants this order: plain, then restricted, then device capabilities. -->
     <Capability Name="internetClient" />
-    <DeviceCapability Name="microphone" />
     <rescap:Capability Name="runFullTrust" />
+    <DeviceCapability Name="microphone" />
   </Capabilities>
 </Package>
