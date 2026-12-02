@@ -71,6 +71,8 @@ const MAX_FILE: u64 = 400_000;
 /// What `ask` says when a job ran past a limit. No job has one (a model takes as long as it takes), so this is
 /// only reached if a caller gives one.
 const TOO_LONG: &str = "took too long";
+/// What `ask` says when a model kept making the same tool call (`rules::LoopGuard`): the job goes to another model.
+const LOOPING: &str = "went round in circles";
 const PER_MODEL: usize = 2;
 /// Plugins a child doesn't need: an auditor reads, it doesn't search the web, remember, delegate or schedule.
 const CHILD_OFF: &[&str] = &["skills", "memory", "checkpoints", "blablador", "mcp", "web", "agents", "swarm", "processes", "plan", "hooks", "hermes"];
@@ -972,10 +974,12 @@ impl Runner {
                             let _ = e;
                             return;
                         }
-                        Err(e) if e == TOO_LONG => {
-                            // Hung, not broken: only this job moves to the next model; this one stays in the audit.
+                        Err(e) if e == TOO_LONG || e == LOOPING => {
+                            // Hung or going in circles, not broken: only this job moves to the next model; this one
+                            // stays in the audit.
                             let s = self.state.lock().unwrap();
-                            tell(&s, &format!("  {model} stopped answering on {}; another model takes this job", job.label));
+                            let why = if e == LOOPING { "kept repeating the same step" } else { "stopped answering" };
+                            tell(&s, &format!("  {model} {why} on {}; another model takes this job", job.label));
                             drop(s);
                             let mut job = job;
                             job.models.retain(|m| m != &model);
@@ -1302,16 +1306,24 @@ fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Option<Duration
     let outcome = Arc::new(Mutex::new((Outcome::default(), String::new())));
     let stdout = child.stdout.take();
     let shared = outcome.clone();
+    let looping = Arc::new(AtomicBool::new(false));
+    let looping_seen = looping.clone();
     let log_path = log.to_path_buf();
     let header = format!("model: {model}\n\n{prompt}\n\n---\n");
     let reader = std::thread::spawn(move || {
         let mut text = header;
         let mut trace = String::new();
+        let mut guard = rules::LoopGuard::default();
         let mut written = Instant::now() - Duration::from_secs(5);
         if let Some(out) = stdout {
             for line in BufReader::new(out).lines().map_while(Result::ok) {
                 text.push_str(&line);
                 text.push('\n');
+                if let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) {
+                    if v["type"] == "tool_start" && guard.see(v["name"].as_str().unwrap_or_default(), v["summary"].as_str().unwrap_or_default()) {
+                        looping_seen.store(true, Ordering::Relaxed);
+                    }
+                }
                 if let (Some((path, head)), Ok(v)) = (&live, serde_json::from_str::<serde_json::Value>(&line)) {
                     match v["type"].as_str().unwrap_or_default() {
                         "tool_start" => {
@@ -1350,6 +1362,11 @@ fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Option<Duration
         }
         // No time limit: a model takes as long as it takes. `limit` is None for every job; only Ctrl-C stops one,
         // and a dead connection ends the child's request by itself.
+        if looping.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Some(LOOPING);
+        }
         if cancel.load(Ordering::Relaxed) || limit.is_some_and(|l| start.elapsed() > l) {
             let _ = child.kill();
             let _ = child.wait();

@@ -835,6 +835,25 @@ pub fn report_sarif(findings: &[Finding], version: &str) -> Value {
     })
 }
 
+/// The same tool call (name and what it was on) this many times in one job means the model is going round in a
+/// circle: one audit's model read the same file 525 times in three hours, and the audit waited for it.
+pub const LOOP_LIMIT: u32 = 40;
+
+/// Counts a job's tool calls and says when one has come back `LOOP_LIMIT` times.
+#[derive(Default)]
+pub struct LoopGuard {
+    counts: std::collections::HashMap<String, u32>,
+}
+
+impl LoopGuard {
+    /// Notes a call; true once it is looping.
+    pub fn see(&mut self, name: &str, summary: &str) -> bool {
+        let n = self.counts.entry(format!("{name}\u{0}{summary}")).or_default();
+        *n += 1;
+        *n >= LOOP_LIMIT
+    }
+}
+
 /// True when a job failed because the connection did (VPN dropped, Wi-Fi gone, a gateway timing out), not because
 /// the model is broken: the job is tried again once the network is back, and the model stays in the audit.
 pub fn is_network_error(error: &str) -> bool {
@@ -993,4 +1012,19 @@ mod tests {
         assert_eq!((1..=7).map(network_backoff).collect::<Vec<_>>(), vec![5, 10, 20, 40, 60, 60, 60]);
         assert_eq!(network_backoff(0), 5);
     }
+
+    #[test]
+    fn a_model_repeating_one_call_is_looping_but_reading_in_chunks_is_not() {
+        let mut g = LoopGuard::default();
+        for i in 0..30 {
+            assert!(!g.see("read", "app/api/admin.py"), "call {i}");
+            assert!(!g.see("bash", &format!("rg -n token app/{i}")));
+        }
+        assert!(!g.see("read", "app/main.py"));
+        let looping = (0..LOOP_LIMIT).map(|_| g.see("read", "app/api/admin.py")).any(|l| l);
+        assert!(looping);
+        // The same path through another tool is another call.
+        assert!(!LoopGuard::default().see("grep", "app/api/admin.py"));
+    }
 }
+
