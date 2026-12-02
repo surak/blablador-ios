@@ -11,7 +11,7 @@ blablador-models = { path = "../shared" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ureq = { version = "3", features = ["json"] }
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
+keyring = "3"
 directories = "6"
 ctrlc = "3"
 rpassword = "7"
@@ -23,6 +23,16 @@ base64 = "0.22"
 cpal = "0.18"
 sha2 = "0.10"
 symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
+
+# Each system's own key store, asked for only on that system.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [profile.release]
 opt-level = 3
