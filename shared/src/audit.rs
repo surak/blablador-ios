@@ -554,8 +554,9 @@ pub fn hunt_prompt(unit: &Unit, lens_name: &str, threat_model: &str, leads: &[St
     } else {
         format!("\n\nScanner leads in these files (check each, report only the real ones):\n- {}", leads.join("\n- "))
     };
+    let threat_model = if threat_model.trim().is_empty() { String::new() } else { format!("Threat model of the project:\n{}\n\n", threat_model.trim()) };
     format!(
-        "{READ_ONLY}\n\nYou are hunting for exploitable vulnerabilities. Lens: {lens_text}.\n\nThreat model of the project:\n{threat_model}\n\n\
+        "{READ_ONLY}\n\nYou are hunting for exploitable vulnerabilities. Lens: {lens_text}.\n\n{threat_model}\
 Read every one of these files in full (and whatever they call into, when you need it to follow the data):\n- {}{leads}\n\n\
 Report only issues of this lens: other hunters read the same files for the other kinds, so a finding outside \
 the lens is work done twice. Report only what you can show from the code: where attacker-controlled data comes from, the path it takes, and the line where \
@@ -873,9 +874,29 @@ pub fn network_backoff(failures: u32) -> u64 {
     (5u64 << failures.saturating_sub(1).min(4)).min(60)
 }
 
+/// How long a job may run before an idle model from another family starts the same job as well, the first answer
+/// winning: three times the median of the jobs this stage has finished, between 5 and 30 minutes; 15 minutes before
+/// any has finished. A model reasoning in circles keeps streaming, so no silence limit or loop guard catches it.
+pub fn race_after(finished_secs: &[u64]) -> u64 {
+    if finished_secs.is_empty() {
+        return 15 * 60;
+    }
+    let mut d = finished_secs.to_vec();
+    d.sort_unstable();
+    (d[d.len() / 2] * 3).clamp(5 * 60, 30 * 60)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_slow_job_is_raced_after_three_typical_ones() {
+        assert_eq!(race_after(&[]), 900);
+        assert_eq!(race_after(&[10, 20, 30]), 300);
+        assert_eq!(race_after(&[200, 240, 9000]), 720);
+        assert_eq!(race_after(&[5000]), 1800);
+    }
 
     fn served(ids: &[&str]) -> Vec<String> {
         ids.iter().map(|s| s.to_string()).collect()

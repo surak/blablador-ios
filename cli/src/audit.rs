@@ -73,6 +73,8 @@ const MAX_FILE: u64 = 400_000;
 const TOO_LONG: &str = "took too long";
 /// What `ask` says when a model kept making the same tool call (`rules::LoopGuard`): the job goes to another model.
 const LOOPING: &str = "went round in circles";
+/// Another model answered the same job first.
+const BEATEN: &str = "beaten";
 const PER_MODEL: usize = 2;
 /// Plugins a child doesn't need: an auditor reads, it doesn't search the web, remember, delegate or schedule.
 const CHILD_OFF: &[&str] = &["skills", "memory", "checkpoints", "blablador", "mcp", "web", "agents", "swarm", "processes", "plan", "hooks", "hermes"];
@@ -875,17 +877,32 @@ struct Job {
 /// What a job hands back: the model that did it and its answer.
 type Done = (String, String);
 
+/// A job on the way: when it started, the models working on it (each with a flag that stops it), whether a second
+/// model was already sent, and whether it has its answer.
+struct Flight {
+    job: Job,
+    started: Instant,
+    attempts: Vec<(String, Arc<AtomicBool>)>,
+    raced: bool,
+    settled: bool,
+}
+
 impl Runner {
     fn target(&self) -> PathBuf {
         self.state.lock().unwrap().target.clone()
     }
 
     /// Runs jobs `workers` at a time, at most `PER_MODEL` on one model, and calls `done` with each answer as it comes.
+    /// When the queue is empty and a job has run far longer than the others, an idle model takes a copy of it: the
+    /// first answer wins and the other attempt is stopped.
     fn run(&self, jobs: Vec<Job>, done: impl Fn(&Job, Option<Done>) + Sync) {
         let total = jobs.len();
         let queue = Mutex::new(jobs.into_iter().collect::<VecDeque<Job>>());
         let load: Mutex<BTreeMap<String, usize>> = Mutex::new(BTreeMap::new());
         let finished = Mutex::new(0usize);
+        // Jobs on the way, by key, and how long the finished ones took.
+        let flights: Mutex<BTreeMap<String, Flight>> = Mutex::new(BTreeMap::new());
+        let took: Mutex<Vec<u64>> = Mutex::new(Vec::new());
         // Network errors in a row, and when to try again: while the connection is down every worker waits.
         let offline: Mutex<(u32, Option<Instant>)> = Mutex::new((0, None));
         let target = self.target();
@@ -900,38 +917,64 @@ impl Runner {
                         std::thread::sleep(Duration::from_millis(300));
                         continue;
                     }
-                    // Take the first job one of whose models has room.
+                    // Take the first job one of whose models has room; with none left, race a straggler.
                     let picked = {
                         let mut q = queue.lock().unwrap();
-                        if q.is_empty() {
-                            return;
-                        }
                         let unavailable = self.state.lock().unwrap().unavailable.clone();
                         let mut l = load.lock().unwrap();
-                        let mut found = None;
-                        for (i, job) in q.iter().enumerate() {
-                            let usable: Vec<&String> = job.models.iter().filter(|m| !unavailable.contains(m)).collect();
-                            if usable.is_empty() {
-                                found = Some((i, None));
-                                break;
+                        let mut f = flights.lock().unwrap();
+                        if q.is_empty() {
+                            if f.is_empty() {
+                                return;
                             }
-                            if let Some(m) = usable.iter().find(|m| l.get(**m).copied().unwrap_or(0) < PER_MODEL) {
-                                found = Some((i, Some((*m).clone())));
-                                break;
-                            }
-                        }
-                        match found {
-                            Some((i, model)) => {
-                                let job = q.remove(i).unwrap();
-                                if let Some(m) = &model {
-                                    *l.entry(m.clone()).or_default() += 1;
+                            let after = Duration::from_secs(rules::race_after(&took.lock().unwrap()));
+                            let race = f.values_mut().find_map(|fl| {
+                                if fl.raced || fl.settled || fl.started.elapsed() < after {
+                                    return None;
                                 }
-                                Some((job, model))
+                                let busy: Vec<String> = fl.attempts.iter().map(|(m, _)| rules::family(m)).collect();
+                                let m = fl.job.models.iter().find(|m| {
+                                    !unavailable.contains(m) && !busy.contains(&rules::family(m)) && l.get(*m).copied().unwrap_or(0) < PER_MODEL
+                                })?;
+                                fl.raced = true;
+                                Some((fl.job.clone(), m.clone(), fl.started.elapsed()))
+                            });
+                            match race {
+                                Some((job, m, running)) => {
+                                    *l.entry(m.clone()).or_default() += 1;
+                                    let first = f[&job.key].attempts.first().map(|a| a.0.clone()).unwrap_or_default();
+                                    let s = self.state.lock().unwrap();
+                                    tell(&s, &format!("  {first} has been on {} for {} min; {m} takes it on as well, the first answer counts", job.label, running.as_secs() / 60));
+                                    Some((job, Some(m), true))
+                                }
+                                None => None,
                             }
-                            None => None,
+                        } else {
+                            let mut found = None;
+                            for (i, job) in q.iter().enumerate() {
+                                let usable: Vec<&String> = job.models.iter().filter(|m| !unavailable.contains(m)).collect();
+                                if usable.is_empty() {
+                                    found = Some((i, None));
+                                    break;
+                                }
+                                if let Some(m) = usable.iter().find(|m| l.get(**m).copied().unwrap_or(0) < PER_MODEL) {
+                                    found = Some((i, Some((*m).clone())));
+                                    break;
+                                }
+                            }
+                            match found {
+                                Some((i, model)) => {
+                                    let job = q.remove(i).unwrap();
+                                    if let Some(m) = &model {
+                                        *l.entry(m.clone()).or_default() += 1;
+                                    }
+                                    Some((job, model, false))
+                                }
+                                None => None,
+                            }
                         }
                     };
-                    let Some((job, model)) = picked else {
+                    let Some((job, model, racing)) = picked else {
                         std::thread::sleep(Duration::from_millis(300));
                         continue;
                     };
@@ -940,15 +983,46 @@ impl Runner {
                         done(&job, None);
                         continue;
                     };
-                    let log = logs.join(format!("{}.txt", job.key.replace(['/', ' ', ':'], "_")));
+                    let beaten = Arc::new(AtomicBool::new(false));
+                    {
+                        let mut f = flights.lock().unwrap();
+                        let fl = f.entry(job.key.clone()).or_insert_with(|| Flight { job: job.clone(), started: Instant::now(), attempts: Vec::new(), raced: false, settled: false });
+                        fl.attempts.push((model.clone(), beaten.clone()));
+                    }
+                    // A racing copy keeps its own log and live trace, so both show in the apps.
+                    let name = job.key.replace(['/', ' ', ':'], "_") + if racing { "-race" } else { "" };
+                    let log = logs.join(format!("{name}.txt"));
                     let working = logs.parent().unwrap_or(&logs).join("working");
                     let _ = std::fs::create_dir_all(&working);
-                    let live_file = working.join(format!("{}.json", job.key.replace(['/', ' ', ':'], "_")));
+                    let live_file = working.join(format!("{name}.json"));
                     let head = serde_json::json!({"key": job.key, "label": job.label, "model": model});
-                    let result = ask(&model, &job.prompt, &target, &log, None, &self.cancel, Some((live_file.clone(), head)));
+                    let result = ask(&model, &job.prompt, &target, &log, None, &self.cancel, &beaten, Some((live_file.clone(), head)));
                     let _ = std::fs::remove_file(&live_file);
                     *load.lock().unwrap().get_mut(&model).unwrap() -= 1;
+                    // Settle this attempt: was the job already answered, and is another attempt still going?
+                    let (won, others) = {
+                        let mut f = flights.lock().unwrap();
+                        let fl = f.get_mut(&job.key).expect("flight");
+                        fl.attempts.retain(|(m, _)| m != &model);
+                        let won = result.is_ok() && !fl.settled;
+                        if won {
+                            fl.settled = true;
+                            took.lock().unwrap().push(fl.started.elapsed().as_secs());
+                            for (_, b) in &fl.attempts {
+                                b.store(true, Ordering::Relaxed);
+                            }
+                        }
+                        let others = !fl.attempts.is_empty();
+                        let settled = fl.settled;
+                        if !others && (settled || result.is_err()) {
+                            f.remove(&job.key);
+                        }
+                        (won, others || settled)
+                    };
                     match result {
+                        Ok(_) if !won => {
+                            say(&format!("  {model} finished {} too; the first answer is kept", job.label));
+                        }
                         Ok((answer, tokens)) => {
                             offline.lock().unwrap().0 = 0;
                             {
@@ -973,6 +1047,15 @@ impl Runner {
                         Err(e) if self.cancel.load(Ordering::Relaxed) => {
                             let _ = e;
                             return;
+                        }
+                        Err(e) if e == BEATEN => {
+                            let s = self.state.lock().unwrap();
+                            tell(&s, &format!("  another model answered {} first; {model} stops", job.label));
+                        }
+                        // The other attempt is still going (or already answered): no need to queue the job again.
+                        Err(e) if others => {
+                            let s = self.state.lock().unwrap();
+                            tell(&s, &format!("  {model} gave up on {} ({}); the other attempt goes on", job.label, util::clip(&e, 120)));
                         }
                         Err(e) if e == TOO_LONG || e == LOOPING => {
                             // Hung or going in circles, not broken: only this job moves to the next model; this one
@@ -1043,7 +1126,10 @@ impl Runner {
             for u in &mut units {
                 u.priority = 3;
             }
-            util::clip(answer.trim(), 3000).to_string()
+            // No map: a chat reply ("may I run bash?") is no threat model, and pasting it into every hunting prompt
+            // only confuses the hunters.
+            say("  the map came back without its JSON; every unit gets the same priority and no threat model");
+            String::new()
         };
         let mut s = self.state.lock().unwrap();
         s.threat_model = threat_model;
@@ -1294,7 +1380,7 @@ fn threat_text(map: &serde_json::Value) -> String {
 /// which is how a model that is down or out of quota shows.
 /// While a job runs, what its model has done so far — the files it opened and what it wrote — goes to `live`
 /// (about once a second), so the chats can show it working instead of an empty trace until it ends.
-fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Option<Duration>, cancel: &AtomicBool, live: Option<(PathBuf, serde_json::Value)>) -> Result<(String, u64), String> {
+fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Option<Duration>, cancel: &AtomicBool, beaten: &AtomicBool, live: Option<(PathBuf, serde_json::Value)>) -> Result<(String, u64), String> {
     let me = util::own_exe().ok_or("Can't find bla's own program (moved or deleted by an upgrade?).")?;
     let mut cmd = Command::new(me);
     cmd.args(["--json", "--quiet", "--mode", "careful", "-m", model]);
@@ -1368,6 +1454,11 @@ fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Option<Duration
             let _ = child.kill();
             let _ = child.wait();
             break Some(LOOPING);
+        }
+        if beaten.load(Ordering::Relaxed) {
+            let _ = child.kill();
+            let _ = child.wait();
+            break Some(BEATEN);
         }
         if cancel.load(Ordering::Relaxed) || limit.is_some_and(|l| start.elapsed() > l) {
             let _ = child.kill();
