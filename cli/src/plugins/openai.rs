@@ -8,6 +8,11 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+/// How long a reply may send nothing at all before its connection counts as dead. Models stream their reasoning,
+/// so minutes of silence mean a connection that died without closing (a dropped VPN): it used to take ten minutes
+/// to notice. Images and other slow requests that answer in one piece go through `blablador`'s own agent.
+pub const SILENCE: Duration = Duration::from_secs(180);
+
 pub struct OpenAi {
     endpoint: String,
     key: String,
@@ -27,10 +32,20 @@ impl OpenAi {
         }
         let agent = ureq::AgentBuilder::new()
             .timeout_connect(Duration::from_secs(20))
-            .timeout_read(Duration::from_secs(600))
+            .timeout_read(SILENCE)
             .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
             .build();
         Ok(OpenAi { endpoint, key, agent })
+    }
+
+    /// The same, giving up after `silence` without a byte instead of `SILENCE` (the tests' short wait).
+    pub fn with_silence(mut self, silence: Duration) -> OpenAi {
+        self.agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(20))
+            .timeout_read(silence)
+            .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
+            .build();
+        self
     }
 
     /// The key to send now: the one saved since this was built wins, so `/login` in the chat takes effect at once.
@@ -349,4 +364,35 @@ mod tests {
         assert!(OpenAi::new("https://api.blablador.fz-juelich.de/v1/", "k".into(), false).is_ok());
         assert!(OpenAi::new("file:///etc/passwd", "k".into(), true).is_err());
     }
+
+    #[test]
+    fn a_silent_reply_counts_as_a_dead_connection() {
+        // A server that starts the reply, streams one bit of reasoning, then says nothing: a connection that died.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            let (mut socket, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 65536];
+            let _ = socket.read(&mut buf);
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n\r\n");
+            let _ = socket.write_all(b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"Reading\"}}]}\n\n");
+            let _ = socket.flush();
+            // Held open, silent, far longer than the test waits: only the silence limit can end the reply.
+            std::thread::sleep(Duration::from_secs(60));
+        });
+        let provider = OpenAi::new(&address, "k".into(), false).unwrap().with_silence(Duration::from_millis(500));
+        fn request_owned() -> Request<'static> {
+            Request { model: "m", system: "", messages: &[], tools: &[], effort: None }
+        }
+        let (done, finished) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let _ = done.send(provider.stream(&request_owned(), &mut |_| {}, &AtomicBool::new(false)).map(|_| ()));
+        });
+        let answer = finished.recv_timeout(Duration::from_secs(45)).expect("still waiting on a silent connection");
+        let Err(error) = answer else { panic!("a silent reply was taken as finished") };
+        // The audit then waits for the network and tries again instead of setting the model aside.
+        assert!(blablador_models::audit::is_network_error(&error), "{error}");
+    }
 }
+
