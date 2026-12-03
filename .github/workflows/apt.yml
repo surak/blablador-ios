@@ -1,0 +1,78 @@
+# The apt repository at https://surak.github.io/blablador-apt/ (repository surak/blablador-apt, served by GitHub
+# Pages): once the Desktop workflow has attached a release's Linux builds, they are packaged as .debs (bla and
+# blablador-desktop, amd64 and arm64) by scripts/apt-repo.sh, the metadata is signed, and the result is pushed.
+# Nothing is rebuilt: the packages hold the release's own programs.
+#
+# Needs: secret APT_SIGNING_KEY (the repository's private key, armored), variable APT_KEY_ID (its fingerprint),
+# secret APT_DEPLOY_KEY (an SSH deploy key with write access to surak/blablador-apt).
+name: Apt repository
+
+on:
+  workflow_run:
+    workflows: [Desktop]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to publish (vX.Y.Z)
+        required: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: apt-repository
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    # After a Desktop run for a published release, or by hand.
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release')
+    runs-on: ubuntu-24.04
+    env:
+      GH_TOKEN: ${{ github.token }}
+      APT_KEY_ID: ${{ vars.APT_KEY_ID }}
+    steps:
+      - name: Which release
+        id: release
+        run: |
+          tag="${{ inputs.tag }}"
+          [ -n "$tag" ] || tag="${{ github.event.workflow_run.head_branch }}"
+          case "$tag" in v[0-9]*) ;; *) echo "not a release tag: $tag"; exit 1 ;; esac
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ steps.release.outputs.tag }}
+          path: src
+      - uses: actions/checkout@v4
+        with:
+          repository: surak/blablador-apt
+          ssh-key: ${{ secrets.APT_DEPLOY_KEY }}
+          path: repo
+      - name: Tools and key
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends apt-utils dpkg-dev gnupg >/dev/null
+          echo "${{ secrets.APT_SIGNING_KEY }}" | gpg --batch --quiet --import
+      - name: Release builds
+        run: |
+          mkdir assets
+          gh release download "${{ steps.release.outputs.tag }}" -R "$GITHUB_REPOSITORY" -D assets \
+            -p "Blablador-${{ steps.release.outputs.version }}-linux-x86_64.tar.gz" \
+            -p "Blablador-${{ steps.release.outputs.version }}-linux-arm64.tar.gz"
+          # The same bytes the release lists in SHA256SUMS.txt.
+          gh release download "${{ steps.release.outputs.tag }}" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -D assets
+          (cd assets && grep -E "linux-(x86_64|arm64)\.tar\.gz$" SHA256SUMS.txt | grep -v -- "-bla-" | sha256sum -c -)
+      - name: Packages and metadata
+        run: src/scripts/apt-repo.sh "${{ steps.release.outputs.version }}" assets repo
+      - name: Publish
+        run: |
+          cd repo
+          git config user.name "Blablador release"
+          git config user.email "a.strube@fz-juelich.de"
+          git add -A
+          git commit -q -m "Blablador ${{ steps.release.outputs.version }}" || { echo "nothing new"; exit 0; }
+          git push -q origin HEAD
