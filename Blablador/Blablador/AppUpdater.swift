@@ -112,8 +112,24 @@ final class AppUpdater: ObservableObject {
     }
 
 #if os(macOS)
+    /// Homebrew, when the app was installed with `brew install --cask surak/tap/blablador`: the Caskroom keeps a
+    /// folder per installed version. Then brew updates it, so its records stay right (and `brew upgrade` stops
+    /// offering a version the app had already put in place by itself).
+    static var homebrew: String? {
+        for prefix in ["/opt/homebrew", "/usr/local"] {
+            let brew = "\(prefix)/bin/brew"
+            var folder: ObjCBool = false
+            if FileManager.default.isExecutableFile(atPath: brew),
+               FileManager.default.fileExists(atPath: "\(prefix)/Caskroom/blablador", isDirectory: &folder), folder.boolValue {
+                return brew
+            }
+        }
+        return nil
+    }
+
     /// Whether the app can replace itself where it is installed.
     var canInstall: Bool {
+        if available != nil, Self.homebrew != nil { return true }
         guard available?.macZip != nil, available?.checksums != nil else { return false }
         let bundle = Bundle.main.bundleURL
         return FileManager.default.isWritableFile(atPath: bundle.deletingLastPathComponent().path)
@@ -121,7 +137,12 @@ final class AppUpdater: ObservableObject {
     }
 
     /// Downloads the zip, checks it against SHA256SUMS.txt, swaps the app bundle after quitting and relaunches.
+    /// Installed with Homebrew, brew does the update instead.
     func install() async {
+        if let brew = Self.homebrew, let release = available {
+            await installWithHomebrew(brew, release)
+            return
+        }
         guard let release = available, let zipURL = release.macZip, let sumsURL = release.checksums else { return }
         state = .downloading
         do {
@@ -175,6 +196,53 @@ final class AppUpdater: ObservableObject {
               SecStaticCodeCheckValidity(candidate, SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSCheckNestedCode | kSecCSStrictValidate), requirement) == errSecSuccess else {
             throw UpdateError("The download isn't signed by Blablador's developer.")
         }
+    }
+
+    /// `brew upgrade` names the cask, so it upgrades even though the cask says the app updates itself (brew skips
+    /// such casks unless asked); `--greedy` makes sure of it. The app is then opened again from where brew put it.
+    private func installWithHomebrew(_ brew: String, _ release: Release) async {
+        state = .installing
+        let result: (status: Int32, output: String) = await Task.detached {
+            let process = Process()
+            process.executableURL = URL(fileURLWithPath: brew)
+            process.arguments = ["upgrade", "--cask", "--greedy", "surak/tap/blablador"]
+            var environment = ProcessInfo.processInfo.environment
+            environment["PATH"] = "\((brew as NSString).deletingLastPathComponent):/usr/bin:/bin:/usr/sbin:/sbin"
+            environment["HOMEBREW_NO_ENV_HINTS"] = "1"
+            process.environment = environment
+            let pipe = Pipe()
+            process.standardOutput = pipe
+            process.standardError = pipe
+            do { try process.run() } catch { return (-1, error.localizedDescription) }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            process.waitUntilExit()
+            return (process.terminationStatus, String(decoding: data, as: UTF8.self))
+        }.value
+        // What is installed now, read from the bundle on disk rather than from the running copy.
+        let plist = Bundle.main.bundleURL.appendingPathComponent("Contents/Info.plist")
+        let installed = NSDictionary(contentsOf: plist)?["CFBundleShortVersionString"] as? String ?? Self.currentVersion
+        guard result.status == 0, !Self.isNewer(release.version, than: installed) else {
+            let last = result.output.split(separator: "\n").suffix(2).joined(separator: " ")
+            state = .failed(result.status == 0
+                ? "Homebrew doesn't have \(release.version) yet. Try again in a while, or run: brew upgrade --cask surak/tap/blablador"
+                : "Homebrew couldn't update Blablador: \(last.isEmpty ? "brew failed" : last)")
+            return
+        }
+        do {
+            try reopen()
+        } catch {
+            state = .failed("Updated to \(installed). Quit Blablador and open it again to use it.")
+        }
+    }
+
+    /// Opens the app again once this copy has quit.
+    private func reopen() throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-c", "while kill -0 \(ProcessInfo.processInfo.processIdentifier) 2>/dev/null; do sleep 0.2; done; open \"$1\"",
+                             "updater", Bundle.main.bundleURL.path]
+        try process.run()
+        NSApp.terminate(nil)
     }
 
     private func relaunch(replacingWith newApp: URL, work: URL) throws {
@@ -289,7 +357,10 @@ struct UpdateBanner: View {
         if updater.canInstall {
             switch updater.state {
             case .downloading, .installing: ProgressView().controlSize(.small)
-            default: Button("Update") { Task { await updater.install() } }.buttonStyle(.borderedProminent)
+            default:
+                Button("Update") { Task { await updater.install() } }
+                    .buttonStyle(.borderedProminent)
+                    .help(AppUpdater.homebrew != nil ? "Updates with Homebrew (brew upgrade --cask surak/tap/blablador)" : "Downloads the new version and restarts Blablador")
             }
         } else {
             Button("Download") { openURL(release.page) }.buttonStyle(.borderedProminent)
