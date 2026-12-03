@@ -406,10 +406,11 @@ private struct TaskEditor: View {
     }
 }
 
-/// The icon for scheduled tasks: Blablador's logo with a small clock at the top right that glows in and out.
+/// The icon for scheduled tasks: Blablador's logo with a small clock at the top right that glows in and out a few times when it appears, then stays lit.
 struct ScheduleIcon: View {
     var size: CGFloat = 22
     @State private var glowing = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Image("Avatar")
@@ -426,7 +427,9 @@ struct ScheduleIcon: View {
                     .offset(x: size * 0.22, y: -size * 0.22)
             }
             .onAppear {
-                withAnimation(.easeInOut(duration: 1.6).repeatForever(autoreverses: true)) { glowing = true }
+                // Never repeatForever: it redraws the window every frame and drains the battery while idle.
+                if reduceMotion { glowing = true; return }
+                withAnimation(.easeInOut(duration: 1.6).repeatCount(3, autoreverses: true)) { glowing = true }
             }
             .accessibilityHidden(true)
     }
