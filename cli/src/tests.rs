@@ -519,3 +519,22 @@ fn handoff_reports_a_denial_and_falls_back_without_a_server() {
     assert!(crate::handoff::start(&old, "bla").is_none());
     assert!(crate::handoff::start("http://127.0.0.1:9", "bla").is_none());
 }
+
+#[test]
+fn drama_mp3_speech_decodes_to_mono_samples() {
+    // A quarter of a second of 440 Hz at 24 kHz, the rate Drama 3 speaks at (testdata/tone-24k.mp3, made with ffmpeg).
+    let (samples, rate) = voice::decode(include_bytes!("../testdata/tone-24k.mp3")).expect("decodes");
+    assert_eq!(rate, 24_000);
+    assert!((5_000..8_000).contains(&samples.len()), "{} samples", samples.len());
+    let loudest = samples.iter().fold(0f32, |m, s| m.max(s.abs()));
+    // ffmpeg's sine source plays at 1/8 of full scale.
+    assert!((0.1..0.15).contains(&loudest), "a tone at 1/8 volume, not silence: {loudest}");
+}
+
+#[test]
+fn https_is_set_up_without_a_bundled_list_of_authorities() {
+    // Debian's ureq has no bundled roots: unless bla asks for the system's verifier, the first https request aborts
+    // the program ("requires feature: platform-verifier"). Port 1 on this machine refuses, so this needs no network.
+    let agent = crate::http::agent(std::time::Duration::from_secs(2), Some(std::time::Duration::from_secs(2)));
+    assert!(agent.get("https://127.0.0.1:1/").call().is_err());
+}

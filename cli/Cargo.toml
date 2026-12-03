@@ -10,19 +10,29 @@ license = "MIT"
 blablador-models = { path = "../shared" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-ureq = { version = "2", features = ["json"] }
-keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
-directories = "5"
+ureq = { version = "3", features = ["json", "platform-verifier"] }
+keyring = "3"
+directories = "6"
 ctrlc = "3"
 rpassword = "7"
-ratatui = { version = "0.29", default-features = false, features = ["crossterm"] }
+ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 unicode-width = "0.2"
 aes-gcm = "0.10"
 rand = "0.8"
 base64 = "0.22"
-cpal = "0.15"
+cpal = "0.18"
 sha2 = "0.10"
-symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
+symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
+
+# Each system's own key store, asked for only on that system.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }
 
 [profile.release]
 opt-level = 3

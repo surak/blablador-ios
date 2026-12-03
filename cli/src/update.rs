@@ -45,19 +45,18 @@ pub fn current() -> &'static str {
 /// of the form `v1.2.3` counts as no answer, so a stray tag can never make everyone look out of date.
 pub fn latest() -> Option<String> {
     let url = format!("https://github.com/{REPO}/releases/latest");
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(5))
-        .timeout_read(Duration::from_secs(5))
-        .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
-        .redirects(0)
-        .build();
-    let response = match agent.head(&url).call() {
-        Ok(r) => r,
-        // The redirect is the answer; ureq hands a 3xx that was not followed over as a status error.
-        Err(ureq::Error::Status(300..=399, r)) => r,
-        Err(_) => return None,
-    };
-    let location = response.header("location")?;
+    // The redirect is the answer: with no redirects followed, ureq hands the 3xx back as it is.
+    let agent: ureq::Agent = crate::http::config()
+        .timeout_connect(Some(Duration::from_secs(5)))
+        .timeout_per_read(Some(Duration::from_secs(5)))
+        .max_redirects(0)
+        .build()
+        .into();
+    let response = agent.head(&url).call().ok()?;
+    if !response.status().is_redirection() {
+        return None;
+    }
+    let location = crate::http::header(&response, "location")?;
     let tag = location.rsplit('/').next()?;
     parse_version(tag)
 }
@@ -163,6 +162,12 @@ fn installer() -> Option<String> {
     installer_at(&exe_path())
 }
 
+/// Installed by the system's package manager, which also decides when it is updated.
+fn from_system_packages(path: &Path) -> bool {
+    let text = path.to_string_lossy();
+    ["/usr/bin/", "/usr/lib/", "/usr/libexec/", "/nix/store/", "/snap/"].iter().any(|m| text.starts_with(m))
+}
+
 fn installer_at(path: &Path) -> Option<String> {
     let text = path.to_string_lossy().replace('\\', "/");
     if text.contains(".app/Contents/Resources/") {
@@ -171,6 +176,14 @@ fn installer_at(path: &Path) -> Option<String> {
              brew upgrade --cask surak/tap/blablador"
                 .into(),
         );
+    }
+    // A system package (Debian's, or any distribution's): /usr belongs to the package manager.
+    if from_system_packages(path) {
+        return Some("This bla came with your system's packages, which update it: sudo apt upgrade (or your system's equivalent).".into());
+    }
+    // The Microsoft Store package: its folder is read-only and the Store updates it.
+    if text.contains("/WindowsApps/") {
+        return Some("This bla came with Blablador from the Microsoft Store, which updates it.".into());
     }
     for (marker, command) in [
         ("/Caskroom/", "brew upgrade --cask surak/tap/blablador"),
@@ -196,18 +209,14 @@ fn bare_name(version: &str, platform: &str) -> String {
 }
 
 fn download(url: &str) -> Result<Vec<u8>, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(10))
-        .timeout_read(Duration::from_secs(120))
-        .user_agent(concat!("bla/", env!("CARGO_PKG_VERSION")))
-        .build();
-    let response = agent.get(url).call().map_err(|e| match e {
-        ureq::Error::Status(404, _) => format!("{url}: not in this release (404)"),
-        ureq::Error::Status(code, _) => format!("{url}: HTTP {code}"),
+    let agent = crate::http::agent(Duration::from_secs(10), Some(Duration::from_secs(120)));
+    let response = crate::http::check(agent.get(url).call()).map_err(|e| match e {
+        crate::http::Failure::Status(404, _) => format!("{url}: not in this release (404)"),
+        crate::http::Failure::Status(code, _) => format!("{url}: HTTP {code}"),
         other => format!("{url}: {other}"),
     })?;
     let mut bytes = Vec::new();
-    response.into_reader().take(80 * 1024 * 1024).read_to_end(&mut bytes).map_err(|e| format!("{url}: {e}"))?;
+    crate::http::reader(response).take(80 * 1024 * 1024).read_to_end(&mut bytes).map_err(|e| format!("{url}: {e}"))?;
     Ok(bytes)
 }
 
@@ -431,6 +440,11 @@ fn hand_over() -> ! {
 /// The latest version, from the remembered answer while it is fresh and from GitHub otherwise. Used where waiting on
 /// the network would be rude (`bla -v`).
 pub fn latest_if_stale() -> Option<String> {
+    // A packaged bla does not look on GitHub by itself (at the start of a chat, in --version): its updates come with
+    // the system's, and distributions expect a program not to go online unasked. `bla update` still looks.
+    if from_system_packages(&exe_path()) {
+        return None;
+    }
     match remembered() {
         Some((when, tag)) if now().saturating_sub(when) < REMEMBER => Some(tag),
         _ => latest().inspect(|tag| remember(tag)),
@@ -676,11 +690,16 @@ mod tests {
             ("/usr/local/homebrew/bin/bla", "brew upgrade bla"),
             ("/Users/x/.cargo/bin/bla", "cargo install"),
             (r"C:\Users\x\.cargo\bin\bla.exe", "cargo install"),
+            (r"C:\Program Files\WindowsApps\Blablador_3.17.0.0_x64__abc\bla.exe", "Microsoft Store"),
+            ("/usr/bin/bla", "apt upgrade"),
+            ("/nix/store/abc-bla-3.17.0/bin/bla", "your system's packages"),
         ];
         for (path, expected) in cases {
             let said = installer_at(Path::new(path)).unwrap_or_else(|| panic!("{path} must be left alone"));
             assert!(said.contains(expected), "{path}: {said}");
         }
+        assert!(from_system_packages(Path::new("/usr/bin/bla")));
+        assert!(!from_system_packages(Path::new("/usr/local/bin/bla")));
         // A bla the install script put on the PATH is ours.
         for path in ["/usr/local/bin/bla", "/Applications/bla", r"C:\Users\x\AppData\Local\Programs\bla\bla.exe"] {
             assert_eq!(installer_at(Path::new(path)), None, "{path} may update itself");

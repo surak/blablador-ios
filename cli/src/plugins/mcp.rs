@@ -132,7 +132,7 @@ impl Server {
                 if !url.starts_with("https://") && !url.starts_with("http://localhost") && !url.starts_with("http://127.0.0.1") {
                     return Err(format!("{url}: use https (plain http only for localhost)"));
                 }
-                let agent = ureq::AgentBuilder::new().timeout_connect(Duration::from_secs(15)).timeout_read(CALL_TIMEOUT).build();
+                let agent = crate::http::agent(Duration::from_secs(15), Some(CALL_TIMEOUT));
                 Link::Http { url: url.clone(), headers: headers.clone(), session: Mutex::new(None), agent }
             }
         };
@@ -207,31 +207,31 @@ impl Server {
         let Link::Http { url, headers, session, agent } = &self.link else { return Ok(None) };
         let mut r = agent
             .post(url)
-            .set("Content-Type", "application/json")
-            .set("Accept", "application/json, text/event-stream")
-            .set("MCP-Protocol-Version", PROTOCOL_VERSION);
+            .header("Content-Type", "application/json")
+            .header("Accept", "application/json, text/event-stream")
+            .header("MCP-Protocol-Version", PROTOCOL_VERSION);
         for (k, v) in headers {
-            r = r.set(k, v);
+            r = r.header(k, v);
         }
         if let Some(id) = session.lock().unwrap().clone() {
-            r = r.set("Mcp-Session-Id", &id);
+            r = r.header("Mcp-Session-Id", &id);
         }
-        let response = match r.send_string(&message.to_string()) {
+        let response = match crate::http::check(r.send(message.to_string())) {
             Ok(r) => r,
-            Err(ureq::Error::Status(code, r)) => {
+            Err(crate::http::Failure::Status(code, r)) => {
                 if code == 404 {
                     *session.lock().unwrap() = None;
                 }
-                return Err(format!("{}: HTTP {code}: {}", self.name, util::clip(&r.into_string().unwrap_or_default(), 300)));
+                return Err(format!("{}: HTTP {code}: {}", self.name, util::clip(&crate::http::text(r).unwrap_or_default(), 300)));
             }
             Err(e) => return Err(format!("{}: {e}", self.name)),
         };
-        if let Some(id) = response.header("Mcp-Session-Id") {
-            *session.lock().unwrap() = Some(id.to_string());
+        if let Some(id) = crate::http::header(&response, "Mcp-Session-Id") {
+            *session.lock().unwrap() = Some(id);
         }
         let Some(id) = message["id"].as_u64() else { return Ok(None) };
-        let sse = response.header("Content-Type").is_some_and(|t| t.contains("text/event-stream"));
-        let body = response.into_string().map_err(|e| e.to_string())?;
+        let sse = crate::http::header(&response, "Content-Type").is_some_and(|t| t.contains("text/event-stream"));
+        let body = crate::http::text(response)?;
         if sse {
             return Ok(answer_in_sse(&body, id));
         }

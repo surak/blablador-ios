@@ -154,17 +154,15 @@ pub fn body(state: &str, questions: &[Question]) -> Value {
 /// Sends the decision; returns the answers by question id.
 pub fn ask(endpoint: &str, key: &str, state: &str, questions: &[Question]) -> Result<Value, String> {
     let url = format!("{}/systemone", endpoint.trim_end_matches('/'));
-    let response = ureq::post(&url)
-        .timeout(Duration::from_secs(90))
-        .set("Authorization", &format!("Bearer {key}"))
-        .send_json(body(state, questions));
-    match response {
+    let agent: ureq::Agent = crate::http::config().timeout_global(Some(Duration::from_secs(90))).build().into();
+    let response = agent.post(&url).header("Authorization", &format!("Bearer {key}")).send_json(body(state, questions));
+    match crate::http::check(response) {
         Ok(r) => {
-            let v: Value = r.into_json().map_err(|e| e.to_string())?;
+            let v: Value = crate::http::json(r)?;
             Ok(v["answers"].clone())
         }
-        Err(ureq::Error::Status(code, r)) => {
-            let text = r.into_string().unwrap_or_default();
+        Err(crate::http::Failure::Status(code, r)) => {
+            let text = crate::http::text(r).unwrap_or_default();
             Err(format!("Clef answered {code}: {}", text.chars().take(300).collect::<String>()))
         }
         Err(e) => Err(e.to_string()),

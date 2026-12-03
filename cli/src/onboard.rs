@@ -35,11 +35,11 @@ pub fn probe(endpoint: &str, key: &str, timeout: Duration) -> Result<Probe, Stri
         return Err("There is no key to try.".into());
     }
     let url = format!("{}/models", normalize(endpoint));
-    let agent = ureq::AgentBuilder::new().timeout(timeout).build();
-    let response = match agent.get(&url).set("Authorization", &format!("Bearer {key}")).call() {
+    let agent: ureq::Agent = crate::http::config().timeout_global(Some(timeout)).build().into();
+    let response = match crate::http::check(agent.get(&url).header("Authorization", &format!("Bearer {key}")).call()) {
         Ok(r) => r,
-        Err(ureq::Error::Status(code, r)) => {
-            let body = r.into_string().unwrap_or_default();
+        Err(crate::http::Failure::Status(code, r)) => {
+            let body = crate::http::text(r).unwrap_or_default();
             return Err(match code {
                 401 | 403 => "The endpoint refused this key. Make a new one and paste it again.".to_string(),
                 404 => format!("{url} is not an OpenAI-compatible endpoint (404). Check the address."),
@@ -48,7 +48,7 @@ pub fn probe(endpoint: &str, key: &str, timeout: Duration) -> Result<Probe, Stri
         }
         Err(e) => return Err(format!("Could not reach {url}: {e}")),
     };
-    let body: Value = response.into_json().map_err(|e| format!("The endpoint sent something unreadable: {e}"))?;
+    let body: Value = crate::http::json(response).map_err(|e| format!("The endpoint sent something unreadable: {e}"))?;
     let ids: Vec<String> = body["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(String::from)).collect();
     let chat: Vec<String> = ids.iter().filter(|id| is_chat(id)).cloned().collect();
     if chat.is_empty() {

@@ -239,8 +239,58 @@ jobs:
           name: windows${{ matrix.suffix }}-setup
           path: Blablador-*windows${{ matrix.suffix }}-setup.exe
 
+  msix:
+    # The Microsoft Store package: the app and bla for x64 and ARM64 in one Blablador-<version>-windows.msixupload,
+    # uploaded to Partner Center by hand. The Store signs it. Without the identity Partner Center gave the app
+    # (repository variables MSIX_NAME, MSIX_PUBLISHER, MSIX_PUBLISHER_NAME) nothing is built.
+    needs: [build, cli]
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    env:
+      MSIX_NAME: ${{ vars.MSIX_NAME }}
+      MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+      MSIX_PUBLISHER_NAME: ${{ vars.MSIX_PUBLISHER_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+        if: env.MSIX_NAME != ''
+      - uses: actions/download-artifact@v4
+        if: env.MSIX_NAME != ''
+        with:
+          path: parts
+          merge-multiple: true
+          pattern: '*windows-*'
+      - name: Pack and bundle
+        if: env.MSIX_NAME != ''
+        run: |
+          version=$(grep -m1 '^version' desktop/Cargo.toml | cut -d'"' -f2)
+          sdk=$(ls -d "/c/Program Files (x86)/Windows Kits/10/bin/10."*/x64 | sort -V | tail -1)
+          # Git Bash turns makeappx's /o, /d and /p switches into Windows paths ("O:/") unless told not to.
+          export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*' 
+          mkdir bundle
+          for pair in x64:windows-x86_64 arm64:windows-arm64; do
+            arch=${pair%%:*}; platform=${pair#*:}
+            dir=pkg-$arch
+            mkdir -p $dir
+            7z e -y parts/Blablador-$version-$platform.zip -o$dir Blablador.exe -r >/dev/null
+            7z e -y parts/Blablador-$version-bla-$platform.zip -o$dir bla.exe -r >/dev/null
+            cp -r desktop/windows/msix/Assets $dir/
+            sed -e "s|@NAME@|$MSIX_NAME|" -e "s|@PUBLISHER@|$MSIX_PUBLISHER|" -e "s|@PUBLISHER_NAME@|$MSIX_PUBLISHER_NAME|" \
+                -e "s|@VERSION@|$version.0|" -e "s|@ARCH@|$arch|" desktop/windows/msix/AppxManifest.xml > $dir/AppxManifest.xml
+            "$sdk/makeappx.exe" pack /o /d "$(cygpath -w $dir)" /p "$(cygpath -w bundle/Blablador-$version-$arch.msix)"
+          done
+          "$sdk/makeappx.exe" bundle /o /bv $version.0 /d "$(cygpath -w bundle)" /p "$(cygpath -w Blablador-$version-windows.msixbundle)"
+          # What Partner Center takes: the bundle in a zip named .msixupload.
+          7z a -tzip Blablador-$version-windows.msixupload Blablador-$version-windows.msixbundle >/dev/null
+      - uses: actions/upload-artifact@v4
+        if: env.MSIX_NAME != ''
+        with:
+          name: windows-msix
+          path: Blablador-*-windows.msixupload
+
   release:
-    needs: [build, cli, windows-setup]
+    needs: [build, cli, windows-setup, msix]
     if: github.event_name == 'release' || inputs.tag != ''
     runs-on: ubuntu-latest
     env:
