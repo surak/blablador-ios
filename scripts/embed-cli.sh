@@ -37,11 +37,25 @@ if [ ${#built} -eq 0 ]; then
   exit 0
 fi
 dest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/bla"
-rm -f "$dest"
-lipo -create "${built[@]}" -output "$dest"
-chmod 755 "$dest"
-if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
-  codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --options runtime --timestamp=none "$dest"
+# Xcode copies the shell-script bla over this file on every build, and this phase puts the real one back. When the
+# app is up to date Xcode does not sign it again, so bla must come back byte for byte as it was signed: a bla signed
+# anew has new bytes, and the app's seal no longer matches ("a sealed resource is missing or invalid" for
+# Resources/bla, the state every released app was in, whose updater then refused every update). So the program is
+# signed only when it changed, and the signed copy is kept and reused.
+cache="${DERIVED_FILE_DIR:-$TARGET_TEMP_DIR}/bla-embed"
+mkdir -p "$cache"
+lipo -create "${built[@]}" -output "$cache/unsigned.new"
+if [ -f "$cache/signed" ] && [ -f "$cache/unsigned" ] && cmp -s "$cache/unsigned.new" "$cache/unsigned"; then
+  rm -f "$cache/unsigned.new"
 else
-  codesign --force --sign - "$dest"
+  mv -f "$cache/unsigned.new" "$cache/unsigned"
+  cp "$cache/unsigned" "$cache/signed"
+  chmod 755 "$cache/signed"
+  if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+    codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --options runtime --timestamp=none "$cache/signed"
+  else
+    codesign --force --sign - "$cache/signed"
+  fi
 fi
+rm -f "$dest"
+cp -p "$cache/signed" "$dest"

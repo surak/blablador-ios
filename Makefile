@@ -287,6 +287,8 @@ release-app:
 		-destination 'generic/platform=macOS' ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO \
 		-derivedDataPath $(DD_RELEASE) build
 	@file $(REL_APP)/Contents/Resources/bla || true
+	@# An app whose seal is broken cannot update itself: its updater refuses the download. Never ship one.
+	codesign --verify --strict --deep $(REL_APP)
 
 release-mac: release-app dmg zip
 
