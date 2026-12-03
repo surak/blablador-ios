@@ -304,6 +304,8 @@ struct State {
     hits: Hits,
     stop: bool,
     dirty: bool,
+    /// Commands that run at once instead of waiting in the queue (`/yolo`).
+    now: Option<crate::plugin::Immediate>,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -334,6 +336,7 @@ impl State {
             question: None,
             selected_button: 0,
             commands: Vec::new(),
+            now: None,
             suggestion: 0,
             picker: None,
             accept_empty: false,
@@ -446,6 +449,7 @@ impl Screen {
             question: None,
             selected_button: 0,
             commands: Vec::new(),
+            now: None,
             suggestion: 0,
             picker: None,
             accept_empty: false,
@@ -488,6 +492,11 @@ impl Screen {
             s.info.effort = effort.unwrap_or_default().to_string();
             s.info.cwd = cwd.to_string();
         });
+    }
+
+    /// The commands that run at once, also while an answer is being written.
+    pub fn set_immediate(&self, now: crate::plugin::Immediate) {
+        self.state.lock().unwrap().now = Some(now);
     }
 
     pub fn set_commands(&self, commands: Vec<(String, String)>) {
@@ -1725,6 +1734,24 @@ fn scroll(s: &mut State, by: isize) {
     s.top = if top >= max_top { None } else { Some(top) };
 }
 
+/// While an answer is being written, a command that only changes a setting runs at once instead of waiting in the
+/// queue behind that answer: `/yolo`, typed because the model keeps asking, takes effect before its next question.
+/// (While a question is on the screen the keys answer it, so there is none to answer here.) Whether it ran.
+fn run_now(s: &mut State, text: &str) -> bool {
+    if !s.busy {
+        return false;
+    }
+    let Some(command) = text.trim().strip_prefix('/') else { return false };
+    let (name, args) = command.split_once(char::is_whitespace).unwrap_or((command, ""));
+    let Some(now) = s.now.clone() else { return false };
+    let Some(result) = now(name, args.trim()) else { return false };
+    match result {
+        Ok(said) => s.toast(said),
+        Err(why) => s.toast(why),
+    }
+    true
+}
+
 fn answer(s: &mut State, a: Approval) {
     if let Some(q) = s.question.take() {
         let _ = q.answer.send(a);
@@ -1908,6 +1935,9 @@ fn key(s: &mut State, k: KeyEvent, lines: &Sender<Option<String>>, cancel: &Atom
             let complete = s.input_text() == format!("/{name}");
             if complete && k.code == KeyCode::Enter {
                 s.set_input("");
+                if run_now(s, &format!("/{name}")) {
+                    return;
+                }
                 let _ = lines.send(Some(format!("/{name}")));
                 if s.busy {
                     s.queued.push(format!("/{name}"));
@@ -1939,6 +1969,10 @@ fn key(s: &mut State, k: KeyEvent, lines: &Sender<Option<String>>, cancel: &Atom
                     s.top = None;
                     let _ = lines.send(Some(steer));
                 }
+                return;
+            }
+            if run_now(s, &text) {
+                s.top = None;
                 return;
             }
             if s.busy {
@@ -2505,6 +2539,33 @@ mod tests {
         assert_eq!((s.cursor, s.input_anchor), (9, None));
         s.input_anchor = Some(9);
         assert_eq!(input_selection(&s), None, "an empty selection is no selection");
+    }
+
+    #[test]
+    fn yolo_during_an_answer_runs_at_once() {
+        let (tx, rx) = channel();
+        let cancel = AtomicBool::new(false);
+        let mut s = State::empty();
+        s.busy = true;
+        let ran = Arc::new(Mutex::new(Vec::new()));
+        let seen = ran.clone();
+        s.now = Some(Arc::new(move |name: &str, args: &str| {
+            seen.lock().unwrap().push(format!("{name}|{args}"));
+            (name == "yolo" || name == "mode").then(|| Ok(format!("{name} now")))
+        }));
+        s.set_input("/yolo");
+        s.hide_suggestions = true;
+        key(&mut s, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx, &cancel);
+        assert_eq!(*ran.lock().unwrap(), ["yolo|"]);
+        assert!(s.queued.is_empty(), "not queued behind the answer");
+        assert!(rx.try_recv().is_err(), "not sent to the chat loop either");
+        // Arguments go along; an ordinary message still waits for the answer to end.
+        s.set_input("/mode careful");
+        key(&mut s, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx, &cancel);
+        assert_eq!(ran.lock().unwrap().last().unwrap(), "mode|careful");
+        s.set_input("and then the tests");
+        key(&mut s, KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE), &tx, &cancel);
+        assert_eq!(s.queued, ["and then the tests"]);
     }
 
     #[test]

@@ -620,6 +620,7 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
         Ok(s) => s,
         Err(e) => fail(&e),
     };
+    screen.set_immediate(agent.host.immediate());
     agent.start();
     let cwd = util::display_path(&util::home(), &agent.session.cwd);
     let mut lines = vec![

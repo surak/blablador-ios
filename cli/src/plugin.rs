@@ -166,8 +166,16 @@ pub trait Plugin: Send + Sync {
     fn command(&self, _ctx: &Ctx, _name: &str, _args: &str, _messages: &mut Vec<Message>) -> Option<Result<CommandResult, String>> {
         None
     }
+    /// Handles `/name args` at once, even while an answer is being written, for a command that only changes a setting
+    /// (`/yolo`): queued behind the answer it is meant to change, it would come too late. What to tell the user.
+    fn command_now(&self, _name: &str, _args: &str) -> Option<Result<String, String>> {
+        None
+    }
     fn session_end(&self, _session: &Session) {}
 }
+
+/// Runs a command at once from another thread (the chat window's), when a plugin takes it that way.
+pub type Immediate = Arc<dyn Fn(&str, &str) -> Option<Result<String, String>> + Send + Sync>;
 
 pub struct Host {
     pub plugins: Vec<Arc<dyn Plugin>>,
@@ -293,6 +301,12 @@ impl Host {
 
     pub fn command(&self, ctx: &Ctx, name: &str, args: &str, messages: &mut Vec<Message>) -> Option<Result<CommandResult, String>> {
         self.plugins.iter().find_map(|p| p.command(ctx, name, args, messages))
+    }
+
+    /// The commands that run at once, for the chat window to call while the chat loop is busy with an answer.
+    pub fn immediate(&self) -> Immediate {
+        let plugins = self.plugins.clone();
+        Arc::new(move |name: &str, args: &str| plugins.iter().find_map(|p| p.command_now(name, args)))
     }
 
     pub fn session_end(&self, session: &Session) {

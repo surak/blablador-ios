@@ -593,6 +593,16 @@ impl Plugin for Permissions {
     fn command(&self, _ctx: &Ctx, name: &str, args: &str, _messages: &mut Vec<Message>) -> Option<Result<CommandResult, String>> {
         self.switch(name, args)
     }
+
+    /// `/yolo`, `/safe` and `/mode` take effect at once, also in the middle of an answer: `/yolo` is typed because the
+    /// model keeps asking, and must not wait until the answer is over.
+    fn command_now(&self, name: &str, args: &str) -> Option<Result<String, String>> {
+        self.switch(name, args).map(|r| {
+            r.map(|said| match said {
+                CommandResult::Output(text) | CommandResult::Prompt(text) => text,
+            })
+        })
+    }
 }
 
 impl Permissions {
