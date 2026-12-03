@@ -215,6 +215,9 @@ pub fn run(mut command: Command, input: &[u8], timeout: Duration, cancel: &Atomi
     for name in SECRET_ENV {
         command.env_remove(name);
     }
+    // No pager and no password prompt: either would open /dev/tty and draw over bla's screen, then wait for a key
+    // nobody can send. A command that needs a password fails and says so instead.
+    command.env("PAGER", "cat").env("GIT_PAGER", "cat").env("GIT_TERMINAL_PROMPT", "0").env("SYSTEMD_PAGER", "");
     // Its own process group, so a timeout or Ctrl-C stops what it started in the background too.
     #[cfg(unix)]
     {

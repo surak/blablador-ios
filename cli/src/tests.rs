@@ -538,3 +538,12 @@ fn https_is_set_up_without_a_bundled_list_of_authorities() {
     let agent = crate::http::agent(std::time::Duration::from_secs(2), Some(std::time::Duration::from_secs(2)));
     assert!(agent.get("https://127.0.0.1:1/").call().is_err());
 }
+
+#[test]
+fn commands_get_no_pager_and_no_password_prompt() {
+    // Either would open /dev/tty and draw over the chat screen, then wait for a key nobody can send.
+    let mut command = std::process::Command::new("sh");
+    command.args(["-c", "echo \"$PAGER|$GIT_PAGER|$GIT_TERMINAL_PROMPT\""]);
+    let done = crate::util::run(command, &[], std::time::Duration::from_secs(10), &std::sync::atomic::AtomicBool::new(false)).unwrap();
+    assert_eq!(String::from_utf8_lossy(&done.stdout).trim(), "cat|cat|0");
+}

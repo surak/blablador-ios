@@ -13,7 +13,8 @@ use crate::plugin::ToolOutput;
 use crate::price;
 use crate::ui::{Approval, Ui};
 use ratatui::crossterm::event::{
-    self, DisableBracketedPaste, DisableMouseCapture, EnableBracketedPaste, EnableMouseCapture, Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers,
+    self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event, KeyCode,
+    KeyEvent, KeyEventKind, KeyModifiers,
     KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
@@ -304,6 +305,8 @@ struct State {
     hits: Hits,
     stop: bool,
     dirty: bool,
+    /// Draw everything again from a cleared screen (Ctrl-L, focus back): something else wrote on the terminal.
+    repaint: bool,
     /// Commands that run at once instead of waiting in the queue (`/yolo`).
     now: Option<crate::plugin::Immediate>,
 }
@@ -352,6 +355,7 @@ impl State {
             voice: None,
             hits: Hits::default(),
             stop: false,
+            repaint: false,
             dirty: true,
         }
     }
@@ -411,7 +415,7 @@ pub struct Screen {
 
 fn restore() {
     let mut out = std::io::stdout();
-    let _ = execute!(out, PopKeyboardEnhancementFlags, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen, cursor::Show);
+    let _ = execute!(out, PopKeyboardEnhancementFlags, DisableFocusChange, DisableBracketedPaste, DisableMouseCapture, LeaveAlternateScreen, cursor::Show);
     let _ = terminal::disable_raw_mode();
 }
 
@@ -423,7 +427,7 @@ impl Screen {
             .unwrap_or_default();
         terminal::enable_raw_mode().map_err(|e| format!("terminal: {e}"))?;
         let mut out = std::io::stdout();
-        execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste).map_err(|e| format!("terminal: {e}"))?;
+        execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange).map_err(|e| format!("terminal: {e}"))?;
         // Shift-Enter for a new line where the terminal can tell it apart.
         if terminal::supports_keyboard_enhancement().unwrap_or(false) {
             let _ = execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
@@ -465,6 +469,7 @@ impl Screen {
             voice: None,
             hits: Hits::default(),
             stop: false,
+            repaint: false,
             dirty: true,
         }));
         let (send, lines) = channel();
@@ -648,7 +653,7 @@ impl Suspend<'_> {
         self.resumed = true;
         let _ = terminal::enable_raw_mode();
         let mut out = std::io::stdout();
-        let _ = execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste);
+        let _ = execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange);
         if terminal::supports_keyboard_enhancement().unwrap_or(false) {
             let _ = execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
         }
@@ -1989,7 +1994,10 @@ fn key(s: &mut State, k: KeyEvent, lines: &Sender<Option<String>>, cancel: &Atom
                 item.cache = None;
             }
         }
-        KeyCode::Char('l') if ctrl => s.top = None,
+        KeyCode::Char('l') if ctrl => {
+            s.top = None;
+            s.repaint = true;
+        }
         KeyCode::Char('a') if ctrl => s.cursor = line_start(s),
         KeyCode::Char('e') if ctrl => s.cursor = line_end(s),
         KeyCode::Char('u') if ctrl => {
@@ -2305,6 +2313,9 @@ fn mouse(s: &mut State, m: MouseEvent, lines: &Sender<Option<String>>) {
     }
 }
 
+/// How often the whole screen is drawn afresh, whatever happened (see `repaint`).
+const REPAINT_EVERY: Duration = Duration::from_secs(20);
+
 /// The screen's thread: draws and handles keys and the mouse until the main thread closes it.
 fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<AtomicBool>) {
     let backend = ratatui::backend::CrosstermBackend::new(std::io::stdout());
@@ -2315,6 +2326,7 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
     };
     let _ = terminal.clear();
     let started = Instant::now();
+    let mut repainted = Instant::now();
     let mut last_tick = usize::MAX;
     let mut was_blinking = false;
     // What audits are doing goes into the transcript as it happens, once this chat asked with /audit: read once a second.
@@ -2352,6 +2364,17 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                 s.toast = None;
                 s.dirty = true;
             }
+            // The screen is drawn as changes against what was drawn before. Anything that writes on the terminal behind
+            // bla's back (a program run by a command that opens /dev/tty, a terminal that drops the alternate screen)
+            // makes those changes land on a screen that is not there: a blank screen with the status line adrift.
+            // So now and then, and on Ctrl-L or when the window gets the focus back, everything is drawn afresh.
+            if s.repaint || repainted.elapsed() > REPAINT_EVERY {
+                s.repaint = false;
+                repainted = Instant::now();
+                let _ = execute!(std::io::stdout(), EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange);
+                let _ = terminal.clear();
+                s.dirty = true;
+            }
             let animating = s.busy || s.items.iter().any(|i| !i.done);
             // The logo blinks even while nothing else on the screen changes.
             let blink = blinking(tick);
@@ -2379,7 +2402,9 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                 }
                 Ok(Event::Resize(..)) => {
                     let _ = terminal.autoresize();
+                    s.repaint = true;
                 }
+                Ok(Event::FocusGained) => s.repaint = true,
                 _ => {}
             }
             if !event::poll(Duration::ZERO).unwrap_or(false) {
@@ -2539,6 +2564,15 @@ mod tests {
         assert_eq!((s.cursor, s.input_anchor), (9, None));
         s.input_anchor = Some(9);
         assert_eq!(input_selection(&s), None, "an empty selection is no selection");
+    }
+
+    #[test]
+    fn ctrl_l_draws_everything_again() {
+        let (tx, _rx) = channel();
+        let cancel = AtomicBool::new(false);
+        let mut s = State::empty();
+        key(&mut s, KeyEvent::new(KeyCode::Char('l'), KeyModifiers::CONTROL), &tx, &cancel);
+        assert!(s.repaint && s.top.is_none());
     }
 
     #[test]
