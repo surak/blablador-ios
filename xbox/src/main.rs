@@ -12,7 +12,7 @@ mod chat;
 
 use chat::Chat;
 use std::cell::RefCell;
-use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use windows::core::{implement, Interface, Result, HSTRING};
 use windows::ApplicationModel::Core::{CoreApplication, CoreApplicationView, IFrameworkView, IFrameworkViewSource, IFrameworkViewSource_Impl, IFrameworkView_Impl};
 use windows::Foundation::TypedEventHandler;
@@ -98,11 +98,11 @@ fn key(code: i32) -> Option<egui::Key> {
     })
 }
 
-fn listen(window: &CoreWindow, input: &Rc<RefCell<Input>>) -> Result<()> {
+fn listen(window: &CoreWindow, input: &Arc<Mutex<Input>>) -> Result<()> {
     let i = input.clone();
     window.PointerMoved(&TypedEventHandler::new(move |_, args: Ref<PointerEventArgs>| {
         if let Some(pos) = args.as_ref().and_then(pointer_pos) {
-            let mut i = i.borrow_mut();
+            let mut i = i.lock().unwrap();
             i.pointer = Some(pos);
             i.events.push(egui::Event::PointerMoved(pos));
         }
@@ -112,7 +112,7 @@ fn listen(window: &CoreWindow, input: &Rc<RefCell<Input>>) -> Result<()> {
         let i = input.clone();
         let handler = TypedEventHandler::new(move |_, args: Ref<PointerEventArgs>| {
             if let Some(pos) = args.as_ref().and_then(pointer_pos) {
-                i.borrow_mut().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
+                i.lock().unwrap().events.push(egui::Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Default::default() });
             }
             Ok(())
         });
@@ -125,7 +125,7 @@ fn listen(window: &CoreWindow, input: &Rc<RefCell<Input>>) -> Result<()> {
     let i = input.clone();
     window.PointerWheelChanged(&TypedEventHandler::new(move |_, args: Ref<PointerEventArgs>| {
         if let Some(delta) = args.as_ref().and_then(|a| a.CurrentPoint().ok()?.Properties().ok()?.MouseWheelDelta().ok()) {
-            i.borrow_mut().events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, delta as f32 / 2.0), modifiers: Default::default(), phase: egui::TouchPhase::Move });
+            i.lock().unwrap().events.push(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, delta as f32 / 2.0), modifiers: Default::default(), phase: egui::TouchPhase::Move });
         }
         Ok(())
     }))?;
@@ -133,7 +133,7 @@ fn listen(window: &CoreWindow, input: &Rc<RefCell<Input>>) -> Result<()> {
     window.CharacterReceived(&TypedEventHandler::new(move |_, args: Ref<CharacterReceivedEventArgs>| {
         if let Some(c) = args.as_ref().and_then(|a| a.KeyCode().ok()).and_then(char::from_u32) {
             if !c.is_control() {
-                i.borrow_mut().events.push(egui::Event::Text(c.to_string()));
+                i.lock().unwrap().events.push(egui::Event::Text(c.to_string()));
             }
         }
         Ok(())
@@ -141,7 +141,7 @@ fn listen(window: &CoreWindow, input: &Rc<RefCell<Input>>) -> Result<()> {
     let i = input.clone();
     window.KeyDown(&TypedEventHandler::new(move |_, args: Ref<KeyEventArgs>| {
         if let Some(k) = args.as_ref().and_then(|a| a.VirtualKey().ok()).and_then(|v| key(v.0)) {
-            i.borrow_mut().events.push(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
+            i.lock().unwrap().events.push(egui::Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Default::default() });
         }
         Ok(())
     }))?;
@@ -208,7 +208,7 @@ fn run(window: CoreWindow) -> Result<()> {
     if let Ok(view) = ApplicationView::GetForCurrentView() {
         let _ = view.SetDesiredBoundsMode(ApplicationViewBoundsMode::UseCoreWindow);
     }
-    let input = Rc::new(RefCell::new(Input::default()));
+    let input = Arc::new(Mutex::new(Input::default()));
     listen(&window, &input)?;
     window.Activate()?;
 
@@ -237,7 +237,7 @@ fn run(window: CoreWindow) -> Result<()> {
         }
         let s = scale();
         gpu.resize(physical(s))?;
-        let events = std::mem::take(&mut input.borrow_mut().events);
+        let events = std::mem::take(&mut input.lock().unwrap().events);
         let raw = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, bounds())),
             events,
