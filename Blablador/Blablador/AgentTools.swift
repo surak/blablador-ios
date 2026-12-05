@@ -24,7 +24,7 @@ enum AgentTools {
 
     static func systemPrompt(workspace: URL) -> String {
         """
-        You are a coding agent working in the folder \(workspace.path). Use the tools to inspect and change files and run commands; \
+        You are a coding agent working in the folder \(workspace.path). Use the tools to inspect and change files and run commands; a path outside this folder (absolute, or starting with ~) works too: use it when the task needs it and the user is asked first; \
         paths are relative to that folder. Work step by step: look at the relevant files before changing them, make focused edits \
         with edit_file (exact text replacement) and use write_file only for new files or full rewrites. After changes, build or test \
         with run_command when possible and fix what fails. The user approves each shell command. When done, summarize what you \
@@ -89,8 +89,10 @@ enum AgentTools {
     }
 
     /// Runs a file tool (everything except run_command) and returns its output for the model.
-    static func run(_ tool: String, _ arguments: [String: Any], in root: URL) throws -> String {
+    /// `outside` lets a path leave the workspace: the user has said yes to that (`ChatStore.runAgentTool`).
+    static func run(_ tool: String, _ arguments: [String: Any], in root: URL, outside: Bool = false) throws -> String {
         let path = arguments["path"] as? String ?? "."
+        func resolve(_ path: String, in root: URL) throws -> URL { try AgentTools.resolve(path, in: root, outside: outside) }
         switch tool {
         case "list_files":
             return try list(resolve(path, in: root), root: root, recursive: arguments["recursive"] as? Bool ?? false)
@@ -117,21 +119,40 @@ enum AgentTools {
 
     /// Refuses writes into .git: hooks there run on the next git command the user approves.
     static func writable(_ url: URL, in root: URL) throws -> URL {
-        if relative(url, to: root).split(separator: "/").contains(".git") {
+        if url.standardizedFileURL.resolvingSymlinksInPath().pathComponents.contains(".git") {
             throw ToolError(message: "Changing files inside .git isn't allowed.")
         }
         return url
     }
 
-    /// Resolves a workspace-relative path and refuses anything outside the workspace.
-    static func resolve(_ path: String, in root: URL) throws -> URL {
-        let base = root.standardizedFileURL.resolvingSymlinksInPath()
-        let candidate = (path.hasPrefix("/") ? URL(fileURLWithPath: path) : base.appendingPathComponent(path))
-            .standardizedFileURL.resolvingSymlinksInPath()
-        guard candidate.path == base.path || candidate.path.hasPrefix(base.path + "/") else {
+    /// Resolves a workspace-relative path (`~` is the home folder) and refuses anything outside the workspace,
+    /// unless `outside` says the user allowed it.
+    static func resolve(_ path: String, in root: URL, outside: Bool = false) throws -> URL {
+        let candidate = target(path, in: root)
+        guard outside || isInside(candidate, root) else {
             throw ToolError(message: "\(path) is outside the workspace.")
         }
         return candidate
+    }
+
+    /// Where a path points, following symlinks, wherever that is.
+    static func target(_ path: String, in root: URL) -> URL {
+        let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        let expanded = (path as NSString).expandingTildeInPath
+        return (expanded.hasPrefix("/") ? URL(fileURLWithPath: expanded) : base.appendingPathComponent(expanded))
+            .standardizedFileURL.resolvingSymlinksInPath()
+    }
+
+    static func isInside(_ url: URL, _ root: URL) -> Bool {
+        let base = root.standardizedFileURL.resolvingSymlinksInPath().path
+        return url.path == base || url.path.hasPrefix(base + "/")
+    }
+
+    /// The file tools whose `path` may point outside the workspace once the user allows it.
+    static func leavesWorkspace(_ tool: String, _ arguments: [String: Any], in root: URL) -> URL? {
+        guard ["list_files", "read_file", "search_files", "write_file", "edit_file"].contains(tool) else { return nil }
+        let url = target(arguments["path"] as? String ?? ".", in: root)
+        return isInside(url, root) ? nil : url
     }
 
     private static func relative(_ url: URL, to root: URL) -> String {

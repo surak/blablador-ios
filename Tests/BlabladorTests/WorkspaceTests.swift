@@ -1,0 +1,24 @@
+import XCTest
+@testable import BlabladorCore
+
+/// Agent file tools stay in their folder unless the user allows a path outside it.
+final class WorkspaceTests: XCTestCase {
+    func testOutsidePathsNeedPermission() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent("ws-\(UUID().uuidString)")
+        let other = FileManager.default.temporaryDirectory.appendingPathComponent("other-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root); try? FileManager.default.removeItem(at: other) }
+        let file = other.appendingPathComponent("note.txt")
+        try "hello".write(to: file, atomically: true, encoding: .utf8)
+
+        XCTAssertNil(AgentTools.leavesWorkspace("read_file", ["path": "a.txt"], in: root))
+        XCTAssertNotNil(AgentTools.leavesWorkspace("read_file", ["path": file.path], in: root))
+        XCTAssertNotNil(AgentTools.leavesWorkspace("list_files", ["path": "~"], in: root))
+        XCTAssertNil(AgentTools.leavesWorkspace("run_command", ["path": "/"], in: root))
+
+        XCTAssertThrowsError(try AgentTools.run("read_file", ["path": file.path], in: root))
+        XCTAssertTrue(try AgentTools.run("read_file", ["path": file.path], in: root, outside: true).contains("hello"))
+        XCTAssertThrowsError(try AgentTools.run("write_file", ["path": other.appendingPathComponent(".git/hooks/x").path, "content": "x"], in: root, outside: true))
+    }
+}

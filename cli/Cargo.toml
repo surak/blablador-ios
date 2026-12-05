@@ -1,6 +1,6 @@
 [package]
 name = "bla"
-version = "3.17.2"
+version = "3.18.0"
 edition = "2021"
 rust-version = "1.80"
 description = "Blablador on the command line: a small, fast coding agent where everything is a plugin"
@@ -23,6 +23,8 @@ base64 = "0.22"
 cpal = "0.18"
 sha2 = "0.10"
 symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
+ignore = "0.4"
+regex = "1"
 
 # Each system's own key store, asked for only on that system.
 [target.'cfg(target_os = "macos")'.dependencies]

@@ -10,7 +10,7 @@ bla -c                               # continue the last session in this folder
 ```
 
 It starts in under 10 ms, is a single 2–3 MB binary with no runtime, and uses no `unsafe` code. Like
-[pi](https://pi.dev) it starts small: four tools (read, write, edit, bash) and a short system prompt.
+[pi](https://pi.dev) it starts small: six tools (read, write, edit, bash, glob, grep) and a short system prompt.
 Like [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness), everything else is a plugin,
 the model provider and those four tools included. From the coding agents people already use
 it takes permission rules and modes, hooks, AGENTS.md instruction files, skills, `@file` and print/JSON modes;
@@ -269,7 +269,7 @@ Everything lives in `~/.bla` (or `BLA_HOME`): `settings.json`, `sessions/`, `ski
 | Plugin | |
 |---|---|
 | openai | the model provider: streaming chat completions with tools, for any OpenAI-compatible endpoint |
-| core-tools | read, write, edit, bash |
+| core-tools | read, write, edit, bash, glob, grep |
 | context | `AGENTS.md` (or another agent's instruction file of the same kind) from `~/.bla` and every folder from the project root down, the git branch, `@file` |
 | permissions | rules and modes, `/mode` |
 | hooks | shell hooks in the common agent hook format |

@@ -306,14 +306,15 @@ impl Agent {
         let mut outputs: Vec<Option<ToolOutput>> = vec![None; calls.len()];
         let mut jobs: Vec<Job> = Vec::new();
         for (index, call) in calls.iter().enumerate() {
-            let Some(tool) = self.host.tool(&call.name).cloned() else {
-                outputs[index] = Some(ToolOutput::err(format!("There is no tool called {}.", call.name)));
+            let Some(tool) = find_tool(self.host.tools(), &call.name) else {
+                let names: Vec<&str> = self.host.tools().iter().map(|t| t.name()).collect();
+                outputs[index] = Some(ToolOutput::err(format!("There is no tool called {}. The tools are: {}.", call.name, names.join(", "))));
                 continue;
             };
-            let mut args: Value = match serde_json::from_str(if call.arguments.trim().is_empty() { "{}" } else { &call.arguments }) {
+            let mut args: Value = match parse_arguments(&call.arguments) {
                 Ok(v) => v,
                 Err(e) => {
-                    outputs[index] = Some(ToolOutput::err(format!("The arguments are not valid JSON ({e}). Send them again as a JSON object.")));
+                    outputs[index] = Some(ToolOutput::err(format!("The arguments are not valid JSON ({e}). Send them again as one JSON object, with quotes and newlines inside strings escaped.")));
                     continue;
                 }
             };
@@ -446,5 +447,77 @@ mod prefix_tests {
         assert_eq!(super::command_prefix("git push origin main"), "git push origin main");
         assert_eq!(super::command_prefix("python3 script.py"), "python3 script.py");
         assert_eq!(super::command_prefix("npm run build"), "npm run");
+    }
+}
+
+/// The tool a model meant: open models write `Read`, `functions.read`, `default_api:read` or Claude
+/// Code's names (`str_replace`, `Bash`) as often as the exact one.
+pub fn find_tool(tools: &[Arc<dyn Tool>], name: &str) -> Option<Arc<dyn Tool>> {
+    let bare = name.trim().rsplit(['.', ':', '/']).next().unwrap_or(name).trim();
+    let exact = |n: &str| tools.iter().find(|t| t.name() == n).cloned();
+    let folded = |n: &str| tools.iter().find(|t| t.name().eq_ignore_ascii_case(n)).cloned();
+    let alias = match bare.to_ascii_lowercase().as_str() {
+        "str_replace" | "str_replace_editor" | "multiedit" | "edit_file" | "replace" => "edit",
+        "read_file" | "view" | "cat" | "open" => "read",
+        "write_file" | "create_file" | "create" => "write",
+        "shell" | "run" | "run_command" | "execute" | "terminal" | "exec" => "bash",
+        "search" | "rg" | "ripgrep" | "search_files" | "grep_search" => "grep",
+        "find" | "find_files" | "list_files" | "ls" => "glob",
+        "todowrite" | "todo_write" | "todo" => "update_plan",
+        "websearch" => "web_search",
+        "webfetch" | "fetch" => "read_page",
+        _ => "",
+    };
+    exact(name).or_else(|| exact(bare)).or_else(|| folded(bare)).or_else(|| if alias.is_empty() { None } else { exact(alias) })
+}
+
+/// Tool arguments as a JSON object, forgiving what open models get wrong: an empty string, a code
+/// fence around the JSON, text after it, or the object sent as a JSON string.
+pub fn parse_arguments(raw: &str) -> Result<Value, String> {
+    let text = raw.trim();
+    if text.is_empty() {
+        return Ok(Value::Object(Default::default()));
+    }
+    let first_err = match serde_json::from_str::<Value>(text) {
+        Ok(Value::String(inner)) => return parse_arguments(&inner),
+        Ok(v @ Value::Object(_)) => return Ok(v),
+        Ok(other) => return Err(format!("expected an object, got {other}")),
+        Err(e) => e.to_string(),
+    };
+    let unfenced = text.trim_start_matches("```json").trim_start_matches("```").trim_end_matches("```").trim();
+    if let Some(start) = unfenced.find('{') {
+        // The first complete object: anything the model wrote after it is dropped.
+        let mut stream = serde_json::Deserializer::from_str(&unfenced[start..]).into_iter::<Value>();
+        if let Some(Ok(v @ Value::Object(_))) = stream.next() {
+            return Ok(v);
+        }
+    }
+    Err(first_err)
+}
+
+#[cfg(test)]
+mod forgiving_tests {
+    use super::*;
+    use crate::plugin::Plugin;
+
+    #[test]
+    fn arguments_are_repaired() {
+        assert_eq!(parse_arguments("").unwrap(), serde_json::json!({}));
+        assert_eq!(parse_arguments(r#"{"a":1}"#).unwrap()["a"], 1);
+        assert_eq!(parse_arguments("```json\n{\"a\":1}\n```").unwrap()["a"], 1);
+        assert_eq!(parse_arguments(r#"{"a":1} and then"#).unwrap()["a"], 1);
+        assert_eq!(parse_arguments(r#""{\"a\":1}""#).unwrap()["a"], 1);
+        assert!(parse_arguments("{broken").is_err());
+    }
+
+    #[test]
+    fn tool_names_are_forgiven() {
+        let tools = crate::plugins::core_tools::CoreTools::new().tools();
+        let name = |n: &str| find_tool(&tools, n).map(|t| t.name().to_string());
+        assert_eq!(name("Read").as_deref(), Some("read"));
+        assert_eq!(name("functions.bash").as_deref(), Some("bash"));
+        assert_eq!(name("str_replace").as_deref(), Some("edit"));
+        assert_eq!(name("Grep").as_deref(), Some("grep"));
+        assert_eq!(name("nonsense"), None);
     }
 }

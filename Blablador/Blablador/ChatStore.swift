@@ -734,7 +734,8 @@ final class ChatStore: ObservableObject {
 
     /// Puts a file back to its state before (undo) or after (redo) a change, if nobody changed it since.
     static func apply(_ change: FileChange, undo: Bool, in folder: URL) throws {
-        let url = try AgentTools.writable(AgentTools.resolve(change.path, in: folder), in: folder)
+        // A change outside the folder was allowed when it was made; undoing it needs no new OK.
+        let url = try AgentTools.writable(AgentTools.resolve(change.path, in: folder, outside: change.path.hasPrefix("/") || change.path.hasPrefix("~")), in: folder)
         let exists = FileManager.default.fileExists(atPath: url.path)
         let current = exists ? try? String(contentsOf: url, encoding: .utf8) : nil
         let expected = undo ? change.after : change.before
@@ -1201,6 +1202,18 @@ final class ChatStore: ObservableObject {
                 finish(state, output)
                 return (output, state)
             }
+            // Leaving the folder is asked for on its own, whatever the rule for files inside it.
+            let outside = AgentTools.leavesWorkspace(name, arguments, in: folder)
+            if let outside {
+                let changes = name == "write_file" || name == "edit_file"
+                let verb = changes ? (name == "write_file" ? "write" : "change") : (name == "read_file" ? "read" : "look in")
+                guard await authorize(changes ? "outsideWrite" : "outsideRead", chat: chatID,
+                                      title: "Let Blablador \(verb) \(outside.path), outside \(folder.lastPathComponent)?",
+                                      detail: outside.path, icon: "folder.badge.questionmark") else {
+                    finish(.denied, "Not allowed outside the folder.")
+                    return ("The user didn't allow \(outside.path), which is outside the workspace. Continue inside \(folder.path) or ask the user.", .denied)
+                }
+            }
             if name == "write_file" || name == "edit_file" {
                 let path = arguments["path"] as? String ?? ""
                 guard await authorize("files", chat: chatID, title: "\(name == "write_file" ? "Write" : "Edit") \(path)?", detail: String((arguments["content"] as? String ?? arguments["new_text"] as? String ?? "").prefix(2_000)), icon: "doc.badge.gearshape") else {
@@ -1212,12 +1225,12 @@ final class ChatStore: ObservableObject {
             var target: URL?
             var existed = false
             var before: String?
-            if name == "write_file" || name == "edit_file", let url = try? AgentTools.resolve(arguments["path"] as? String ?? "", in: folder) {
+            if name == "write_file" || name == "edit_file", let url = try? AgentTools.resolve(arguments["path"] as? String ?? "", in: folder, outside: outside != nil) {
                 target = url
                 existed = FileManager.default.fileExists(atPath: url.path)
                 before = existed ? try? String(contentsOf: url, encoding: .utf8) : nil
             }
-            let output = try AgentTools.run(name, arguments, in: folder)
+            let output = try AgentTools.run(name, arguments, in: folder, outside: outside != nil)
             // A file that couldn't be read as text before, or a very big one, gets no diff or Undo.
             if let target, let after = try? String(contentsOf: target, encoding: .utf8), !existed || before != nil,
                after.count + (before?.count ?? 0) <= FileChange.maxSize {

@@ -515,10 +515,10 @@ fun ChatScreen(vm: ChatViewModel) {
                     // /btw goes through send even while a reply streams: the store answers it aside.
                     if (vm.isStreaming && AsideTools.command(text) == null) vm.enqueue(text, images, docs, mentioned, imageMode, videoMode, speechMode)
                     else vm.send(text, images, docs, mentioned, createImage = imageMode, createVideo = videoMode, speak = speechMode)
-                    // Making a picture, a voice or a video is a mode, not one message: the ask stays in the composer
-                    // and, for an edit, the picture it changes, so the next one does the same instead of becoming a chat.
+                    // Making a picture, a voice or a video is a mode, not one message: the mode stays on and, for an
+                    // edit, the picture it changes, so the next ask does the same instead of becoming a chat. The text
+                    // box is emptied like after any message.
                     if (imageMode || videoMode || speechMode) {
-                        draft = text
                         val source = images.lastOrNull()
                         if (imageMode && source != null) attachments.add(source)
                     }
@@ -1273,6 +1273,8 @@ private fun UpdateBanner() {
     LaunchedEffect(Unit) {
         release = (Updates.latest(context) as? Updates.Answer.Newer)?.release
             ?.takeIf { it.version != Updates.dismissed(context) }
+        // Long enough to read, short enough not to become furniture; the next start shows it again.
+        if (release != null) { kotlinx.coroutines.delay(5_000); release = null }
     }
     val current = release ?: return
     Row(

@@ -16,6 +16,7 @@ pub mod openai;
 pub mod permissions;
 pub mod plan;
 pub mod processes;
+pub mod search;
 pub mod skills;
 pub mod swarm;
 pub mod web;
@@ -27,7 +28,7 @@ use std::sync::Arc;
 
 pub const BUILT_IN: &[(&str, &str)] = &[
     ("openai", "Model provider for OpenAI-compatible endpoints (Blablador)"),
-    ("core-tools", "read, write, edit and bash"),
+    ("core-tools", "read, write, edit, bash, glob and grep"),
     ("context", "AGENTS.md and CLAUDE.md instructions, the git branch, and @file mentions"),
     ("permissions", "Allow, ask and deny rules and the default, careful, plan and yolo modes"),
     ("hooks", "Shell hooks at session start, prompt, tool calls and stop (Claude Code format)"),

@@ -46,6 +46,7 @@ object EncryptedStorage {
     /** Reads a JSON file; one that can't be decrypted is moved aside (".unreadable") rather than overwritten. */
     @Synchronized
     fun read(context: Context, file: File): String? {
+        rescueUnreadable(context, file)
         if (!file.exists()) return null
         readBytes(context, file, ::isJson)?.let { return it.decodeToString() }
         // Without a working Keystore older plain files are still read, just not converted.
@@ -60,9 +61,11 @@ object EncryptedStorage {
     /** Reads and decrypts any file; [isPlain] recognises unencrypted files from older versions, which are converted. */
     @Synchronized
     fun readBytes(context: Context, file: File, isPlain: (ByteArray) -> Boolean): ByteArray? {
-        if (!file.exists()) return null
+        if (!file.isFile) return null
         val key = masterKey(context) ?: return null
         runCatching { return encrypted(context, file, key).openFileInput().use { it.readBytes() } }
+            .onFailure { android.util.Log.w("EncryptedStorage", "can't decrypt ${file.name}: $it") }
+        legacy(context, file, key)?.let { data -> writeBytes(context, file, data); return data }
         val plain = runCatching { file.readBytes() }.getOrNull()?.takeIf(isPlain) ?: return null
         writeBytes(context, file, plain)
         return plain
@@ -71,11 +74,40 @@ object EncryptedStorage {
     @Synchronized
     fun writeBytes(context: Context, file: File, data: ByteArray) {
         val key = masterKey(context) ?: return
-        val temp = File(file.parentFile, file.name + ".tmp").apply { delete() }
+        // EncryptedFile seals the file's name in with its contents, so the file is written under its own name, in a
+        // folder of its own, and then moved into place. Written as "<name>.tmp" and renamed, as before 3.17.3, it could
+        // not be opened again: every chat and picture was unreadable after it was saved.
+        val temp = File(File(file.parentFile, ".pending").apply { mkdirs() }, file.name).apply { delete() }
         runCatching {
             encrypted(context, temp, key).openFileOutput().use { it.write(data) }
-            temp.renameTo(file)
+            check(temp.renameTo(file)) { "rename failed" }
+        }.onFailure { android.util.Log.w("EncryptedStorage", "can't write ${file.name}: $it") }
+    }
+
+    /** A file sealed under "<name>.tmp" by versions before 3.17.3: opened under that name, from a copy. */
+    private fun legacy(context: Context, file: File, key: MasterKey, name: String = file.name): ByteArray? {
+        if (!file.isFile) return null
+        val copy = File(File(context.cacheDir, "legacy").apply { mkdirs() }, "$name.tmp")
+        return try {
+            file.copyTo(copy, overwrite = true)
+            runCatching { encrypted(context, copy, key).openFileInput().use { it.readBytes() } }
+                .onFailure { android.util.Log.w("EncryptedStorage", "can't decrypt ${file.name} as ${copy.name}: $it") }.getOrNull()
+        } catch (e: Exception) {
+            null
+        } finally {
+            copy.delete()
         }
+    }
+
+    /** Chats moved aside as unreadable by versions before 3.17.3 were readable all along: put them back when they open. */
+    private fun rescueUnreadable(context: Context, file: File) {
+        val aside = File(file.parentFile, file.name + ".unreadable")
+        if (!aside.exists() || file.exists()) return
+        val key = masterKey(context) ?: return
+        val data = legacy(context, aside, key, file.name) ?: return
+        if (!isJson(data)) return
+        writeBytes(context, file, data)
+        if (file.exists()) aside.delete()
     }
 
     fun isJson(data: ByteArray): Boolean {

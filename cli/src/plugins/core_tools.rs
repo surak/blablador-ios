@@ -193,25 +193,59 @@ pub struct Edit {
     seen: Arc<Seen>,
 }
 
-/// Applies exact replacements; each old text must occur exactly once in the file as it is at that point.
-pub fn apply_edits(text: &str, edits: &[(String, String)]) -> Result<String, String> {
+/// One replacement: `all` replaces every occurrence instead of demanding exactly one.
+pub struct Change {
+    pub old: String,
+    pub new: String,
+    pub all: bool,
+}
+
+/// The file's lines most like the first line of `old`, so a failed edit says where the text really is.
+fn closest(text: &str, old: &str) -> Option<String> {
+    let first = old.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let words: Vec<&str> = first.split(|c: char| !c.is_alphanumeric() && c != '_').filter(|w| w.len() > 1).collect();
+    if words.is_empty() {
+        return None;
+    }
+    let lines: Vec<&str> = text.lines().collect();
+    let (best, score) = lines
+        .iter()
+        .enumerate()
+        .map(|(i, l)| (i, words.iter().filter(|w| l.contains(*w)).count()))
+        .max_by_key(|&(i, n)| (n, std::cmp::Reverse(i)))?;
+    if score * 2 < words.len() {
+        return None;
+    }
+    let span = old.lines().count().max(1);
+    let shown: Vec<String> = lines.iter().enumerate().skip(best).take(span.min(8)).map(|(i, l)| format!("{:>6}\t{l}", i + 1)).collect();
+    Some(shown.join("\n"))
+}
+
+/// Applies the replacements in order; each old text must occur exactly once unless `all` is set.
+pub fn apply_edits(text: &str, edits: &[Change]) -> Result<String, String> {
     let mut out = text.to_string();
-    for (n, (old, new)) in edits.iter().enumerate() {
+    for (n, c) in edits.iter().enumerate() {
         let which = if edits.len() > 1 { format!("Edit {}: ", n + 1) } else { String::new() };
-        if old.is_empty() {
+        if c.old.is_empty() {
             return Err(format!("{which}old_text is empty."));
         }
-        match out.matches(old.as_str()).count() {
+        if c.old == c.new {
+            return Err(format!("{which}old_text and new_text are the same; nothing to change."));
+        }
+        match out.matches(c.old.as_str()).count() {
             0 => {
-                let hint = if out.replace("\r\n", "\n").contains(&old.replace("\r\n", "\n")) || out.contains(old.trim()) {
-                    " It almost matches: check whitespace and line endings."
+                let hint = if out.replace("\r\n", "\n").contains(&c.old.replace("\r\n", "\n")) || out.contains(c.old.trim()) {
+                    " It almost matches: check whitespace and line endings.".to_string()
+                } else if let Some(near) = closest(&out, &c.old) {
+                    format!(" The closest text in the file is:\n{near}\nCopy old_text exactly from it (without the line numbers).")
                 } else {
-                    " Read the file again and copy the text exactly."
+                    " Read the file again and copy the text exactly.".to_string()
                 };
                 return Err(format!("{which}old_text was not found.{hint}"));
             }
-            1 => out = out.replacen(old.as_str(), new, 1),
-            count => return Err(format!("{which}old_text occurs {count} times; include more surrounding lines so it is unique.")),
+            _ if c.all => out = out.replace(c.old.as_str(), &c.new),
+            1 => out = out.replacen(c.old.as_str(), &c.new, 1),
+            count => return Err(format!("{which}old_text occurs {count} times; include more surrounding lines so it is unique, or set replace_all to change every one.")),
         }
     }
     Ok(out)
@@ -222,15 +256,16 @@ impl Tool for Edit {
         "edit"
     }
     fn description(&self) -> &str {
-        "Change a file you have read by replacing exact text. old_text must match the file exactly (whitespace included) and occur once. Several changes to one file go in edits, applied in order."
+        "Change a file you have read by replacing exact text. old_text must match the file exactly (whitespace included) and occur once (or set replace_all to change every occurrence, e.g. to rename). Several changes to one file go in edits, applied in order."
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
             "path": {"type": "string"},
             "old_text": {"type": "string", "description": "Exact text to replace"},
             "new_text": {"type": "string", "description": "What replaces it"},
+            "replace_all": {"type": "boolean", "description": "Replace every occurrence of old_text"},
             "edits": {"type": "array", "description": "Several replacements instead of old_text/new_text",
-                      "items": {"type": "object", "properties": {"old_text": {"type": "string"}, "new_text": {"type": "string"}}, "required": ["old_text", "new_text"]}}
+                      "items": {"type": "object", "properties": {"old_text": {"type": "string"}, "new_text": {"type": "string"}, "replace_all": {"type": "boolean"}}, "required": ["old_text", "new_text"]}}
         }, "required": ["path"]})
     }
     fn kind(&self, _args: &Value) -> Kind {
@@ -242,15 +277,18 @@ impl Tool for Edit {
     fn run(&self, args: &Value, ctx: &ToolCtx) -> ToolOutput {
         let Some(given) = path_arg(args) else { return ToolOutput::err("Give a path.") };
         let path = util::resolve(ctx.cwd, given);
-        let mut edits: Vec<(String, String)> = Vec::new();
-        if let Some(list) = args["edits"].as_array() {
-            for e in list {
-                edits.push((e["old_text"].as_str().unwrap_or_default().into(), e["new_text"].as_str().unwrap_or_default().into()));
-            }
-        }
-        if let Some(old) = args["old_text"].as_str().or(args["old_string"].as_str()) {
-            edits.push((old.into(), args["new_text"].as_str().or(args["new_string"].as_str()).unwrap_or_default().into()));
-        }
+        let change = |e: &Value| -> Option<Change> {
+            let old = e["old_text"].as_str().or(e["old_string"].as_str())?;
+            let new = e["new_text"].as_str().or(e["new_string"].as_str()).unwrap_or_default();
+            Some(Change { old: old.into(), new: new.into(), all: e["replace_all"].as_bool().unwrap_or(false) })
+        };
+        // Some models send edits as a JSON string rather than an array.
+        let list = match &args["edits"] {
+            Value::String(s) => serde_json::from_str::<Value>(s).unwrap_or(Value::Null),
+            other => other.clone(),
+        };
+        let mut edits: Vec<Change> = list.as_array().map(|l| l.iter().filter_map(change).collect()).unwrap_or_default();
+        edits.extend(change(args));
         if edits.is_empty() {
             return ToolOutput::err("Give old_text and new_text, or edits.");
         }
@@ -284,7 +322,7 @@ impl Tool for Bash {
         "bash"
     }
     fn description(&self) -> &str {
-        "Run a shell command in the working directory and get its output (the last 2000 lines or 50 KB) and exit code. Default timeout 120 s, at most 600. Not for interactive programs."
+        "Run a shell command in the working directory and get its output (the last 2000 lines or 50 KB) and exit code. Default timeout 120 s, at most 600. Not for interactive programs. To find files or text use glob and grep, to see a file use read, not find, grep, cat or sed."
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
@@ -344,7 +382,7 @@ impl Plugin for CoreTools {
         "core-tools"
     }
     fn description(&self) -> &str {
-        "read, write, edit and bash"
+        "read, write, edit, bash, glob and grep"
     }
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
         vec![
@@ -352,6 +390,8 @@ impl Plugin for CoreTools {
             Arc::new(Write { seen: self.seen.clone() }),
             Arc::new(Edit { seen: self.seen.clone() }),
             Arc::new(Bash),
+            Arc::new(super::search::Glob),
+            Arc::new(super::search::Grep),
         ]
     }
 }
@@ -369,10 +409,14 @@ mod tests {
 
     #[test]
     fn edits_need_unique_exact_text() {
-        assert_eq!(apply_edits("a b a", &[("b".into(), "c".into())]).unwrap(), "a c a");
-        assert!(apply_edits("a b a", &[("a".into(), "x".into())]).unwrap_err().contains("2 times"));
-        assert!(apply_edits("a b", &[("z".into(), "x".into())]).unwrap_err().contains("not found"));
-        assert_eq!(apply_edits("one two", &[("one".into(), "1".into()), ("two".into(), "2".into())]).unwrap(), "1 2");
+        let c = |o: &str, n: &str| Change { old: o.into(), new: n.into(), all: false };
+        assert_eq!(apply_edits("a b a", &[c("b", "c")]).unwrap(), "a c a");
+        assert!(apply_edits("a b a", &[c("a", "x")]).unwrap_err().contains("2 times"));
+        assert_eq!(apply_edits("a b a", &[Change { all: true, ..c("a", "x") }]).unwrap(), "x b x");
+        assert!(apply_edits("a b", &[c("z", "x")]).unwrap_err().contains("not found"));
+        assert_eq!(apply_edits("one two", &[c("one", "1"), c("two", "2")]).unwrap(), "1 2");
+        let near = apply_edits("fn main() {\n    let total = count(items);\n}\n", &[c("let total = count(item_list);", "x")]).unwrap_err();
+        assert!(near.contains("     2\t    let total = count(items);"), "{near}");
     }
 
     #[test]

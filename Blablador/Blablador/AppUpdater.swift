@@ -36,6 +36,8 @@ final class AppUpdater: ObservableObject {
     @AppStorage("dismissedUpdateVersion") private var dismissedVersion = ""
 
     private var lastCheck: Date?
+    /// The banner for a newer version has had its few seconds; it comes back with the next check that finds one.
+    @Published private var bannerExpired = false
 
     static var currentVersion: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
@@ -43,7 +45,20 @@ final class AppUpdater: ObservableObject {
 
     var showsBanner: Bool {
         guard let available else { return false }
-        return available.version != dismissedVersion || state != .idle
+        if state != .idle { return true }
+        return available.version != dismissedVersion && !bannerExpired
+    }
+
+    /// How long a banner stays: long enough to read, short enough not to become furniture.
+    static let bannerSeconds: UInt64 = 5
+
+    private func expireBannerSoon() {
+        bannerExpired = false
+        let version = available?.version
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: Self.bannerSeconds * 1_000_000_000)
+            if available?.version == version { bannerExpired = true }
+        }
     }
 
     func dismiss() {
@@ -56,7 +71,7 @@ final class AppUpdater: ObservableObject {
     private func clearStatusSoon() {
         let said = status
         Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 8 * 1_000_000_000)
+            try? await Task.sleep(nanoseconds: Self.bannerSeconds * 1_000_000_000)
             if status == said { status = nil }
         }
     }
@@ -79,11 +94,13 @@ final class AppUpdater: ObservableObject {
         let version = tag.hasPrefix("v") ? String(tag.dropFirst()) : tag
         guard Self.isNewer(version, than: Self.currentVersion) else {
             available = nil
+            // Being up to date is news only to someone who asked.
+            guard force else { status = nil; return }
             let current = Self.currentVersion
             status = Self.isNewer(Self.currentVersion, than: version)
                 ? "You have \(current), which is ahead of the latest release, \(version)."
                 : "You have \(current), the latest version."
-            if force { clearStatusSoon() }
+            clearStatusSoon()
             return
         }
         status = nil
@@ -99,6 +116,7 @@ final class AppUpdater: ObservableObject {
             checksums: assets.first { $0.0 == "SHA256SUMS.txt" }?.1
         )
         if force { dismissedVersion = "" }
+        expireBannerSoon()
     }
 
     static func isNewer(_ a: String, than b: String) -> Bool {

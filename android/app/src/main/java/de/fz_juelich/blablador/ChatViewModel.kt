@@ -22,6 +22,7 @@ import de.fz_juelich.blablador.data.ConversationStore
 import de.fz_juelich.blablador.data.DISAPPEARING_TITLE
 import de.fz_juelich.blablador.data.DocumentAttachment
 import de.fz_juelich.blablador.data.ImageStore
+import de.fz_juelich.blablador.data.InlineImages
 import de.fz_juelich.blablador.data.EncryptedStorage
 import de.fz_juelich.blablador.data.KnowledgeLibrary
 import de.fz_juelich.blablador.data.ChatSearch
@@ -117,7 +118,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Jobs on the five molecular models; they outlive the screen, so the store keeps moving them along. */
     val proteins = MolecularStore(application, viewModelScope, ::recordProteinJob)
 
-    val conversations = mutableStateListOf<Conversation>().apply { addAll(conversationStore.load().map(::markingInterrupted)) }
+    val conversations = mutableStateListOf<Conversation>().apply {
+        val loaded = conversationStore.load()
+        val converted = loaded.map(::savingInlineImages)
+        addAll(converted.map(::markingInterrupted))
+        if (converted != loaded) conversationStore.save(converted)
+    }
+
+    /** Chats saved before inline pictures were cut out hold megabytes of base64 text: kept as pictures instead. */
+    private fun savingInlineImages(conversation: Conversation): Conversation {
+        fun convert(message: ChatMessage): ChatMessage {
+            val alternatives = message.alternatives.map { it.map(::convert) }
+            if (!message.content.contains("data:image/")) return if (alternatives == message.alternatives) message else message.copy(alternatives = alternatives)
+            val (text, pictures) = InlineImages.extract(message.content)
+            return message.copy(content = text, images = message.images + pictures.map(images::save), alternatives = alternatives)
+        }
+        val messages = conversation.messages.map(::convert)
+        return if (messages == conversation.messages) conversation else conversation.copy(messages = messages)
+    }
     var currentId by mutableStateOf<String?>(null)
         private set
     var models by mutableStateOf<List<RemoteModel>>(emptyList())
@@ -629,14 +647,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         when (event) {
                             is BlabladorApi.StreamEvent.Content -> {
                                 text.append(event.text)
-                                val answerSoFar = splitThinking(text.toString()).second
+                                val answerSoFar = InlineImages.visible(splitThinking(text.toString()).second)
                                 updateAside(asideID) { it.copy(answer = answerSoFar, status = null) }
                             }
                             is BlabladorApi.StreamEvent.ToolCalls -> calls = event.calls
                             else -> Unit
                         }
                     }
-                    answer = splitThinking(text.toString()).second
+                    answer = InlineImages.extract(splitThinking(text.toString()).second).first
                     if (calls.isEmpty() || round == AsideTools.MAX_ROUNDS - 1) break
                     // The aside may look something up, as long as it is quick about it.
                     messages += buildJsonObject {
@@ -1274,8 +1292,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 pending = false
                 shown = System.currentTimeMillis()
                 val (thinking, answer) = splitThinking(text)
-                val visible = stripToolMarkup(answer)
-                updateMessage(replyId) { it.copy(status = null, content = prefix + visible, reasoning = joined(reasoningPrefix, reasoning + thinking)) }
+                val visible = InlineImages.visible(stripToolMarkup(answer))
+                val status = if (InlineImages.arriving(answer)) "Receiving the picture…" else null
+                updateMessage(replyId) { it.copy(status = status, content = prefix + visible, reasoning = joined(reasoningPrefix, reasoning + thinking)) }
             }
             val effort = ReasoningEffort.level(model, settings.effort(model))
             val extras = effort?.let { ReasoningEffort.candidates(model, it, settings.effortWorked(model, it.name)) } ?: listOf(JsonObject(emptyMap()))
@@ -1304,6 +1323,13 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 show(force = true)
+                // An image model answers with the picture inline: keep it as a picture, and out of the text and history.
+                val (withoutImages, pictures) = InlineImages.extract(text)
+                if (pictures.isNotEmpty()) {
+                    text = withoutImages
+                    val names = withContext(Dispatchers.IO) { pictures.map(images::save) }
+                    updateMessage(replyId) { it.copy(status = null, images = it.images + names, content = prefix + stripToolMarkup(splitThinking(text).second)) }
+                }
                 updateMessage(replyId) { m -> m.copy(trace = m.trace?.let { it.copy(rounds = it.rounds + 1) }) }
             } catch (e: CancellationException) {
                 // Stopped (or steered): keep what was written so far.

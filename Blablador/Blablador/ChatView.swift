@@ -219,13 +219,22 @@ struct ChatView: View {
         }
     }
 
+    /// On the phone the focused composer means the keyboard is up; the Mac has no keyboard to make room for.
+    private var keyboardUp: Bool {
+#if os(iOS)
+        inputFocused && UIDevice.current.userInterfaceIdiom == .phone
+#else
+        false
+#endif
+    }
+
     private var chatContent: some View {
         VStack(spacing: 0) {
             UpdateBanner()
             if let conversation = store.current, !conversation.messages.isEmpty {
                 messageList(conversation)
             } else {
-                WelcomeView { suggestion in
+                WelcomeView(compact: keyboardUp) { suggestion in
                     inputFocused = false
                     switch suggestion.action {
                     case .send:
@@ -585,12 +594,11 @@ struct ChatView: View {
         keepModeForTheNextAsk()
     }
 
-    /// Making a picture, a voice or a video is a mode, not one message: after it is sent, the composer is ready to
-    /// make another, with the same ask in it. Typing into that turns the ask into the next version — the bug this
-    /// fixes was an edit that quietly came back as a normal chat, because the mode was gone after the first send.
+    /// Making a picture, a voice or a video is a mode, not one message: after it is sent the mode stays on, so the
+    /// next ask is the same kind (an edit used to come back as a normal chat once the mode was gone). The text box is
+    /// emptied like after any message; "Draw it again" and editing the ask repeat a request.
     private func keepModeForTheNextAsk() {
         guard imageMode || videoMode || speechMode else { return }
-        draft = lastRequest
         // An edit goes on changing the picture it started from: without it here the next ask would draw a new one.
         if imageMode, let source = lastSource { attachments = [source] }
     }
@@ -787,6 +795,9 @@ struct Suggestion: Hashable {
 }
 
 private struct WelcomeView: View {
+    /// The keyboard is up on the phone: little room is left above the composer, so the greeting moves up and
+    /// shrinks to stay whole instead of running under it.
+    var compact = false
     let onPick: (Suggestion) -> Void
 
     /// Six examples, picked when the empty chat appears; More ideas shows them all.
@@ -805,14 +816,15 @@ private struct WelcomeView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 28) {
-                Spacer(minLength: 40)
+                Spacer(minLength: compact ? 4 : 40)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(greeting)
                         .foregroundStyle(Theme.gradient)
                     Text("How can I help you today?")
                         .foregroundStyle(.secondary.opacity(0.6))
                 }
-                .font(.system(size: 36, weight: .semibold))
+                .font(.system(size: compact ? 28 : 36, weight: .semibold))
+                .animation(.easeOut(duration: 0.2), value: compact)
 
                 // Two or three columns of compact cards: icon beside the text, no empty space.
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 210), spacing: 10)], spacing: 10) {

@@ -40,6 +40,8 @@ final class ToolPermissions: ObservableObject {
         Kind(id: "driveRead", name: "Read Google Drive (Mac)", icon: "externaldrive.connected.to.line.below", detail: "Search and read files in the Drive folder", defaultRule: .allow),
         Kind(id: "driveSave", name: "Save to Google Drive (Mac)", icon: "externaldrive.badge.plus", detail: "Write new files into the Drive folder", defaultRule: .ask),
         Kind(id: "files", name: "Edit files (agent)", icon: "doc.badge.gearshape", detail: "Write and edit files in the agent's folder", defaultRule: .allow),
+        Kind(id: "outsideRead", name: "Read outside the folder (agent)", icon: "folder.badge.questionmark", detail: "List, read and search files elsewhere on this Mac", defaultRule: .ask),
+        Kind(id: "outsideWrite", name: "Change files outside the folder (agent)", icon: "folder.badge.plus", detail: "Write and edit files elsewhere on this Mac", defaultRule: .ask),
         Kind(id: "command", name: "Run commands (agent)", icon: "terminal", detail: "Shell commands in the agent's folder", defaultRule: .ask)
     ]
 
