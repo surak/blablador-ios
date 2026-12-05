@@ -49,7 +49,7 @@ jobs:
           New-Item -ItemType Directory -Force "$layout/Assets" | Out-Null
           Copy-Item xbox/target/x86_64-uwp-windows-msvc/release/Blablador.exe $layout/
           function Manifest($name, $pub, $pubName, $family) {
-            (Get-Content xbox/AppxManifest.xml) -replace 'PUBLISHER_NAME', $pubName -replace 'PUBLISHER', $pub -replace '"NAME"', "`"$name`"" -replace 'VERSION', "$version.0" -replace 'FAMILY', $family | Set-Content "$layout/AppxManifest.xml"
+            (Get-Content xbox/AppxManifest.xml) -creplace '@NAME@', $name -creplace '@PUBLISHER_NAME@', $pubName -creplace '@PUBLISHER@', $pub -creplace '@VERSION@', "$version.0" -creplace '@FAMILY@', $family | Set-Content "$layout/AppxManifest.xml"
           }
           Manifest "de.fz-juelich.blablador" $publisher "Forschungszentrum Jülich" "Windows.Universal"
           Add-Type -AssemblyName System.Drawing
