@@ -43,8 +43,11 @@ fn walk(root: &Path, globs: &[&str]) -> Result<Vec<PathBuf>, String> {
     Ok(builder.build().flatten().filter(|e| e.file_type().is_some_and(|t| t.is_file())).map(|e| e.into_path()).collect())
 }
 
+/// Relative to the working directory when inside it, always with forward slashes (Windows takes them too,
+/// and the model then sees one kind of path everywhere).
 fn shown(path: &Path, cwd: &Path) -> String {
-    path.strip_prefix(cwd).unwrap_or(path).display().to_string()
+    let text = path.strip_prefix(cwd).unwrap_or(path).display().to_string();
+    if cfg!(windows) { text.replace('\\', "/") } else { text }
 }
 
 fn mtime(path: &Path) -> SystemTime {
