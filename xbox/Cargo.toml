@@ -1,0 +1,42 @@
+[package]
+name = "blablador-xbox"
+version = "3.18.0"
+edition = "2021"
+description = "Blablador for Xbox: a UWP app (CoreWindow + Direct3D 11) drawing egui"
+publish = false
+
+[[bin]]
+name = "Blablador"
+path = "src/main.rs"
+
+[dependencies]
+blablador-models = { path = "../shared" }
+egui = "0.35"
+egui-directx11 = "0.13"
+serde_json = "1"
+ureq = { version = "3", features = ["json"] }
+
+[dependencies.windows]
+version = "0.62"
+features = [
+    "ApplicationModel_Core",
+    "Foundation",
+    "Graphics_Display",
+    "Storage",
+    "System",
+    "UI_Core",
+    "UI_ViewManagement",
+    "Win32_Foundation",
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+]
+
+[dependencies.windows-core]
+version = "0.62"
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"

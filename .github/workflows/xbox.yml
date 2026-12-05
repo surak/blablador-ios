@@ -1,0 +1,81 @@
+name: Xbox
+
+# Blablador for Xbox: a UWP app (xbox/), built with nightly Rust for x86_64-uwp-windows-msvc (a tier-3 target,
+# so std is built from source) and packed as an .appx signed with a throwaway certificate, for sideloading on
+# a console in Developer Mode through the Device Portal. The Store build is signed by the Store instead.
+
+on:
+  release:
+    types: [published]
+  push:
+    paths: ["xbox/**", ".github/workflows/xbox.yml"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag to attach the package to (empty builds without attaching)
+        required: false
+
+permissions:
+  contents: write
+
+jobs:
+  appx:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Nightly Rust with the standard library's source
+        run: |
+          rustup toolchain install nightly --profile minimal --component rust-src
+          rustup default nightly
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            xbox/target
+          key: xbox-${{ hashFiles('xbox/Cargo.toml', 'xbox/Cargo.lock') }}
+      - name: Build
+        working-directory: xbox
+        run: cargo build --release -Z build-std=std,panic_abort --target x86_64-uwp-windows-msvc
+      - name: Pack and sign
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path xbox/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+          $publisher = "CN=Blablador Sideload"
+          $layout = "layout"
+          New-Item -ItemType Directory -Force "$layout/Assets" | Out-Null
+          Copy-Item xbox/target/x86_64-uwp-windows-msvc/release/Blablador.exe $layout/
+          (Get-Content xbox/AppxManifest.xml) -replace 'VERSION', "$version.0" -replace 'PUBLISHER', $publisher | Set-Content "$layout/AppxManifest.xml"
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Image]::FromFile((Resolve-Path desktop/windows/icon-256.png))
+          foreach ($a in @(@('Square44x44Logo',44,44),@('Square150x150Logo',150,150),@('StoreLogo',50,50),@('Wide310x150Logo',310,150),@('SplashScreen',620,300))) {
+            $bmp = New-Object System.Drawing.Bitmap $a[1], $a[2]
+            $g = [System.Drawing.Graphics]::FromImage($bmp)
+            $g.Clear([System.Drawing.Color]::FromArgb(18,18,23))
+            $side = [Math]::Min($a[1], $a[2])
+            $g.DrawImage($icon, [int](($a[1]-$side)/2), [int](($a[2]-$side)/2), $side, $side)
+            $bmp.Save("$layout/Assets/$($a[0]).png", [System.Drawing.Imaging.ImageFormat]::Png)
+          }
+          $sdk = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\10.*\x64" | Sort-Object Name -Descending | Select-Object -First 1
+          $name = "Blablador-$version-xbox.appx"
+          & "$($sdk.FullName)\makeappx.exe" pack /d $layout /p $name /o
+          if ($LASTEXITCODE) { exit 1 }
+          $cert = New-SelfSignedCertificate -Type Custom -Subject $publisher -KeyUsage DigitalSignature -FriendlyName "Blablador sideload" -CertStoreLocation "Cert:\CurrentUser\My" -TextExtension @("2.5.29.37={text}1.3.6.1.5.5.7.3.3", "2.5.29.19={text}")
+          $password = ConvertTo-SecureString -String "blablador" -Force -AsPlainText
+          Export-PfxCertificate -Cert $cert -FilePath sideload.pfx -Password $password | Out-Null
+          Export-Certificate -Cert $cert -FilePath "Blablador-$version-xbox.cer" | Out-Null
+          & "$($sdk.FullName)\signtool.exe" sign /fd SHA256 /a /f sideload.pfx /p blablador $name
+          if ($LASTEXITCODE) { exit 1 }
+          "APPX=$name" >> $env:GITHUB_ENV
+          "CER=Blablador-$version-xbox.cer" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with:
+          name: xbox
+          path: |
+            ${{ env.APPX }}
+            ${{ env.CER }}
+      - name: Attach to the release
+        if: github.event_name == 'release' || inputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: gh release upload $env:TAG $env:APPX $env:CER --clobber
