@@ -244,7 +244,7 @@ fn run(window: CoreWindow) -> Result<()> {
             ..Default::default()
         };
         ctx.set_pixels_per_point(s * ctx.zoom_factor());
-        let output = ctx.run(raw, |ctx| chat.ui(ctx));
+        let output = ctx.run_ui(raw, |ui| chat.ui(ui));
         // The console's keyboard comes up over a text field that has the focus, and goes when it loses it.
         let wants_keyboard = output.platform_output.ime.is_some();
         if wants_keyboard != keyboard_shown {

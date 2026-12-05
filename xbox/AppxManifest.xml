@@ -1,16 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Blablador for Xbox. VERSION and PUBLISHER are filled in by .github/workflows/xbox.yml. -->
+<!-- Blablador for Xbox. NAME, PUBLISHER, PUBLISHER_NAME, VERSION and FAMILY are filled in by .github/workflows/xbox.yml:
+     Windows.Universal for the sideloaded package, Windows.Xbox for the Store, where the desktop MSIX serves PCs. -->
 <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
          xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
          IgnorableNamespaces="uap">
-  <Identity Name="de.fz-juelich.blablador" Publisher="PUBLISHER" Version="VERSION" ProcessorArchitecture="x64" />
+  <Identity Name="NAME" Publisher="PUBLISHER" Version="VERSION" ProcessorArchitecture="x64" />
   <Properties>
     <DisplayName>Blablador</DisplayName>
-    <PublisherDisplayName>Forschungszentrum Jülich</PublisherDisplayName>
+    <PublisherDisplayName>PUBLISHER_NAME</PublisherDisplayName>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   <Dependencies>
-    <TargetDeviceFamily Name="Windows.Universal" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
+    <TargetDeviceFamily Name="FAMILY" MinVersion="10.0.17763.0" MaxVersionTested="10.0.26100.0" />
   </Dependencies>
   <Resources>
     <Resource Language="en-us" />

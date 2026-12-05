@@ -21,6 +21,10 @@ permissions:
 jobs:
   appx:
     runs-on: windows-latest
+    env:
+      MSIX_NAME: ${{ vars.MSIX_NAME }}
+      MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
+      MSIX_PUBLISHER_NAME: ${{ vars.MSIX_PUBLISHER_NAME }}
     steps:
       - uses: actions/checkout@v4
       - name: Nightly Rust with the standard library's source
@@ -44,7 +48,10 @@ jobs:
           $layout = "layout"
           New-Item -ItemType Directory -Force "$layout/Assets" | Out-Null
           Copy-Item xbox/target/x86_64-uwp-windows-msvc/release/Blablador.exe $layout/
-          (Get-Content xbox/AppxManifest.xml) -replace 'VERSION', "$version.0" -replace 'PUBLISHER', $publisher | Set-Content "$layout/AppxManifest.xml"
+          function Manifest($name, $pub, $pubName, $family) {
+            (Get-Content xbox/AppxManifest.xml) -replace 'PUBLISHER_NAME', $pubName -replace 'PUBLISHER', $pub -replace '"NAME"', "`"$name`"" -replace 'VERSION', "$version.0" -replace 'FAMILY', $family | Set-Content "$layout/AppxManifest.xml"
+          }
+          Manifest "de.fz-juelich.blablador" $publisher "Forschungszentrum Jülich" "Windows.Universal"
           Add-Type -AssemblyName System.Drawing
           $icon = [System.Drawing.Image]::FromFile((Resolve-Path desktop/windows/icon-256.png))
           foreach ($a in @(@('Square44x44Logo',44,44),@('Square150x150Logo',150,150),@('StoreLogo',50,50),@('Wide310x150Logo',310,150),@('SplashScreen',620,300))) {
@@ -65,6 +72,16 @@ jobs:
           Export-Certificate -Cert $cert -FilePath "Blablador-$version-xbox.cer" | Out-Null
           & "$($sdk.FullName)\signtool.exe" sign /fd SHA256 /a /f sideload.pfx /p blablador $name
           if ($LASTEXITCODE) { exit 1 }
+          # The Store package: the identity Partner Center gave the app, Xbox only, unsigned (the Store signs it).
+          if ($env:MSIX_NAME) {
+            Manifest $env:MSIX_NAME $env:MSIX_PUBLISHER $env:MSIX_PUBLISHER_NAME "Windows.Xbox"
+            $store = "Blablador-$version-xbox-store.appx"
+            & "$($sdk.FullName)\makeappx.exe" pack /d $layout /p $store /o
+            if ($LASTEXITCODE) { exit 1 }
+            Compress-Archive -Path $store -DestinationPath "Blablador-$version-xbox.zip" -Force
+            Move-Item "Blablador-$version-xbox.zip" "Blablador-$version-xbox.appxupload" -Force
+            "STORE=Blablador-$version-xbox.appxupload" >> $env:GITHUB_ENV
+          }
           "APPX=$name" >> $env:GITHUB_ENV
           "CER=Blablador-$version-xbox.cer" >> $env:GITHUB_ENV
       - uses: actions/upload-artifact@v4
@@ -73,9 +90,28 @@ jobs:
           path: |
             ${{ env.APPX }}
             ${{ env.CER }}
+            ${{ env.STORE }}
       - name: Attach to the release
         if: github.event_name == 'release' || inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh release upload $env:TAG $env:APPX $env:CER --clobber
+        run: gh release upload $env:TAG $env:APPX $env:CER $(if ($env:STORE) { $env:STORE }) --clobber
+      # Submitting needs a Partner Center API login (Account settings → User management → Microsoft Entra
+      # applications, role Manager) in the four PARTNER_CENTER_* secrets, and the app's Store ID (9N…) in the
+      # MSSTORE_PRODUCT_ID variable. The submission adds this package; the desktop MSIX already there stays.
+      - name: Submit to the Microsoft Store
+        if: (github.event_name == 'release' || inputs.tag != '') && env.STORE != '' && vars.MSSTORE_PRODUCT_ID != ''
+        env:
+          TENANT: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
+          CLIENT: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
+          SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
+          SELLER: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
+          PRODUCT: ${{ vars.MSSTORE_PRODUCT_ID }}
+        shell: pwsh
+        run: |
+          if (-not $env:SECRET) { Write-Host "No Partner Center login yet; the package is on the release for a manual submission."; exit 0 }
+          dotnet tool install -g Microsoft.Store.CLI 2>$null; $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
+          msstore reconfigure --tenantId $env:TENANT --sellerId $env:SELLER --clientId $env:CLIENT --clientSecret $env:SECRET
+          msstore publish $env:STORE --appId $env:PRODUCT --noCommit:$false
+          if ($LASTEXITCODE) { exit 1 }

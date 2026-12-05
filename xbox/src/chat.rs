@@ -59,7 +59,8 @@ impl Chat {
         self.waiting = Some(rx);
     }
 
-    pub fn ui(&mut self, ctx: &egui::Context) {
+    pub fn ui(&mut self, ui: &mut egui::Ui) {
+        let style = ui.style().clone();
         if let Some(rx) = &self.waiting {
             if let Ok(result) = rx.try_recv() {
                 let text = result.unwrap_or_else(|e| format!("Something went wrong: {e}"));
@@ -70,7 +71,7 @@ impl Chat {
         // TVs cut off the edges: keep everything inside the title-safe area.
         let margin = egui::Margin::symmetric(48, 27);
         if self.key.is_empty() {
-            egui::CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).inner_margin(margin)).show(ctx, |ui| {
+            egui::CentralPanel::default().frame(egui::Frame::central_panel(&style).inner_margin(margin)).show(ui, |ui| {
                 ui.heading("Blablador");
                 ui.label(format!("Paste or type your Blablador API key. Get one at {}/tokens/new", blablador_models::TOKEN_GENERATOR));
                 let field = ui.add(egui::TextEdit::singleline(&mut self.key_draft).password(true).desired_width(f32::INFINITY));
@@ -86,7 +87,7 @@ impl Chat {
             });
             return;
         }
-        egui::TopBottomPanel::bottom("composer").frame(egui::Frame::side_top_panel(&ctx.style()).inner_margin(margin)).show(ctx, |ui| {
+        egui::Panel::bottom("composer").frame(egui::Frame::side_top_panel(&style).inner_margin(margin)).show(ui, |ui| {
             ui.horizontal(|ui| {
                 let busy = self.waiting.is_some();
                 let send = ui.add_enabled(!busy, egui::Button::new(if busy { "…" } else { "Send" }));
@@ -96,13 +97,13 @@ impl Chat {
                 }
             });
         });
-        egui::CentralPanel::default().frame(egui::Frame::central_panel(&ctx.style()).inner_margin(margin)).show(ctx, |ui| {
+        egui::CentralPanel::default().frame(egui::Frame::central_panel(&style).inner_margin(margin)).show(ui, |ui| {
             egui::ScrollArea::vertical().stick_to_bottom(true).auto_shrink(false).show(ui, |ui| {
                 if self.messages.is_empty() {
                     ui.heading("How can I help you today?");
                 }
                 for m in &self.messages {
-                    let frame = egui::Frame::new().inner_margin(10).corner_radius(10).fill(if m.user { ui.visuals().faint_bg_color } else { egui::Color32::TRANSPARENT });
+                    let frame = egui::Frame::default().inner_margin(10).corner_radius(10).fill(if m.user { ui.visuals().faint_bg_color } else { egui::Color32::TRANSPARENT });
                     frame.show(ui, |ui| {
                         ui.label(egui::RichText::new(if m.user { "You" } else { "Blablador" }).strong());
                         ui.label(&m.text);
