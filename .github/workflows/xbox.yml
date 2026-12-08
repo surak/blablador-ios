@@ -78,7 +78,13 @@ jobs:
             $store = "Blablador-$version-xbox-store.appx"
             & "$($sdk.FullName)\makeappx.exe" pack /d $layout /p $store /o
             if ($LASTEXITCODE) { exit 1 }
-            Compress-Archive -Path $store -DestinationPath "Blablador-$version-xbox.zip" -Force
+            # Partner Center wants bundles once an app shipped one (the Windows package is a bundle).
+            New-Item -ItemType Directory -Force bundle | Out-Null
+            Move-Item $store bundle/
+            $bundle = "Blablador-$version-xbox.appxbundle"
+            & "$($sdk.FullName)\makeappx.exe" bundle /d bundle /p $bundle /bv "$version.0" /o
+            if ($LASTEXITCODE) { exit 1 }
+            Compress-Archive -Path $bundle -DestinationPath "Blablador-$version-xbox.zip" -Force
             Move-Item "Blablador-$version-xbox.zip" "Blablador-$version-xbox.appxupload" -Force
             "STORE=Blablador-$version-xbox.appxupload" >> $env:GITHUB_ENV
           }
