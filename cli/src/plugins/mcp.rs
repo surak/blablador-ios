@@ -354,6 +354,50 @@ pub struct Mcp {
     warnings: Mutex<Vec<String>>,
 }
 
+/// Servers `/mcp add NAME` knows by name. Safari's comes with macOS: safaridriver speaks MCP over stdio.
+pub const PRESETS: &[(&str, &str, &[&str])] = &[("safari", "/usr/bin/safaridriver", &["--mcp"])];
+
+fn edit_config(file: &Path, change: impl FnOnce(&mut serde_json::Map<String, Value>) -> Result<String, String>) -> Result<String, String> {
+    let mut root: Value = match std::fs::read_to_string(file) {
+        Ok(text) => serde_json::from_str(&text).map_err(|e| format!("{}: {e}", file.display()))?,
+        Err(_) => json!({}),
+    };
+    if !root["mcpServers"].is_object() {
+        root["mcpServers"] = json!({});
+    }
+    let message = change(root["mcpServers"].as_object_mut().unwrap())?;
+    if let Some(dir) = file.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    std::fs::write(file, serde_json::to_string_pretty(&root).unwrap()).map_err(|e| format!("{}: {e}", file.display()))?;
+    Ok(message)
+}
+
+pub fn add_preset(file: &Path, name: &str) -> Result<String, String> {
+    let Some((name, command, args)) = PRESETS.iter().find(|p| p.0.eq_ignore_ascii_case(name)) else {
+        let known: Vec<&str> = PRESETS.iter().map(|p| p.0).collect();
+        return Err(format!("No server called {name}. Known: {}. Others go into {} by hand.", known.join(", "), file.display()));
+    };
+    if !Path::new(command).exists() {
+        return Err(format!("{command} isn't on this computer ({name} needs macOS with Safari)."));
+    }
+    edit_config(file, |servers| {
+        servers.insert(name.to_string(), json!({"command": command, "args": args}));
+        let mut note = format!("Added {name} to {}. Start a new bla to use it.", file.display());
+        if *name == "safari" {
+            note.push_str(" Safari needs Develop → Allow Remote Automation (or `safaridriver --enable` once).");
+        }
+        Ok(note)
+    })
+}
+
+pub fn remove_server(file: &Path, name: &str) -> Result<String, String> {
+    edit_config(file, |servers| match servers.remove(name) {
+        Some(_) => Ok(format!("Removed {name}. Start a new bla to drop its tools.")),
+        None => Err(format!("{} has no server called {name}.", file.display())),
+    })
+}
+
 impl Mcp {
     /// Reads the config files and starts the servers, all at once.
     pub fn new(project_root: &Path, trusted: bool) -> Mcp {
@@ -448,7 +492,7 @@ impl Plugin for Mcp {
         self.tools.clone()
     }
     fn commands(&self) -> Vec<CommandSpec> {
-        vec![CommandSpec { name: "mcp".into(), help: "the MCP servers, their status and tools".into() }]
+        vec![CommandSpec { name: "mcp".into(), help: "the MCP servers, their status and tools; /mcp add safari, /mcp remove NAME".into() }]
     }
     fn system_prompt(&self, _session: &Session, sections: &mut Vec<String>) {
         if !self.tools.is_empty() {
@@ -462,6 +506,11 @@ impl Plugin for Mcp {
     fn command(&self, _ctx: &Ctx, name: &str, _args: &str, _messages: &mut Vec<Message>) -> Option<Result<CommandResult, String>> {
         if name != "mcp" {
             return None;
+        }
+        let words: Vec<&str> = _args.split_whitespace().collect();
+        if let [verb @ ("add" | "remove"), server] = words.as_slice() {
+            let file = util::bla_home().join("mcp.json");
+            return Some(if *verb == "add" { add_preset(&file, server) } else { remove_server(&file, server) }.map(CommandResult::Output));
         }
         if self.status.is_empty() {
             return Some(Ok(CommandResult::Output(format!(
@@ -539,6 +588,23 @@ for line in sys.stdin:
         let body = body.replace("\n data:", "\ndata:");
         assert_eq!(answer_in_sse(&body, 3).unwrap()["result"]["ok"], json!(true));
         assert!(answer_in_sse(&body, 4).is_none());
+    }
+
+    #[test]
+    fn adds_and_removes_a_preset() {
+        let dir = std::env::temp_dir().join(format!("bla-mcp-preset-{}", std::process::id()));
+        let file = dir.join("mcp.json");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(&file, r#"{"mcpServers": {"other": {"command": "x"}}}"#).unwrap();
+        assert!(add_preset(&file, "nope").is_err());
+        if Path::new("/usr/bin/safaridriver").exists() {
+            add_preset(&file, "Safari").unwrap();
+            let list = read_config(&file).unwrap();
+            assert!(list.iter().any(|c| c.name == "safari" && matches!(&c.transport, Transport::Stdio { command, args, .. } if command == "/usr/bin/safaridriver" && args == &["--mcp"])));
+            remove_server(&file, "safari").unwrap();
+        }
+        assert_eq!(read_config(&file).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

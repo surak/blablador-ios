@@ -1,10 +1,13 @@
 import SwiftUI
 
-/// A Model Context Protocol server reached over HTTP ("Streamable HTTP" transport).
+/// A Model Context Protocol server: reached over HTTP ("Streamable HTTP" transport), or on the Mac a program
+/// started with `command` and spoken to over its stdin and stdout (Safari's `safaridriver --mcp`).
 struct MCPServer: Identifiable, Codable, Hashable {
     var id = UUID()
     var name: String
     var url: String
+    /// A command line run by zsh on this Mac (stdio transport); when set, `url` and `token` are unused.
+    var command = ""
     /// Sent as "Authorization: Bearer …" when set.
     var token = ""
     var enabled = true
@@ -17,7 +20,98 @@ struct MCPServer: Identifiable, Codable, Hashable {
         let slug = String(words.joined(separator: "_").prefix(20))
         return slug.isEmpty ? "mcp" : slug
     }
+
+    var isLocal: Bool { !command.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// Safari's own MCP server, part of macOS.
+    static let safariCommand = "/usr/bin/safaridriver --mcp"
+    static var safari: MCPServer { MCPServer(name: "Safari", url: "", command: safariCommand) }
+
+    enum CodingKeys: String, CodingKey { case id, name, url, command, token, enabled, askBeforeCalls }
 }
+
+extension MCPServer {
+    // Servers saved before `command` existed have no such key.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = try c.decodeIfPresent(UUID.self, forKey: .id) ?? UUID()
+        name = try c.decode(String.self, forKey: .name)
+        url = try c.decodeIfPresent(String.self, forKey: .url) ?? ""
+        command = try c.decodeIfPresent(String.self, forKey: .command) ?? ""
+        token = try c.decodeIfPresent(String.self, forKey: .token) ?? ""
+        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        askBeforeCalls = try c.decodeIfPresent(Bool.self, forKey: .askBeforeCalls) ?? true
+    }
+}
+
+#if os(macOS)
+/// A server running as a child process: one JSON-RPC message per line each way.
+final class MCPProcess: @unchecked Sendable {
+    private let process = Process()
+    private let input: FileHandle
+    private let lock = NSLock()
+    private var waiting: [Int: CheckedContinuation<[String: Any], Error>] = [:]
+    private var ended = false
+
+    init(command: String) throws {
+        process.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        process.arguments = ["-lc", command]
+        let stdin = Pipe(), stdout = Pipe()
+        process.standardInput = stdin
+        process.standardOutput = stdout
+        process.standardError = FileHandle.nullDevice
+        // The API key never reaches another program.
+        var environment = ProcessInfo.processInfo.environment
+        environment["BLABLADOR_API_KEY"] = nil
+        process.environment = environment
+        input = stdin.fileHandleForWriting
+        try process.run()
+        let output = stdout.fileHandleForReading
+        Task.detached { [weak self] in
+            do {
+                for try await line in output.bytes.lines {
+                    guard let object = try? JSONSerialization.jsonObject(with: Data(line.utf8)) as? [String: Any],
+                          let id = object["id"] as? Int else { continue }
+                    self?.finish(id, .success(object))
+                }
+            } catch {}
+            self?.endAll()
+        }
+    }
+
+    var isRunning: Bool { lock.withLock { !ended } && process.isRunning }
+
+    private func finish(_ id: Int, _ result: Result<[String: Any], Error>) {
+        let continuation = lock.withLock { waiting.removeValue(forKey: id) }
+        continuation?.resume(with: result)
+    }
+
+    private func endAll() {
+        let all = lock.withLock { ended = true; defer { waiting = [:] }; return waiting.values }
+        for continuation in all { continuation.resume(throwing: MCPError.rpc("The server program stopped.")) }
+    }
+
+    func write(_ message: [String: Any]) throws {
+        var data = try JSONSerialization.data(withJSONObject: message)
+        data.append(0x0A)
+        try input.write(contentsOf: data)
+    }
+
+    func request(_ message: [String: Any], id: Int) async throws -> [String: Any] {
+        try await withCheckedThrowingContinuation { continuation in
+            let gone = lock.withLock { () -> Bool in
+                if ended { return true }
+                waiting[id] = continuation
+                return false
+            }
+            if gone { continuation.resume(throwing: MCPError.rpc("The server program stopped.")); return }
+            do { try write(message) } catch { finish(id, .failure(error)) }
+        }
+    }
+
+    deinit { if process.isRunning { process.terminate() } }
+}
+#endif
 
 struct MCPTool: Hashable {
     let server: UUID
@@ -53,6 +147,9 @@ actor MCPClient {
     private var sessionID: String?
     private var initialized = false
     private var nextID = 1
+#if os(macOS)
+    private var local: MCPProcess?
+#endif
 
     init(server: MCPServer) { self.server = server }
 
@@ -124,6 +221,23 @@ actor MCPClient {
 
     @discardableResult
     private func send(_ message: [String: Any], expectsAnswer: Bool) async throws -> [String: Any]? {
+        if server.isLocal {
+#if os(macOS)
+            if local?.isRunning != true {
+                local = try MCPProcess(command: server.command)
+                if message["method"] as? String != "initialize" {
+                    // A program that stopped is started again and has to be introduced again.
+                    initialized = false
+                    try await initializeIfNeeded()
+                }
+            }
+            guard let local else { throw MCPError.noResponse }
+            guard expectsAnswer, let id = message["id"] as? Int else { try local.write(message); return nil }
+            return try await local.request(message, id: id)
+#else
+            throw MCPError.rpc("Servers that run as a program work only on the Mac.")
+#endif
+        }
         guard let url = URL(string: server.url.trimmingCharacters(in: .whitespacesAndNewlines)), url.scheme?.lowercased() == "https"
                 || (url.scheme?.lowercased() == "http" && ["localhost", "127.0.0.1"].contains(url.host() ?? "")) else {
             throw MCPError.badURL
@@ -284,8 +398,15 @@ struct MCPServersView: View {
                 }
                 .onDelete { offsets in library.delete(Set(offsets.map { library.servers[$0].id })) }
                 Button("Add server…") { editing = MCPServer(name: "", url: "https://") }
+#if os(macOS)
+                if !library.servers.contains(where: { $0.command == MCPServer.safariCommand }),
+                   FileManager.default.isExecutableFile(atPath: "/usr/bin/safaridriver") {
+                    Button("Add Safari") { library.save(.safari) }
+                        .help("Safari's own MCP server (safaridriver --mcp): the assistant can open tabs, read pages, click and fill in forms in Safari.")
+                }
+#endif
             } footer: {
-                Text("Connect services that speak the Model Context Protocol (MCP), such as GitLab, a calendar or your own tools, and the assistant can use their tools in every chat. Blablador connects over HTTPS (\"Streamable HTTP\"). Tool calls wait for your OK unless you turn that off for a server. What a tool returns is treated like web content: it can't change the assistant's memory.")
+                Text("Connect services that speak the Model Context Protocol (MCP), such as GitLab, a calendar or your own tools, and the assistant can use their tools in every chat. Blablador connects over HTTPS (\"Streamable HTTP\"); on the Mac a server can also be a program it starts, such as Safari's (Add Safari; Safari needs Develop → Allow Remote Automation). Tool calls wait for your OK unless you turn that off for a server. What a tool returns is treated like web content: it can't change the assistant's memory.")
             }
         }
         .formStyle(.grouped)
@@ -308,20 +429,26 @@ private struct MCPServerEditor: View {
     @State var server: MCPServer
     @Environment(\.dismiss) private var dismiss
     @State private var confirmDelete = false
+    @State private var runsProgram = false
 
     var body: some View {
         Form {
             Section {
                 TextField("Name, e.g. GitLab", text: $server.name)
-                TextField("https://example.org/mcp", text: $server.url)
-                    .autocorrectionDisabled()
-#if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    .keyboardType(.URL)
+#if os(macOS)
+                Picker("Connect", selection: $runsProgram) {
+                    Text("Over the internet").tag(false)
+                    Text("Run a program on this Mac").tag(true)
+                }
 #endif
-                SecureField("Access token (optional)", text: $server.token)
+                if runsProgram {
+                    TextField("Command, e.g. /usr/bin/safaridriver --mcp", text: $server.command)
+                        .autocorrectionDisabled()
+                } else {
+                    urlFields
+                }
             } footer: {
-                Text("The token is sent as \"Authorization: Bearer …\" and stored encrypted on this device.")
+                Text(runsProgram ? "Run with zsh; the program speaks MCP on its standard input and output." : "The token is sent as \"Authorization: Bearer …\" and stored encrypted on this device.")
             }
             Section {
                 Toggle("On", isOn: $server.enabled)
@@ -334,16 +461,18 @@ private struct MCPServerEditor: View {
             }
         }
         .formStyle(.grouped)
+        .onAppear { runsProgram = server.isLocal }
         .navigationTitle(server.name.isEmpty ? "New server" : server.name)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
                 Button("Save") {
                     server.name = server.name.trimmingCharacters(in: .whitespacesAndNewlines)
                     server.url = server.url.trimmingCharacters(in: .whitespacesAndNewlines)
+                    server.command = runsProgram ? server.command.trimmingCharacters(in: .whitespacesAndNewlines) : ""
                     MCPLibrary.shared.save(server)
                     dismiss()
                 }
-                .disabled(server.name.trimmingCharacters(in: .whitespaces).isEmpty || URL(string: server.url)?.host() == nil)
+                .disabled(server.name.trimmingCharacters(in: .whitespaces).isEmpty || (runsProgram ? server.command.trimmingCharacters(in: .whitespaces).isEmpty : URL(string: server.url)?.host() == nil))
             }
             ToolbarItem(placement: .cancellationAction) {
                 Button("Cancel") { dismiss() }
@@ -358,5 +487,15 @@ private struct MCPServerEditor: View {
 #if os(macOS)
         .frame(minWidth: 420, minHeight: 360)
 #endif
+    }
+
+    @ViewBuilder private var urlFields: some View {
+                TextField("https://example.org/mcp", text: $server.url)
+                    .autocorrectionDisabled()
+#if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    .keyboardType(.URL)
+#endif
+                SecureField("Access token (optional)", text: $server.token)
     }
 }
