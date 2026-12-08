@@ -34,22 +34,71 @@ fn swarms() -> PathBuf {
     crate::util::bla_home().join("swarms")
 }
 
-/// The swarm to show: the one named, else the one most recently changed.
+/// Whether the chat that coordinates a swarm is still running: its `pid` file names a live process. Swarms from
+/// before the pid file, or whose chat has quit, are finished — their workers die with the chat.
+fn live(dir: &Path) -> bool {
+    std::fs::read_to_string(dir.join("pid")).ok().and_then(|p| p.trim().parse().ok()).is_some_and(crate::audit::alive)
+}
+
+/// Every swarm on this machine, newest first: (id, folder, title, live).
+fn all() -> Vec<(String, PathBuf, String, bool)> {
+    let mut list: Vec<_> = std::fs::read_dir(swarms())
+        .map(|r| r.filter_map(Result::ok).map(|e| e.path()).filter(|p| p.is_dir()).collect())
+        .unwrap_or_else(|_| Vec::new())
+        .into_iter()
+        .map(|p: PathBuf| {
+            let id = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+            let title = std::fs::read_to_string(p.join("title")).unwrap_or_default().trim().to_string();
+            let live = live(&p);
+            (id, p, title, live)
+        })
+        .collect();
+    list.sort_by(|a, b| b.0.cmp(&a.0));
+    list
+}
+
+const NONE_RUNNING: &str = "No swarm is running. Start one in bla's chat with /swarm TASK, then run `bla swarm` in another terminal \
+to watch it. `bla swarm list` shows earlier ones (`bla swarm ID` opens one), `bla swarm clear` deletes the finished ones.";
+
+/// The swarm to show: the one named, else the newest one still running.
 fn find(id: Option<&str>) -> Result<PathBuf, String> {
     if let Some(id) = id {
         let dir = swarms().join(id);
-        return if dir.join("board.jsonl").exists() || dir.join("title").exists() { Ok(dir) } else { Err(format!("No swarm {id}.")) };
+        return if dir.join("board.jsonl").exists() || dir.join("title").exists() { Ok(dir) } else { Err(format!("No swarm {id}. `bla swarm list` shows them.")) };
     }
-    let newest = std::fs::read_dir(swarms())
-        .map_err(|_| "No swarms yet. Start one in bla with /swarm TASK.".to_string())?
-        .filter_map(Result::ok)
-        .filter_map(|e| {
-            let p = e.path();
-            let changed = std::fs::metadata(p.join("board.jsonl")).or_else(|_| e.metadata()).and_then(|m| m.modified()).ok()?;
-            Some((changed, p))
-        })
-        .max_by_key(|(t, _)| *t);
-    newest.map(|(_, p)| p).ok_or_else(|| "No swarms yet. Start one in bla with /swarm TASK.".into())
+    all().into_iter().find(|s| s.3).map(|s| s.1).ok_or_else(|| NONE_RUNNING.into())
+}
+
+/// `bla swarm list`.
+pub fn list() -> String {
+    let list = all();
+    if list.is_empty() {
+        return "No swarms yet. Start one in bla's chat with /swarm TASK.".into();
+    }
+    list.iter().map(|(id, _, title, live)| format!("{id}  {}{title}", if *live { "[running] " } else { "" })).collect::<Vec<_>>().join("\n")
+}
+
+/// `bla swarm clear`: deletes every finished swarm. Worktrees are unregistered from git first; their branches stay.
+pub fn clear() -> String {
+    let mut n = 0;
+    for (_, dir, _, live) in all() {
+        if live {
+            continue;
+        }
+        if let Ok(trees) = std::fs::read_dir(dir.join("worktrees")) {
+            for t in trees.filter_map(Result::ok) {
+                let _ = std::process::Command::new("git").arg("-C").arg(t.path()).args(["worktree", "remove", "--force", "."]).output();
+            }
+        }
+        if std::fs::remove_dir_all(&dir).is_ok() {
+            n += 1;
+        }
+    }
+    match n {
+        0 => "No finished swarms to clear.".into(),
+        1 => "Cleared 1 finished swarm.".into(),
+        n => format!("Cleared {n} finished swarms."),
+    }
 }
 
 fn tail(path: &Path) -> String {

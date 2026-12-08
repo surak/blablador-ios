@@ -516,7 +516,7 @@ pub fn live() -> Option<String> {
 }
 
 /// Whether a process is still alive, so a lock left by a crash doesn't block audits for ever.
-fn alive(pid: u32) -> bool {
+pub fn alive(pid: u32) -> bool {
     if pid == std::process::id() {
         return true;
     }

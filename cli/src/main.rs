@@ -186,6 +186,11 @@ fn main() {
 
     // The members of the newest swarm (or the one named) side by side, in a terminal of its own.
     if argv.first().is_some_and(|a| a == "swarm") && argv.len() <= 2 {
+        match argv.get(1).map(String::as_str) {
+            Some("list" | "ls") => return println!("{}", swarm_view::list()),
+            Some("clear") => return println!("{}", swarm_view::clear()),
+            _ => {}
+        }
         if let Err(e) = swarm_view::run(argv.get(1).map(String::as_str)) {
             fail(&e);
         }

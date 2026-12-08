@@ -339,7 +339,7 @@ impl Tool for Start {
         let (y, mo, d, h, mi, s) = crate::util::utc_now();
         let id = format!("{y:04}{mo:02}{d:02}-{h:02}{mi:02}{s:02}-{}", crate::util::random_hex(4));
         let dir = crate::util::bla_home().join("swarms").join(&id);
-        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("title"), title)) {
+        if let Err(e) = std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("title"), title)).and_then(|_| std::fs::write(dir.join("pid"), std::process::id().to_string())) {
             return ToolOutput::err(format!("can't make the board: {e}"));
         }
         let board = Board { dir };
