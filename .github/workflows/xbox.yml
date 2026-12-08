@@ -100,6 +100,8 @@ jobs:
       # Submitting needs a Partner Center API login (Account settings → User management → Microsoft Entra
       # applications, role Manager) in the four PARTNER_CENTER_* secrets, and the app's Store ID (9N…) in the
       # MSSTORE_PRODUCT_ID variable. The submission adds this package; the desktop MSIX already there stays.
+      - uses: microsoft/setup-msstore-cli@v1
+        if: (github.event_name == 'release' || inputs.tag != '') && env.STORE != '' && vars.MSSTORE_PRODUCT_ID != ''
       - name: Submit to the Microsoft Store
         if: (github.event_name == 'release' || inputs.tag != '') && env.STORE != '' && vars.MSSTORE_PRODUCT_ID != ''
         env:
@@ -111,7 +113,6 @@ jobs:
         shell: pwsh
         run: |
           if (-not $env:SECRET) { Write-Host "No Partner Center login yet; the package is on the release for a manual submission."; exit 0 }
-          dotnet tool install -g Microsoft.Store.CLI 2>$null; $env:PATH += ";$env:USERPROFILE\.dotnet\tools"
           msstore reconfigure --tenantId $env:TENANT --sellerId $env:SELLER --clientId $env:CLIENT --clientSecret $env:SECRET
           msstore publish $env:STORE --appId $env:PRODUCT
           if ($LASTEXITCODE) { exit 1 }
