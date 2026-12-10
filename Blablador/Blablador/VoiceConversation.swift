@@ -84,7 +84,12 @@ final class VoiceConversation: ObservableObject {
     private var transcribing = false
 
     /// Languages Apple only recognises on its servers (unreliable for a running conversation) go to Whisper.
-    var usesWhisper: Bool { !language.isEmpty && recognizer?.supportsOnDeviceRecognition != true }
+    /// Also when Apple's recognition keeps failing here (Dictation off, no speech model): it
+    /// then ends every request at once without a word, and nothing would ever be heard.
+    var usesWhisper: Bool { appleFailed || (!language.isEmpty && recognizer?.supportsOnDeviceRecognition != true) }
+    private var appleFailed = false
+    private var quickFailures = 0
+    private var requestStarted = Date()
     private var task: SFSpeechRecognitionTask?
     private var requestID = UUID()
     private var transcript = ""
@@ -409,6 +414,7 @@ final class VoiceConversation: ObservableObject {
         lastHeard = Date()
         let id = UUID()
         requestID = id
+        requestStarted = Date()
         task = recognizer?.recognitionTask(with: request) { [weak self] result, error in
             let text = result?.bestTranscription.formattedString
             let ended = error != nil || result?.isFinal == true
@@ -421,6 +427,18 @@ final class VoiceConversation: ObservableObject {
                     if ended || text != nil { self.transcript = ""; self.heard = self.carried }
                     if ended { try? await Task.sleep(for: .milliseconds(300)); if self.requestID == id { self.newRequest() } }
                     return
+                }
+                if text != nil { self.quickFailures = 0 }
+                if let error, text == nil, self.phase == .listening, Date().timeIntervalSince(self.requestStarted) < 5 {
+                    // Ending within seconds with no word is a failure, not the timeout after a silence.
+                    self.quickFailures += 1
+                    if self.quickFailures >= 3 {
+                        Self.log.notice("apple recognition keeps failing, switching to whisper: \(error.localizedDescription, privacy: .public)")
+                        self.appleFailed = true
+                        self.notice = "Speech recognition on this device isn't working (on a Mac: is Dictation on in System Settings → Keyboard?), so Whisper listens instead."
+                        self.newRequest()
+                        return
+                    }
                 }
                 if let text, text != self.transcript {
                     self.transcript = text
