@@ -33,10 +33,10 @@ import kotlin.coroutines.resume
  */
 object DeviceTools {
     val names = setOf("calendar_list", "calendar_events", "create_event", "update_event", "delete_event", "find_free_time",
-        "find_contacts", "current_location")
+        "find_contacts", "current_location", "set_timer", "set_alarm")
 
     /** The tools that change something; the rest only read (and what they read counts as outside content). */
-    val writes = setOf("create_event", "update_event", "delete_event")
+    val writes = setOf("create_event", "update_event", "delete_event", "set_timer", "set_alarm")
 
     private fun type(t: String, description: String? = null) = buildJsonObject {
         put("type", t); if (description != null) put("description", description)
@@ -92,9 +92,18 @@ object DeviceTools {
             put("query", buildJsonObject { put("type", "string") })
         }, listOf("query")),
         Tools.function("current_location", "The device's current place (town, address) and coordinates.", buildJsonObject {}, emptyList()),
+        Tools.function("set_timer", "Start a countdown timer in the Clock app.", buildJsonObject {
+            put("seconds", type("integer", "Length in seconds, e.g. 600 for ten minutes."))
+            put("label", Tools.stringProperty("What it is for, e.g. Pasta."))
+        }, listOf("seconds")),
+        Tools.function("set_alarm", "Set an alarm in the Clock app.", buildJsonObject {
+            put("time", Tools.stringProperty("Local time of day, 07:30 or 7:30 pm."))
+            put("label", type("string"))
+            put("repeat", Tools.stringProperty("none, daily, weekdays or weekends", listOf("none", "daily", "weekdays", "weekends")))
+        }, listOf("time")),
     )
 
-    const val SYSTEM_PROMPT = "You can use the user's calendars from every account on the device (calendar_list, calendar_events, create_event, update_event to change or move, delete_event, find_free_time), contacts (find_contacts) and location (current_location). Use local times. Changes may need the user's confirmation; before changing or deleting, find the event with calendar_events and use its id."
+    const val SYSTEM_PROMPT = "You can use the user's calendars from every account on the device (calendar_list, calendar_events, create_event, update_event to change or move, delete_event, find_free_time), contacts (find_contacts), location (current_location) and the Clock app (set_timer, set_alarm). Use local times. Changes may need the user's confirmation; before changing or deleting, find the event with calendar_events and use its id."
 
     /** Android permissions a tool needs. */
     fun permissions(name: String): List<String> = when (name) {
@@ -142,6 +151,7 @@ object DeviceTools {
             "find_free_time" -> Calendars.freeTime(context, arguments)
             "find_contacts" -> contacts(context, jsonString(arguments?.get("query")).orEmpty())
             "current_location" -> location(context)
+            "set_timer", "set_alarm" -> Clock.run(context, name, arguments)
             else -> "Unknown tool $name."
         }
     }
@@ -208,5 +218,50 @@ object DeviceTools {
             if (parts.isNotEmpty()) text = "Place: ${parts.joinToString(", ")}. $text"
         }
         return text
+    }
+}
+
+/** Timers and alarms through the Clock app's public intents (what Siri's "set a timer" is on iOS). */
+object Clock {
+    /** "07:30", "7pm", "6h45" as hour and minute. */
+    fun time(text: String): Pair<Int, Int>? {
+        val match = Regex("""^(\d{1,2})(?:[:.h](\d{2}))?\s*(am|pm)?$""").find(text.trim().lowercase()) ?: return null
+        var hour = match.groupValues[1].toInt()
+        val minute = match.groupValues[2].ifEmpty { "0" }.toInt()
+        if (match.groupValues[3] == "pm" && hour < 12) hour += 12
+        if (match.groupValues[3] == "am" && hour == 12) hour = 0
+        return if (hour in 0..23 && minute in 0..59) hour to minute else null
+    }
+
+    fun run(context: Context, name: String, arguments: JsonObject?): String {
+        val label = jsonString(arguments?.get("label"))
+        val intent = if (name == "set_timer") {
+            val seconds = jsonString(arguments?.get("seconds"))?.toDoubleOrNull()?.toInt() ?: 0
+            if (seconds <= 0) return "A timer needs a length in seconds above 0."
+            android.content.Intent(android.provider.AlarmClock.ACTION_SET_TIMER)
+                .putExtra(android.provider.AlarmClock.EXTRA_LENGTH, seconds)
+        } else {
+            val text = jsonString(arguments?.get("time")).orEmpty()
+            val (hour, minute) = time(text) ?: return "Couldn't read the time \"$text\"; use 07:30."
+            val days = when (jsonString(arguments?.get("repeat"))) {
+                "daily" -> arrayListOf(1, 2, 3, 4, 5, 6, 7)
+                "weekdays" -> arrayListOf(2, 3, 4, 5, 6)
+                "weekends" -> arrayListOf(1, 7)
+                else -> null
+            }
+            android.content.Intent(android.provider.AlarmClock.ACTION_SET_ALARM)
+                .putExtra(android.provider.AlarmClock.EXTRA_HOUR, hour)
+                .putExtra(android.provider.AlarmClock.EXTRA_MINUTES, minute)
+                .apply { if (days != null) putExtra(android.provider.AlarmClock.EXTRA_DAYS, days) }
+        }
+        intent.putExtra(android.provider.AlarmClock.EXTRA_SKIP_UI, true)
+            .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+        if (label != null) intent.putExtra(android.provider.AlarmClock.EXTRA_MESSAGE, label)
+        return try {
+            context.startActivity(intent)
+            if (name == "set_timer") "Timer set in the Clock app." else "Alarm set in the Clock app."
+        } catch (e: android.content.ActivityNotFoundException) {
+            "This device has no clock app that takes timers and alarms."
+        }
     }
 }

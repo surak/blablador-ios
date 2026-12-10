@@ -175,6 +175,17 @@ struct SettingsView: View {
                         get: { DeviceTools.enabled },
                         set: { DeviceTools.enabled = $0; store.objectWillChange.send() }
                     ))
+#if os(macOS)
+                    Toggle("Timers, alarms, Shortcuts and AppleScript", isOn: Binding(
+                        get: { SystemActions.enabled },
+                        set: { SystemActions.enabled = $0; store.objectWillChange.send() }
+                    ))
+#else
+                    Toggle("Timers and alarms", isOn: Binding(
+                        get: { SystemActions.enabled },
+                        set: { SystemActions.enabled = $0; store.objectWillChange.send() }
+                    ))
+#endif
                 } footer: {
                     Text("Lets the model search the web via search.blablador.fz-juelich.de when it needs current information.")
                 }

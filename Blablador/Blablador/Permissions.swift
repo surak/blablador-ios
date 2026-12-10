@@ -36,6 +36,10 @@ final class ToolPermissions: ObservableObject {
         Kind(id: "calendarWrite", name: "Change calendars and reminders", icon: "calendar.badge.plus", detail: "Create, change, move and delete events; add reminders", defaultRule: .ask),
         Kind(id: "contacts", name: "Look up contacts", icon: "person.crop.circle", detail: "Names, phone numbers, emails", defaultRule: .allow),
         Kind(id: "location", name: "Current location", icon: "location", detail: "Where this device is, roughly", defaultRule: .ask),
+        Kind(id: "timers", name: "Timers and alarms", icon: "timer", detail: "Set, list and cancel timers and alarms", defaultRule: .allow),
+        Kind(id: "song", name: "Recognise songs", icon: "shazam.logo", detail: "Listen with the microphone and ask Shazam", defaultRule: .ask),
+        Kind(id: "shortcuts", name: "Run Shortcuts (Mac)", icon: "square.stack.3d.up", detail: "Run your Shortcuts: Focus, Home, music, messages…", defaultRule: .ask),
+        Kind(id: "applescript", name: "Run AppleScript (Mac)", icon: "applescript", detail: "Control apps and settings on this Mac", defaultRule: .ask),
         Kind(id: "schedule", name: "Schedule tasks", icon: ToolIcon.schedule, detail: "Create tasks that run at set times", defaultRule: .ask),
         Kind(id: "driveRead", name: "Read Google Drive (Mac)", icon: "externaldrive.connected.to.line.below", detail: "Search and read files in the Drive folder", defaultRule: .allow),
         Kind(id: "driveSave", name: "Save to Google Drive (Mac)", icon: "externaldrive.badge.plus", detail: "Write new files into the Drive folder", defaultRule: .ask),
@@ -92,6 +96,10 @@ final class ToolPermissions: ObservableObject {
         case "create_event", "update_event", "delete_event", "create_reminder": "calendarWrite"
         case "find_contacts": "contacts"
         case "current_location": "location"
+        case "set_timer", "set_alarm", "list_timers", "cancel_timer": "timers"
+        case "identify_song": "song"
+        case "run_shortcut": "shortcuts"
+        case "run_applescript": "applescript"
         case "schedule_task": "schedule"
         case "drive_search", "drive_read": "driveRead"
         case "drive_save": "driveSave"

@@ -24,6 +24,7 @@ class ToolPermissions(context: Context?, private val mcp: () -> List<McpServer> 
             Kind("calendarWrite", "Change calendars", "Create, change, move and delete events", Rule.ask),
             Kind("contacts", "Look up contacts", "Names, phone numbers, emails", Rule.allow),
             Kind("location", "Current location", "Where this device is, roughly", Rule.ask),
+            Kind("timers", "Timers and alarms", "Set timers and alarms in the Clock app", Rule.allow),
             Kind("schedule", "Schedule tasks", "Create tasks that run at set times", Rule.ask),
         )
 
@@ -37,6 +38,7 @@ class ToolPermissions(context: Context?, private val mcp: () -> List<McpServer> 
             "create_event", "update_event", "delete_event", "create_reminder" -> "calendarWrite"
             "find_contacts" -> "contacts"
             "current_location" -> "location"
+            "set_timer", "set_alarm" -> "timers"
             "schedule_task" -> "schedule"
             "write_file", "edit_file" -> "files"
             "run_command" -> "command"

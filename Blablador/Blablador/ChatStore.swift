@@ -1253,6 +1253,7 @@ final class ChatStore: ObservableObject {
         let useWeb = webSearchEnabled || mentioned.contains("web")
         let usePython = pythonEnabled || mentioned.contains("python")
         let useDevice = DeviceTools.enabled || mentioned.contains("device")
+        let useSystem = SystemActions.enabled || mentioned.contains("system")
         let useImages = imageToolsEnabled || mentioned.contains("image")
         let useSpeech = (VoiceLibrary.shared.toolsEnabled || mentioned.contains("speech")) && !voiceConversation
 
@@ -1269,6 +1270,7 @@ final class ChatStore: ObservableObject {
             system += " You can speak aloud with generate_speech when the user asks you to say, read or voice something. Never claim you spoke unless the tool succeeded."
         }
         if useDevice { system += " " + DeviceTools.systemPrompt }
+        if useSystem { system += " " + SystemActions.systemPrompt }
 #if os(macOS)
         let useDrive = GoogleDrive.available
         if useDrive { system += " " + GoogleDrive.systemPrompt }
@@ -1329,6 +1331,7 @@ final class ChatStore: ObservableObject {
         tools += conversation.isEphemeral ? [SkillTools.suggest, PlanTools.tool, TaskScheduler.tool] : [ChatSearch.tool, SkillTools.suggest, PlanTools.tool, TaskScheduler.tool]
         if usePython { tools.append(PythonRunner.tool) }
         if useDevice { tools += DeviceTools.definitions }
+        if useSystem { tools += SystemActions.definitions }
 #if os(macOS)
         if useDrive { tools += GoogleDrive.definitions }
 #endif
@@ -1850,6 +1853,7 @@ final class ChatStore: ObservableObject {
             var title = "Let Blablador use \(name)?"
             var detail = (try? JSONSerialization.data(withJSONObject: arguments, options: [.prettyPrinted, .sortedKeys])).map { String(decoding: $0, as: UTF8.self) } ?? ""
             if let device = DeviceTools.approval(name, arguments) { (title, detail) = device }
+            if let action = SystemActions.approval(name, arguments) { (title, detail) = action }
             if name == "drive_save" {
                 title = "Save “\(arguments["path"] as? String ?? "file")” to your Google Drive?"
                 detail = String((arguments["content"] as? String ?? "").prefix(1_500))
@@ -1940,6 +1944,20 @@ final class ChatStore: ObservableObject {
 #else
             return ("Google Drive tools work on the Mac only.", .failed)
 #endif
+        } else if SystemActions.names.contains(name) {
+            // What a shortcut or script returns can be anything on the Mac (mail, messages, web pages).
+            if name == "run_shortcut" || name == "run_applescript" || name == "identify_song" { outsideContent = true }
+            updateMessage(replyID) {
+                $0.status = name == "run_shortcut" ? "Running “\(arguments["name"] as? String ?? "")”…"
+                    : name == "run_applescript" ? "Running AppleScript…"
+                    : name == "list_shortcuts" ? "Looking at your shortcuts…"
+                    : name == "identify_song" ? "Listening for the song…" : "Setting it…"
+            }
+            do {
+                return (try await SystemActions.run(name, arguments), .done)
+            } catch {
+                return (error.localizedDescription, .failed)
+            }
         } else if DeviceTools.names.contains(name) {
             if !DeviceTools.writes.contains(name) { outsideContent = true }
             updateMessage(replyID) { $0.status = name == "current_location" ? "Finding your location…" : name == "find_contacts" ? "Looking up contacts…" : DeviceTools.writes.contains(name) ? "Updating your calendar…" : "Checking your calendar…" }
