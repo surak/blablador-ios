@@ -1,3 +1,10 @@
+#if os(iOS) && canImport(AlarmKit)
+import AlarmKit
+import SwiftUI
+#endif
+#if os(macOS)
+import AVFoundation
+#endif
 import Foundation
 import ShazamKit
 import UserNotifications
@@ -118,11 +125,65 @@ enum SystemActions {
         let content = UNMutableNotificationContent()
         content.title = (label?.isEmpty == false ? label! : title)
         content.body = label?.isEmpty == false ? title : ""
-        content.sound = .default
+        content.sound = sound(alarm: title == "Alarm")
         content.interruptionLevel = .timeSensitive
         content.userInfo = ["timer": true, "label": label ?? "", "fires": when.timeIntervalSince1970]
         return content
     }
+
+    /// The device's own timer and alarm tones. On the Mac, Radial (the iPhone's timer) and Radar (its alarm) from the
+    /// system's ringtone library, repeated to just under the 30 seconds a notification sound may last and saved where
+    /// notifications look for sounds (~/Library/Sounds); a single plain notification blip was easy to miss.
+    private static func sound(alarm: Bool) -> UNNotificationSound {
+#if os(macOS)
+        let name = alarm ? "Blablador Alarm.caf" : "Blablador Timer.caf"
+        if let folder = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?.appendingPathComponent("Sounds") {
+            let target = folder.appendingPathComponent(name)
+            if FileManager.default.fileExists(atPath: target.path) || makeTone(alarm ? "Radar" : "Radial-EncoreInfinitum", to: target) {
+                return UNNotificationSound(named: UNNotificationSoundName(name))
+            }
+        }
+        return .default
+#else
+        return .defaultCritical
+#endif
+    }
+
+#if os(macOS)
+    nonisolated static func makeTone(_ ringtone: String, to target: URL, seconds: Double = 29) -> Bool {
+        let source = URL(fileURLWithPath: "/System/Library/PrivateFrameworks/ToneLibrary.framework/Versions/A/Resources/Ringtones/\(ringtone).m4r")
+        guard let input = try? AVAudioFile(forReading: source),
+              let format = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 22_050, channels: 1, interleaved: false),
+              let converter = AVAudioConverter(from: input.processingFormat, to: format),
+              let whole = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: AVAudioFrameCount(input.length)) else { return false }
+        do {
+            try input.read(into: whole)
+            let ratio = format.sampleRate / input.processingFormat.sampleRate
+            guard let tone = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(Double(whole.frameLength) * ratio) + 1024) else { return false }
+            var fed = false
+            var problem: NSError?
+            converter.convert(to: tone, error: &problem) { _, status in
+                if fed { status.pointee = .endOfStream; return nil }
+                fed = true; status.pointee = .haveData; return whole
+            }
+            guard problem == nil, tone.frameLength > 0 else { return false }
+            try FileManager.default.createDirectory(at: target.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let partial = target.deletingLastPathComponent().appendingPathComponent(".\(target.lastPathComponent)")
+            try? FileManager.default.removeItem(at: partial)
+            let output = try AVAudioFile(forWriting: partial, settings: [
+                AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 22_050, AVNumberOfChannelsKey: 1,
+                AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
+            ], commonFormat: .pcmFormatFloat32, interleaved: false)
+            let rounds = max(1, Int(seconds * format.sampleRate) / Int(tone.frameLength))
+            for _ in 0..<rounds { try output.write(from: tone) }
+            try? FileManager.default.removeItem(at: target)
+            try FileManager.default.moveItem(at: partial, to: target)
+            return true
+        } catch {
+            return false
+        }
+    }
+#endif
 
     static func duration(_ seconds: Int) -> String {
         let formatter = DateComponentsFormatter()
@@ -134,8 +195,13 @@ enum SystemActions {
     private static func setTimer(_ arguments: [String: Any]) async throws -> String {
         let seconds = (arguments["seconds"] as? Int) ?? (arguments["seconds"] as? Double).map { Int($0) } ?? Int(arguments["seconds"] as? String ?? "") ?? 0
         guard seconds > 0 else { throw ActionError.message("A timer needs a length in seconds above 0.") }
-        try await authorize()
         let label = arguments["label"] as? String
+#if os(iOS) && canImport(AlarmKit)
+        if #available(iOS 26, *), await SystemClock.usable() {
+            return try await SystemClock.timer(seconds: seconds, label: label)
+        }
+#endif
+        try await authorize()
         let fires = Date().addingTimeInterval(TimeInterval(seconds))
         let id = "timer." + UUID().uuidString.prefix(8).lowercased()
         let request = UNNotificationRequest(identifier: id, content: content("Timer done", label, when: fires),
@@ -165,9 +231,14 @@ enum SystemActions {
     private static func setAlarm(_ arguments: [String: Any]) async throws -> String {
         let text = arguments["time"] as? String ?? ""
         guard let time = alarmTime(text) else { throw ActionError.message("Couldn't read the time \"\(text)\"; use 07:30 or an ISO 8601 date-time.") }
-        try await authorize()
         let label = arguments["label"] as? String
         let repeating = arguments["repeat"] as? String ?? "none"
+#if os(iOS) && canImport(AlarmKit)
+        if #available(iOS 26, *), await SystemClock.usable() {
+            return try await SystemClock.alarm(hour: time.hour, minute: time.minute, date: time.date, repeating: repeating, label: label)
+        }
+#endif
+        try await authorize()
         let base = "alarm." + UUID().uuidString.prefix(8).lowercased()
         let days: [Int?] = switch repeating {
         case "weekdays": [2, 3, 4, 5, 6]
@@ -196,6 +267,16 @@ enum SystemActions {
     }
 
     private static func listTimers() async -> String {
+        var system = ""
+#if os(iOS) && canImport(AlarmKit)
+        if #available(iOS 26, *) { system = SystemClock.list() }
+#endif
+        let notifications = await listNotifications()
+        if system.isEmpty { return notifications }
+        return notifications == "No timers or alarms are set." ? system : system + "\n" + notifications
+    }
+
+    private static func listNotifications() async -> String {
         let pending = await center.pendingNotificationRequests().filter { $0.identifier.hasPrefix("timer.") || $0.identifier.hasPrefix("alarm.") }
         guard !pending.isEmpty else { return "No timers or alarms are set." }
         var seen = Set<String>()
@@ -212,6 +293,10 @@ enum SystemActions {
     }
 
     private static func cancel(_ id: String) async -> String {
+#if os(iOS) && canImport(AlarmKit)
+        if #available(iOS 26, *), let answer = SystemClock.cancel(id), id != "all" { return answer }
+        if #available(iOS 26, *), id == "all" { _ = SystemClock.cancel("all") }
+#endif
         let pending = await center.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("timer.") || $0.hasPrefix("alarm.") }
         let matching = id == "all" ? pending : pending.filter { $0 == id || $0.hasPrefix(id + ".") }
         guard !matching.isEmpty else { return "No timer or alarm \(id)." }
@@ -307,3 +392,90 @@ enum SystemActions {
     }
 #endif
 }
+
+#if os(iOS) && canImport(AlarmKit)
+/// Real system timers and alarms on iOS 26 and later (AlarmKit): they ring with the device's alarm sound, in silent
+/// mode and on the lock screen, like the Clock app's. Labels are kept here because an `Alarm` has none to read back.
+@available(iOS 26, *)
+@MainActor
+enum SystemClock {
+    struct Metadata: AlarmMetadata {}
+
+    private static var labels: [String: String] {
+        get { UserDefaults.standard.dictionary(forKey: "systemClockLabels") as? [String: String] ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "systemClockLabels") }
+    }
+
+    static func usable() async -> Bool {
+        switch AlarmManager.shared.authorizationState {
+        case .authorized: return true
+        case .denied: return false
+        case .notDetermined: return (try? await AlarmManager.shared.requestAuthorization()) == .authorized
+        @unknown default: return false
+        }
+    }
+
+    private static func attributes(_ title: String) -> AlarmAttributes<Metadata> {
+        let stop = AlarmButton(text: "Stop", textColor: .white, systemImageName: "stop.circle")
+        return AlarmAttributes(presentation: AlarmPresentation(alert: .init(title: LocalizedStringResource(stringLiteral: title), stopButton: stop)),
+                               tintColor: .purple)
+    }
+
+    private static func short(_ id: UUID) -> String { String(id.uuidString.prefix(8)).lowercased() }
+
+    static func timer(seconds: Int, label: String?) async throws -> String {
+        let id = UUID()
+        let fires = Date().addingTimeInterval(TimeInterval(seconds))
+        let title = label?.isEmpty == false ? label! : "Timer"
+        _ = try await AlarmManager.shared.schedule(id: id, configuration: .alarm(schedule: .fixed(fires), attributes: attributes(title)))
+        labels[id.uuidString] = title
+        return "Timer timer.\(short(id)) set in the system clock for \(SystemActions.duration(seconds)); it rings at \(fires.formatted(date: .omitted, time: .standard)) with the device's alarm sound."
+    }
+
+    static func alarm(hour: Int, minute: Int, date: Date?, repeating: String, label: String?) async throws -> String {
+        let id = UUID()
+        let title = label?.isEmpty == false ? label! : "Alarm"
+        let days: [Locale.Weekday] = switch repeating {
+        case "daily": [.sunday, .monday, .tuesday, .wednesday, .thursday, .friday, .saturday]
+        case "weekdays": [.monday, .tuesday, .wednesday, .thursday, .friday]
+        case "weekends": [.saturday, .sunday]
+        default: []
+        }
+        let schedule: Alarm.Schedule = if let date, days.isEmpty {
+            .fixed(date)
+        } else {
+            .relative(.init(time: .init(hour: hour, minute: minute), repeats: days.isEmpty ? .never : .weekly(days)))
+        }
+        _ = try await AlarmManager.shared.schedule(id: id, configuration: .alarm(schedule: schedule, attributes: attributes(title)))
+        labels[id.uuidString] = title
+        let again = days.isEmpty ? "" : " (\(repeating))"
+        return "Alarm alarm.\(short(id)) set in the system clock for \(String(format: "%02d:%02d", hour, minute))\(again); it rings with the device's alarm sound."
+    }
+
+    static func list() -> String {
+        let alarms = (try? AlarmManager.shared.alarms) ?? []
+        return alarms.map { alarm in
+            let label = labels[alarm.id.uuidString] ?? "Alarm"
+            let when: String = switch alarm.schedule {
+            case let .fixed(date): date.formatted(date: .abbreviated, time: .standard)
+            case let .relative(relative): String(format: "%02d:%02d", relative.time.hour, relative.time.minute) + (relative.repeats == .never ? "" : ", repeating")
+            default: "now"
+            }
+            return "\(label == "Timer" ? "timer" : "alarm").\(short(alarm.id)): \(label), \(when)"
+        }.joined(separator: "\n")
+    }
+
+    /// nil when no system alarm has that id.
+    static func cancel(_ id: String) -> String? {
+        let alarms = (try? AlarmManager.shared.alarms) ?? []
+        let key = id.split(separator: ".").last.map(String.init) ?? id
+        let matching = id == "all" ? alarms : alarms.filter { short($0.id) == key }
+        guard !matching.isEmpty else { return nil }
+        for alarm in matching {
+            try? AlarmManager.shared.cancel(id: alarm.id)
+            labels[alarm.id.uuidString] = nil
+        }
+        return "Cancelled \(id)."
+    }
+}
+#endif

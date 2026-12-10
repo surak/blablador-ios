@@ -90,6 +90,8 @@
 		<key>NSAllowsArbitraryLoads</key>
 		<false/>
 	</dict>
+	<key>NSAlarmKitUsageDescription</key>
+	<string>Blablador sets timers and alarms when you ask it to, and they ring like the Clock app's.</string>
 	<key>NSAppleEventsUsageDescription</key>
 	<string>Blablador controls other apps with AppleScript when you ask it to, for example to set the volume or play music.</string>
 	<key>NSCalendarsFullAccessUsageDescription</key>

@@ -1,3 +1,4 @@
+import AVFoundation
 import XCTest
 @testable import BlabladorCore
 
@@ -29,6 +30,16 @@ final class SystemActionsTests: XCTestCase {
         } catch {
             XCTAssertFalse(error.localizedDescription.isEmpty)
         }
+    }
+
+    func testTimerToneIsTheRingtoneRepeated() throws {
+        let target = FileManager.default.temporaryDirectory.appendingPathComponent("tone-\(UUID().uuidString).caf")
+        defer { try? FileManager.default.removeItem(at: target) }
+        XCTAssertTrue(SystemActions.makeTone("Radial-EncoreInfinitum", to: target))
+        let file = try AVAudioFile(forReading: target)
+        let seconds = Double(file.length) / file.fileFormat.sampleRate
+        XCTAssertGreaterThan(seconds, 15)
+        XCTAssertLessThan(seconds, 30)
     }
 
     func testShortcutsList() async throws {
