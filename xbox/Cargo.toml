@@ -1,6 +1,6 @@
 [package]
 name = "blablador-xbox"
-version = "3.19.2"
+version = "3.20.0"
 edition = "2021"
 description = "Blablador for Xbox: a UWP app (CoreWindow + Direct3D 11) drawing egui"
 publish = false

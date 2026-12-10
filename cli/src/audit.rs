@@ -77,7 +77,7 @@ const LOOPING: &str = "went round in circles";
 const BEATEN: &str = "beaten";
 const PER_MODEL: usize = 2;
 /// Plugins a child doesn't need: an auditor reads, it doesn't search the web, remember, delegate or schedule.
-const CHILD_OFF: &[&str] = &["skills", "memory", "checkpoints", "blablador", "mcp", "web", "agents", "swarm", "processes", "plan", "hooks", "hermes"];
+const CHILD_OFF: &[&str] = &["skills", "memory", "checkpoints", "blablador", "mcp", "web", "agents", "swarm", "processes", "plan", "hooks", "hermes", "proof"];
 
 #[derive(Default)]
 struct Options {
@@ -227,7 +227,7 @@ fn audit(o: Options, cwd: &Path) -> Result<(), String> {
     }
     let settings = Settings::load(cwd)?;
     let Some(key) = secret::api_key() else { return Err("No key: run bla login first.".into()) };
-    let only: Vec<String> = ["core-tools", "skills", "memory", "checkpoints", "blablador", "mcp", "web", "agents", "swarm", "processes", "plan", "hooks", "hermes", "context", "compaction"]
+    let only: Vec<String> = ["core-tools", "skills", "memory", "checkpoints", "blablador", "mcp", "web", "agents", "swarm", "processes", "plan", "hooks", "hermes", "proof", "context", "compaction"]
         .map(String::from)
         .to_vec();
     let (loaded, _) = plugins::load(plugins::Options { settings: &settings, cwd, api_key: key, model: settings.model.clone(), mode: Mode::Careful, disabled: &only });

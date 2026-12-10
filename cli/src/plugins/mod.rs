@@ -16,6 +16,7 @@ pub mod openai;
 pub mod permissions;
 pub mod plan;
 pub mod processes;
+pub mod proof;
 pub mod search;
 pub mod skills;
 pub mod swarm;
@@ -40,6 +41,7 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("agents", "Subagents: the task tool runs a fresh bla on a self-contained job, read-only ones in parallel"),
     ("swarm", "/swarm TASK: named workers and a verifier split a task and talk on one shared board; /swarm board"),
     ("processes", "Background shell jobs (dev servers, watchers, long builds): bash_background, bash_output, bash_kill; /jobs"),
+    ("proof", "Lean 4 theorem proving with Mathlib: /proof, lean_check, lean_search, math_python, proof_verify"),
     ("hermes", "Hermes' scheduled jobs: cron_list, cron_edit, cron_state, cron_runs; /cron"),
     ("mcp", "MCP servers from ~/.bla/mcp.json and a trusted project's .mcp.json, as tools"),
     ("checkpoints", "Keeps files as they were before each turn; /undo restores them"),
@@ -102,6 +104,9 @@ pub fn load(o: Options) -> (Vec<Arc<dyn Plugin>>, Vec<String>) {
     }
     if on("processes") {
         plugins.push(Arc::new(processes::Processes::new()));
+    }
+    if on("proof") {
+        plugins.push(Arc::new(proof::Proof::new()));
     }
     // Only on a machine that has Hermes: elsewhere the tools could do nothing but say so.
     if on("hermes") && hermes::Hermes::present() {

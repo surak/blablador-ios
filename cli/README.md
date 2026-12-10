@@ -161,6 +161,58 @@ the chat id, `/help` lists them. Each chat keeps its own conversation. Ctrl-C st
 
 `BLA_TELEGRAM_API` points it at a bot API server of your own instead of Telegram's.
 
+### Proofs in Lean
+
+`/proof STATEMENT` proves a theorem in Lean 4 with Mathlib (or disproves it), after NousResearch's
+[proof-finder](https://github.com/NousResearch/proof-finder) for Hermes, rewritten in Rust as a bla plugin.
+
+```text
+/proof the sum of the first n odd numbers is n²
+/proof theorem foo (a b : ℝ) (h : 0 < a) : a / (a + b^2 + 1) < 1
+/proof list               # projects and their verdicts
+/proof continue SLUG      # back to one
+/proof status             # what is installed, and the setup's progress
+```
+
+**Nothing is installed until you ask.** The first `/proof` lists what is missing and how this machine would get
+it, and `/proof setup` installs it in the background (`/proof status` shows how far it is):
+
+| What | How |
+|---|---|
+| Lean 4 (elan, lean, lake) | `brew install elan-init` when Homebrew is there, otherwise elan's own installer (`elan-init.sh`, `elan-init.ps1` on Windows) into `~/.elan` |
+| Mathlib, prebuilt (about 5 GB) | `lake +leanprover-community/mathlib4:lean-toolchain new base math` in `~/.bla/proof`, then `lake exe cache get`, so nothing is compiled |
+| Python for `math_python` (optional) | a virtual environment in `~/.bla/proof/venv` with sympy, numpy, scipy, mpmath and z3-solver, made by `uv` (installed with Homebrew or astral's installer when missing), else `python3 -m venv` + pip |
+
+The log is `~/.bla/proof/setup.log`; setup ends with a first `import Mathlib` check. `BLA_PROOF_HOME` moves the
+whole folder. To remove it all: `rm -rf ~/.bla/proof` (and `elan self uninstall` or `brew uninstall elan-init`).
+
+How a proof goes (the prompt `/proof` sends walks the model through it):
+
+1. **Formalize**: the model writes the statement in Lean, compiles it with `lean_check`, looks Mathlib up with
+   `lean_search`, checks the statement isn't vacuous, and shows it to you next to your words. When you agree,
+   `proof_start` **locks** it: `~/.bla/proof/projects/<slug>/Challenge.lean` and its SHA-256.
+2. **Explore**: `math_python` tries small cases and hunts counterexamples (sympy, numpy, scipy, mpmath, z3). On
+   macOS it runs under `sandbox-exec` with no network and writes only its own temporary folder; on Linux under
+   bubblewrap when installed (`apt install bubblewrap`); elsewhere it asks before each run.
+3. **Prove**: automation first, then lemmas with `sorry` filled one by one. Every dead end goes into the
+   project's ledger (`proof_record_attempt`, `ledger.jsonl`), which `proof_status` shows so no approach is
+   tried twice.
+4. **Settle**: only `proof_verify` can say *proved* (or *disproved*, for `NAME_false : ¬ (STATEMENT)`). It
+   compiles the locked header, the proof in a section of its own, then `example : STATEMENT := NAME` — the
+   locked statement checked by the kernel against the proved theorem — and `#print axioms NAME`. It refuses
+   any `sorry`, axioms beyond propext, Quot.sound and Classical.choice (so `native_decide` doesn't pass), and
+   proofs that declare axioms, notation, macros, syntax, `unsafe` or `implemented_by`. The accepted file is
+   saved as `Proof.lean` or `Disproof.lean`.
+
+Unlike proof-finder there is no Kanban campaign, paper writing (Phase C), warm language server or second
+kernel (`lake comparator`): one chat works the problem, `/swarm` can split one across workers, and Lean's own
+kernel is the judge.
+
+**In the apps' Python?** The Mac, iPhone and Android apps run Python in Pyodide 0.26.4 (`run_python`). Tested:
+sympy, mpmath, numpy and scipy load and work there, so exploring and counterexample hunting can be done in the
+apps; z3-solver has no Pyodide build, and Lean itself can't run there at all (native binaries and gigabytes of
+Mathlib), so proofs are checked only by bla.
+
 ### Security audits
 
 `bla audit` reviews a codebase for vulnerabilities with several Blablador models at once, and they check each
@@ -282,6 +334,7 @@ Everything lives in `~/.bla` (or `BLA_HOME`): `settings.json`, `sessions/`, `ski
 | agents | `task`: subagents. `explore` ones are read-only and run in parallel; `general` ones may edit, after the usual permission check |
 | audit | `bla audit [PATH]` (or `/audit` as a background job): a read-only security audit by several models. Hunters of different families read each part of the code through one lens at a time; every finding must be confirmed from the code by two other model families, or by a judge when they split. Report in Markdown and SARIF under `~/.bla/audits/<id>/`. `--roster` shows the models, `--models A,B,C` picks the core, `--all` adds every chat model as a hunter, `--focus injection,files`, `--budget N`, `--resume ID`. While one runs, the chat's status line ends with its progress (`audit project: hunting 12/40 · 3 reported, 1 confirmed`) |
 | swarm | `/swarm TASK`: the chat coordinates named workers (`@parser`, `@fix-1`…, `@fix` reaches the group) and a verifier per 2–4 of them on one board (`~/.bla/swarms/<id>/board.jsonl`); idle workers sleep for free, each runs `bla --json` in its own resumed session, optionally in its own git worktree (branch `swarm/<id>/<name>`). Members run on deepseek-v4.1-flash-at-hzdr and fall back by role when it fails: alias-code for editors, alias-large for verifiers and read-only ones, then alias-huge and alias-fast. At most 8 members. `/swarm board`, `/swarm tell NAME TEXT`, `/swarm stop`; `bla swarm` in another terminal shows the running swarm's members side by side, live (`bla swarm ID` an earlier one, `bla swarm list`, `bla swarm clear` deletes finished ones) |
+| proof | `/proof STATEMENT`: Lean 4 proofs and disproofs with Mathlib — `lean_check`, `lean_search`, `math_python`, `proof_start` (locks the statement), `proof_status`, `proof_record_attempt`, `proof_verify` (kernel-checked against the locked statement, standard axioms only). Lean, Mathlib and Python are installed only by `/proof setup`, in `~/.bla/proof` |
 | processes | `bash_background`, `bash_output`, `bash_kill` for dev servers, watchers and long builds; `/jobs` |
 | plan | `update_plan` checklists; `/goal TEXT` keeps bla working until the goal is reached and verified (`/goal clear` ends it), with `goalMaxSteps` model requests rather than `maxSteps` |
 | mcp | MCP servers in the usual `mcpServers` format from `~/.bla/mcp.json` (and a trusted project's `.mcp.json`), stdio or Streamable HTTP; tools appear as `server__tool`; `/mcp`; `/mcp add safari` adds Safari's own server (`/usr/bin/safaridriver --mcp`, macOS; Safari needs Develop → Allow Remote Automation), `/mcp remove NAME` |
