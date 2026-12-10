@@ -1399,7 +1399,7 @@ struct VoiceConversationView: View {
     }
 
     private var interruptHint: String {
-        conversation.canTalkOver ? "talk or tap to interrupt" : "tap to interrupt"
+        conversation.canTalkOver ? "talk or tap the circle to interrupt" : "tap the circle to interrupt"
     }
 
     private var phaseStatus: String {
@@ -1413,7 +1413,7 @@ struct VoiceConversationView: View {
                 "No sound from \(microphone)."
 #endif
             } else {
-                conversation.heard.isEmpty ? "Listening…" : "Listening · tap to send now"
+                conversation.heard.isEmpty ? "Listening…" : "Listening · tap the circle to send now"
             }
         case .thinking:
             if store.commandApproval != nil {
@@ -1431,7 +1431,7 @@ struct VoiceConversationView: View {
             } else {
                 "Speaking · \(interruptHint)"
             }
-        case .paused: "Paused · tap to talk"
+        case .paused: "Paused · tap the circle to talk"
         }
     }
 

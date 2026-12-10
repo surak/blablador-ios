@@ -543,10 +543,10 @@ private fun Orb(conversation: VoiceConversation) {
 
 private fun status(conversation: VoiceConversation, vm: ChatViewModel?): String = when (conversation.phase) {
     VoiceConversation.Phase.Starting -> "Starting…"
-    VoiceConversation.Phase.Listening -> if (conversation.heard.isEmpty()) "Listening…" else "Listening · tap to send now"
+    VoiceConversation.Phase.Listening -> if (conversation.heard.isEmpty()) "Listening…" else "Listening · tap the circle to send now"
     VoiceConversation.Phase.Thinking -> conversation.replyId?.let { vm?.messageById(it)?.status } ?: "Potatoing…"
-    VoiceConversation.Phase.Speaking -> "Speaking · talk or tap to interrupt"
-    VoiceConversation.Phase.Paused -> "Paused · tap to talk"
+    VoiceConversation.Phase.Speaking -> "Speaking · talk or tap the circle to interrupt"
+    VoiceConversation.Phase.Paused -> "Paused · tap the circle to talk"
 }
 
 private fun caption(conversation: VoiceConversation): String = when (conversation.phase) {
