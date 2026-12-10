@@ -1357,6 +1357,13 @@ struct VoiceConversationView: View {
     }
 
     private func orb(scale: CGFloat) -> some View {
+        // A real button: a tap gesture on a view that redraws every frame missed clicks on macOS 26.
+        Button { conversation.tap() } label: { orbFace(scale: scale) }
+            .buttonStyle(.plain)
+            .accessibilityLabel(status)
+    }
+
+    private func orbFace(scale: CGFloat) -> some View {
         TimelineView(.animation) { timeline in
             let time = timeline.date.timeIntervalSinceReferenceDate
             let pulse: CGFloat = switch conversation.phase {
@@ -1396,9 +1403,6 @@ struct VoiceConversationView: View {
         .frame(width: 260 * scale, height: 260 * scale)
         .animation(.spring(duration: 0.4), value: scale)
         .contentShape(Circle())
-        .onTapGesture { conversation.tap() }
-        .accessibilityAddTraits(.isButton)
-        .accessibilityLabel(status)
     }
 
     private var status: String {
