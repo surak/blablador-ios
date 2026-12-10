@@ -1256,6 +1256,9 @@ struct VoiceConversationView: View {
                     NavigationStack {
                         LanguageList(selection: Binding(get: { conversation.language }, set: { conversation.language = $0 }))
                     }
+                    // The conversation's white text style would otherwise leak into the sheet:
+                    // `.primary` resolves to the inherited style, white on a light sheet.
+                    .foregroundStyle(Color.primary)
 #if os(macOS)
                     .frame(minWidth: 360, minHeight: 480)
 #endif
@@ -1486,7 +1489,7 @@ private struct LanguageList: View {
             dismiss()
         } label: {
             HStack {
-                Text(name).foregroundStyle(.primary)
+                Text(name).foregroundStyle(Color.primary)
                 Spacer()
                 if selection == id { Image(systemName: "checkmark").foregroundStyle(Theme.gradient) }
             }
