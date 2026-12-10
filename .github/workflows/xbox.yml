@@ -123,4 +123,8 @@ jobs:
           # The CLI takes a ready package only by the .msixupload name (same zip, the appx inside).
           Copy-Item $env:STORE submission.msixupload
           msstore publish submission.msixupload --appId $env:PRODUCT --verbose
-          if ($LASTEXITCODE) { exit 1 }
+          # A Store refusal (the Partner Center app not given access to this product yet, a
+          # submission still in review) must not fail the release run and mail everyone: the
+          # package is on the release for a manual submission either way.
+          if ($LASTEXITCODE) { Write-Host "::warning::The Microsoft Store did not take the package; it is on the release for a manual submission." }
+          exit 0
