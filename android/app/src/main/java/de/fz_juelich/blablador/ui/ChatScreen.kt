@@ -1235,7 +1235,40 @@ class Speaker {
         engine.stop()
         if (speakingId == id) { speakingId = null; return }
         speakingId = id
-        engine.speak(speakable(text), TextToSpeech.QUEUE_FLUSH, null, id)
+        // Engines refuse text over getMaxSpeechInputLength() and some stop long ones early,
+        // so the reply is queued in short pieces; the last one carries the message's id.
+        val pieces = chunks(speakable(text))
+        if (pieces.isEmpty()) { speakingId = null; return }
+        pieces.forEachIndexed { i, piece ->
+            val last = i == pieces.lastIndex
+            engine.speak(piece, if (i == 0) TextToSpeech.QUEUE_FLUSH else TextToSpeech.QUEUE_ADD, null,
+                if (last) id else "$id#$i")
+        }
+    }
+
+    companion object {
+        /** Pieces of at most [limit] characters, cut at sentence ends, then commas or spaces. */
+        fun chunks(text: String, limit: Int = 300): List<String> {
+            val sentences = Regex("""(?<=[.!?…])\s+|\n+""").split(text)
+            val pieces = mutableListOf<String>()
+            val current = StringBuilder()
+            fun flush() { current.toString().trim().takeIf { it.isNotEmpty() }?.let(pieces::add); current.clear() }
+            for (sentence in sentences) {
+                var rest = sentence.trim()
+                while (rest.length > limit) {
+                    val window = rest.substring(0, limit)
+                    val cut = window.indexOfLast { it in ",;:" }.takeIf { it > 0 }?.plus(1)
+                        ?: window.lastIndexOf(' ').takeIf { it > 0 } ?: limit
+                    flush(); current.append(rest.substring(0, cut)); flush()
+                    rest = rest.substring(cut).trim()
+                }
+                if (current.length + rest.length + 1 > limit) flush()
+                if (current.isNotEmpty()) current.append(' ')
+                current.append(rest)
+            }
+            flush()
+            return pieces
+        }
     }
 
     /** Skips Markdown symbols, citation markers and code blocks. */

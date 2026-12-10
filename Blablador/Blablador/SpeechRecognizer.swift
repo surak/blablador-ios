@@ -136,8 +136,9 @@ final class SpeechSynthesizer: NSObject, ObservableObject, AVSpeechSynthesizerDe
 
     func toggle(_ message: ChatMessage) {
         if speakingID == message.id {
+            lastUtterance = nil
             synthesizer.stopSpeaking(at: .immediate)
-            speakingID = nil
+            finish()
             return
         }
         synthesizer.stopSpeaking(at: .immediate)
@@ -149,10 +150,54 @@ final class SpeechSynthesizer: NSObject, ObservableObject, AVSpeechSynthesizerDe
         try? session.setActive(true)
 #endif
         let text = Self.speakableText(message.content)
-        let utterance = AVSpeechUtterance(string: text)
-        utterance.voice = Self.voice(for: text)
+        let voice = Self.voice(for: text)
         speakingID = message.id
-        synthesizer.speak(utterance)
+        // One long utterance is cut off after some seconds by the Mac's (and
+        // sometimes iOS's) synthesizer, so the reply is queued in short pieces.
+        let pieces = Self.chunks(text)
+        lastUtterance = nil
+        for piece in pieces {
+            let utterance = AVSpeechUtterance(string: piece)
+            utterance.voice = voice
+            synthesizer.speak(utterance)
+            lastUtterance = utterance
+        }
+        if pieces.isEmpty { speakingID = nil }
+    }
+
+    private var lastUtterance: AVSpeechUtterance?
+
+    /// Splits text into pieces of at most `limit` characters at sentence ends,
+    /// then at commas or spaces for sentences that are longer still.
+    nonisolated static func chunks(_ text: String, limit: Int = 300) -> [String] {
+        var sentences: [String] = []
+        text.enumerateSubstrings(in: text.startIndex..., options: .bySentences) { sub, _, _, _ in
+            if let sub { sentences.append(sub) }
+        }
+        if sentences.isEmpty { sentences = [text] }
+        var pieces: [String] = []
+        var current = ""
+        func flush() {
+            let trimmed = current.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { pieces.append(trimmed) }
+            current = ""
+        }
+        for sentence in sentences {
+            var rest = Substring(sentence)
+            while rest.count > limit {
+                let window = rest.prefix(limit)
+                let cut = window.lastIndex(where: { ",;:".contains($0) }).map { rest.index(after: $0) }
+                    ?? window.lastIndex(of: " ")
+                    ?? window.endIndex
+                flush()
+                current = String(rest[..<cut]); flush()
+                rest = rest[cut...]
+            }
+            if current.count + rest.count > limit { flush() }
+            current += rest
+        }
+        flush()
+        return pieces
     }
 
     /// Best natural voice for the reply's language: premium, then enhanced, then default quality,
@@ -197,7 +242,9 @@ final class SpeechSynthesizer: NSObject, ObservableObject, AVSpeechSynthesizerDe
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.finish() }
+        Task { @MainActor in
+            if utterance === self.lastUtterance { self.finish() }
+        }
     }
 
     private func finish() {
@@ -208,6 +255,8 @@ final class SpeechSynthesizer: NSObject, ObservableObject, AVSpeechSynthesizerDe
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
-        Task { @MainActor in self.finish() }
+        Task { @MainActor in
+            if utterance === self.lastUtterance { self.finish() }
+        }
     }
 }
