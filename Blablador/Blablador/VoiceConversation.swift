@@ -1379,6 +1379,12 @@ struct VoiceConversationView: View {
                     .interpolation(.high)
                     .frame(width: 96, height: 96)
                     .opacity(conversation.phase == .paused ? 0.5 : 1)
+                if conversation.phase == .listening, !conversation.heard.isEmpty {
+                    Text("tap me to send")
+                        .font(.caption.weight(.semibold))
+                        .foregroundStyle(.white)
+                        .offset(y: 64)
+                }
             }
             .animation(.easeOut(duration: 0.12), value: conversation.level)
         }
@@ -1413,7 +1419,7 @@ struct VoiceConversationView: View {
                 "No sound from \(microphone)."
 #endif
             } else {
-                conversation.heard.isEmpty ? "Listening…" : "Listening · tap the circle to send now"
+                "Listening…"
             }
         case .thinking:
             if store.commandApproval != nil {

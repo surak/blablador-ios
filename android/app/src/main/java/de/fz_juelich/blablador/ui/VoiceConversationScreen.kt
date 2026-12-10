@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
@@ -538,12 +539,15 @@ private fun Orb(conversation: VoiceConversation) {
         Box(Modifier.size(200.dp).scale(pulse * 1.15f).blur(24.dp).alpha(if (paused) 0.15f else 0.35f).clip(CircleShape).background(Brand.gradient))
         Box(Modifier.size(170.dp).scale(pulse).clip(CircleShape).background(Brand.gradient))
         Image(painterResource(R.drawable.avatar), status(conversation, null), Modifier.size(96.dp).alpha(if (paused) 0.5f else 1f))
+        if (conversation.phase == VoiceConversation.Phase.Listening && conversation.heard.isNotEmpty()) {
+            Text("tap me to send", Modifier.offset(y = 64.dp), color = Color.White, style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 
 private fun status(conversation: VoiceConversation, vm: ChatViewModel?): String = when (conversation.phase) {
     VoiceConversation.Phase.Starting -> "Starting…"
-    VoiceConversation.Phase.Listening -> if (conversation.heard.isEmpty()) "Listening…" else "Listening · tap the circle to send now"
+    VoiceConversation.Phase.Listening -> if (conversation.heard.isEmpty()) "Listening…" else "Listening…"
     VoiceConversation.Phase.Thinking -> conversation.replyId?.let { vm?.messageById(it)?.status } ?: "Potatoing…"
     VoiceConversation.Phase.Speaking -> "Speaking · talk or tap the circle to interrupt"
     VoiceConversation.Phase.Paused -> "Paused · tap the circle to talk"
