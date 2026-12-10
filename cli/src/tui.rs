@@ -518,6 +518,11 @@ impl Screen {
         self.with(|s| s.picker = Some(picker));
     }
 
+    /// A question from an earlier session, drawn again on resuming.
+    pub fn replay_user(&self, text: &str) {
+        self.with(|s| s.push(Item::new(Kind::User, clean(text))));
+    }
+
     /// Plain output, such as a command's.
     pub fn say(&self, text: &str) {
         self.with(|s| s.push(Item::new(Kind::Output, clean(text))));
@@ -872,7 +877,7 @@ pub fn clean(text: &str) -> String {
 /// Fills rows of at most `width` columns word by word, with a prefix on the first row and another on the rest.
 struct Wrap {
     width: usize,
-    rest: (String, Style),
+    rest: Vec<(String, Style)>,
     rows: Vec<Row>,
     spans: Vec<Span<'static>>,
     plain: String,
@@ -882,18 +887,27 @@ struct Wrap {
 
 impl Wrap {
     fn new(width: usize, first: (&str, Style), rest: (&str, Style)) -> Wrap {
-        let width = width.max(first.0.width().max(rest.0.width()) + 8);
-        let mut w = Wrap { width, rest: (rest.0.to_string(), rest.1), rows: Vec::new(), spans: Vec::new(), plain: String::new(), col: 0, indent: 0 };
-        w.start(first.0, first.1);
+        Wrap::spans(width, &[(first.0.to_string(), first.1)], &[(rest.0.to_string(), rest.1)])
+    }
+
+    /// Prefixes made of several differently styled pieces, such as a quote bar before a list bullet.
+    fn spans(width: usize, first: &[(String, Style)], rest: &[(String, Style)]) -> Wrap {
+        let pw = |p: &[(String, Style)]| p.iter().map(|(t, _)| t.width()).sum::<usize>();
+        let width = width.max(pw(first).max(pw(rest)) + 8);
+        let mut w = Wrap { width, rest: rest.to_vec(), rows: Vec::new(), spans: Vec::new(), plain: String::new(), col: 0, indent: 0 };
+        w.start(first);
         w
     }
 
-    fn start(&mut self, prefix: &str, style: Style) {
-        if !prefix.is_empty() {
-            self.spans.push(Span::styled(prefix.to_string(), style));
+    fn start(&mut self, prefix: &[(String, Style)]) {
+        self.plain.clear();
+        for (t, s) in prefix {
+            if !t.is_empty() {
+                self.spans.push(Span::styled(t.clone(), *s));
+                self.plain.push_str(t);
+            }
         }
-        self.plain = prefix.to_string();
-        self.col = prefix.width();
+        self.col = self.plain.width();
         self.indent = self.col;
     }
 
@@ -901,8 +915,8 @@ impl Wrap {
         let spans = std::mem::take(&mut self.spans);
         let plain = std::mem::take(&mut self.plain);
         self.rows.push(Row { line: Line::from(spans), plain });
-        let (p, s) = self.rest.clone();
-        self.start(&p, s);
+        let p = self.rest.clone();
+        self.start(&p);
     }
 
     fn put(&mut self, text: &str, style: Style) {
@@ -924,7 +938,7 @@ impl Wrap {
             self.put(word, style);
         } else if space {
             self.newline();
-        } else if w <= self.width - self.indent.max(self.rest.0.width()) && self.col > self.indent {
+        } else if w <= self.width - self.indent.max(self.rest.iter().map(|(t, _)| t.width()).sum()) && self.col > self.indent {
             self.newline();
             self.put(word, style);
         } else {
@@ -973,99 +987,9 @@ fn wrapped(text: &str, width: usize, first: (&str, Style), rest: (&str, Style), 
     rows
 }
 
-/// `**bold**`, `*italic*` and `code` within a line.
-fn inline(text: &str, base: Style) -> Vec<(String, Style)> {
-    let mut out: Vec<(String, Style)> = Vec::new();
-    let mut rest = text;
-    let mut buf = String::new();
-    while !rest.is_empty() {
-        let marker = if rest.starts_with("**") {
-            Some(("**", base.add_modifier(Modifier::BOLD)))
-        } else if rest.starts_with('`') {
-            Some(("`", base.fg(ACCENT)))
-        } else {
-            None
-        };
-        if let Some((m, style)) = marker {
-            if let Some(end) = rest[m.len()..].find(m).filter(|&e| e > 0) {
-                if !buf.is_empty() {
-                    out.push((std::mem::take(&mut buf), base));
-                }
-                out.push((rest[m.len()..m.len() + end].to_string(), style));
-                rest = &rest[m.len() * 2 + end..];
-                continue;
-            }
-        }
-        let c = rest.chars().next().unwrap_or(' ');
-        buf.push(c);
-        rest = &rest[c.len_utf8()..];
-    }
-    if !buf.is_empty() {
-        out.push((buf, base));
-    }
-    out
-}
-
-/// Markdown as the model writes it: headings, lists, quotes, code blocks and inline styles.
-fn markdown(text: &str, width: usize, first: &str, first_style: Style) -> Vec<Row> {
-    let pad = "  ";
-    let mut rows: Vec<Row> = Vec::new();
-    let mut fence: Option<String> = None;
-    let mut first_row = true;
-    let code = Style::default().fg(Color::Rgb(0x9c, 0xdc, 0xfe));
-    for line in text.split('\n') {
-        let prefix = if first_row { (first, first_style) } else { (pad, Style::default()) };
-        first_row = false;
-        let trimmed = line.trim_start();
-        if let Some(lang) = trimmed.strip_prefix("```") {
-            if fence.is_some() {
-                fence = None;
-            } else {
-                fence = Some(lang.trim().to_string());
-                let label = if lang.trim().is_empty() { "code".to_string() } else { lang.trim().to_string() };
-                rows.extend(wrapped(&format!("╭ {label}"), width, prefix, (pad, Style::default()), Style::default().fg(Color::DarkGray)));
-            }
-            continue;
-        }
-        if fence.is_some() {
-            let mut w = Wrap::new(width, prefix, (pad, Style::default()));
-            w.put("│ ", Style::default().fg(Color::DarkGray));
-            w.indent = w.col;
-            w.rest.0 = format!("{pad}│ ");
-            w.text(line, code);
-            rows.extend(w.finish());
-            continue;
-        }
-        let (runs, rest_prefix): (Vec<(String, Style)>, String) = if let Some(h) = trimmed.strip_prefix('#') {
-            let h = h.trim_start_matches('#').trim();
-            (inline(h, Style::default().add_modifier(Modifier::BOLD).fg(ACCENT)), pad.into())
-        } else if let Some(q) = trimmed.strip_prefix("> ").or(trimmed.strip_prefix(">")) {
-            (
-                vec![("▎ ".into(), Style::default().fg(Color::DarkGray))]
-                    .into_iter()
-                    .chain(inline(q, Style::default().add_modifier(Modifier::ITALIC)))
-                    .collect(),
-                format!("{pad}▎ "),
-            )
-        } else if let Some(item) = trimmed.strip_prefix("- ").or(trimmed.strip_prefix("* ")).or(trimmed.strip_prefix("+ ")) {
-            let indent = " ".repeat(line.len() - trimmed.len());
-            (std::iter::once((format!("{indent}• "), Style::default().fg(ACCENT))).chain(inline(item, Style::default())).collect(), format!("{pad}{indent}  "))
-        } else if trimmed.starts_with("---") && trimmed.chars().all(|c| c == '-') {
-            (vec![("─".repeat(width.saturating_sub(4).min(60)), Style::default().fg(Color::DarkGray))], pad.into())
-        } else {
-            let indent = line.len() - trimmed.len();
-            let numbered = trimmed.split_once(". ").filter(|(n, _)| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit())).map(|(n, _)| n.len() + 2);
-            let hang = indent + numbered.unwrap_or(0);
-            (inline(line, Style::default()), format!("{pad}{}", " ".repeat(hang)))
-        };
-        let mut w = Wrap::new(width, prefix, (&rest_prefix, Style::default()));
-        for (t, s) in runs {
-            w.text(&t, s);
-        }
-        rows.extend(w.finish());
-    }
-    rows
-}
+#[path = "markdown.rs"]
+mod md;
+use md::markdown;
 
 fn blank() -> Row {
     Row { line: Line::default(), plain: String::new() }
@@ -2439,8 +2363,8 @@ mod tests {
     fn markdown_code_and_lists() {
         let rows = markdown("# Title\n- one\n```rust\nlet x = 1;\n```\nsome `code` and **bold**", 40, "● ", Style::default());
         let plain: Vec<String> = rows.iter().map(|r| r.plain.clone()).collect();
-        assert_eq!(plain[0], "● Title");
-        assert!(plain[1].contains("• one"));
+        assert_eq!(plain[0].trim_end(), "●  Title");
+        assert!(plain.iter().any(|p| p.contains("• one")));
         assert!(plain.iter().any(|p| p.contains("│ let x = 1;")));
         assert!(plain.last().unwrap().contains("some code and bold"));
     }

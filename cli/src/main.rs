@@ -53,7 +53,7 @@ Options:
   -e, --effort LEVEL    thinking effort: off, low, medium, high or max
   -s, --system TEXT     extra instructions for the model
   -t, --thinking        show the model's thinking
-  -c, --continue        continue the last session in this folder
+  -c, --continue        continue the last session in this folder, shown again
   -r, --resume ID       resume a session (see bla sessions)
       --mode MODE       permissions: default (edits allowed), careful, plan or yolo
   -y, --yes             approve everything that would ask (careful)
@@ -110,7 +110,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             }
             "-s" | "--system" => a.system = Some(value(&mut it, &arg)?),
             "-t" | "--thinking" => a.thinking = true,
-            "-c" | "--continue" => a.continue_last = true,
+            "-c" | "--continue" | "-continue" => a.continue_last = true,
             "-r" | "--resume" => a.resume = Some(value(&mut it, &arg)?),
             "--mode" => a.mode = Some(value(&mut it, &arg)?),
             "-y" | "--yes" => a.yes = true,
@@ -642,6 +642,7 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
         lines.push("This project has a .bla folder; its hooks and plugins are ignored until `bla trust`.".into());
     }
     screen.welcome(lines);
+    replay(&mut screen, &agent);
     screen.set_info(&agent.model, agent.effort.as_deref(), &cwd);
     let mut commands: Vec<(String, String)> = CHAT_HELP
         .lines()
@@ -886,3 +887,40 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
 
 #[cfg(test)]
 mod tests;
+
+/// Draws a resumed session's conversation again, as `claude --continue` does: questions, thinking, tool calls with
+/// their output, and answers.
+fn replay(screen: &mut tui::Screen, agent: &agent::Agent) {
+    use crate::ui::Ui;
+    let tools = agent.host.tools();
+    let mut names: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    for m in &agent.session.messages {
+        match m.role.as_str() {
+            "user" => screen.replay_user(&m.content),
+            "assistant" => {
+                if !m.reasoning.trim().is_empty() {
+                    screen.thinking(&m.reasoning);
+                }
+                if !m.content.trim().is_empty() {
+                    screen.text(&m.content);
+                }
+                screen.end_reply();
+                for call in &m.tool_calls {
+                    let args = agent::parse_arguments(&call.arguments).unwrap_or_default();
+                    let (name, summary) = match agent::find_tool(tools, &call.name) {
+                        Some(t) => (t.name().to_string(), t.summary(&args)),
+                        None => (call.name.clone(), String::new()),
+                    };
+                    screen.tool_start(&name, &summary);
+                    names.insert(call.id.clone(), name);
+                }
+            }
+            "tool" => {
+                let name = m.tool_call_id.as_ref().and_then(|id| names.get(id)).cloned().unwrap_or_default();
+                let is_error = m.content.starts_with("Error") || m.content.starts_with("Not allowed");
+                screen.tool_end(&name, &crate::plugin::ToolOutput { content: m.content.clone(), is_error });
+            }
+            _ => {}
+        }
+    }
+}

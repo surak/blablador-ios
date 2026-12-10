@@ -6,7 +6,7 @@ Blablador on the command line: a small, fast coding agent written in Rust, where
 bla                                  # a chat in the terminal
 bla "why does the build fail?"       # one question; it can look around and fix things
 git diff | bla "write a commit message"
-bla -c                               # continue the last session in this folder
+bla -c                               # continue the last session in this folder, its conversation shown again
 ```
 
 It starts in under 10 ms, is a single 2–3 MB binary with no runtime, and uses no `unsafe` code. Like
@@ -78,7 +78,7 @@ paste it at the hidden prompt.
 | `-e, --effort LEVEL` | thinking: off, low, medium, high, max |
 | `-s, --system TEXT` | extra instructions |
 | `-t, --thinking` | show the thinking in one-shot mode (a chat always shows it, dimmed) |
-| `-c` / `-r ID` | continue the last session here / resume one (`bla sessions` lists them) |
+| `-c` / `-r ID` | continue the last session here / resume one (`bla sessions` lists them); the earlier questions, tool calls and answers are drawn again |
 | `--mode MODE` | default, careful, plan, yolo |
 | `-y, --yes` | approve everything that would ask |
 | `--no-tools` | just answer |
