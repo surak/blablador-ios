@@ -95,7 +95,7 @@ dependencies = [
 
 [[package]]
 name = "blablador-xbox"
-version = "3.21.5"
+version = "3.21.6"
 dependencies = [
  "blablador-models",
  "egui",
