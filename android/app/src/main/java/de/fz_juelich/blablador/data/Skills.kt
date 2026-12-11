@@ -57,6 +57,22 @@ class SkillLibrary(private val context: Context) {
         addAll(runCatching { BlabladorApi.json.decodeFromString(serializer, EncryptedStorage.read(context, file)!!) }.getOrDefault(emptyList()))
     }
 
+    init { seedBuiltIns() }
+
+    /** Skills every app starts with (assets skills/<name>/SKILL.md), added once each: one deleted or changed stays so. */
+    private fun seedBuiltIns() {
+        val prefs = context.getSharedPreferences("skills", Context.MODE_PRIVATE)
+        val seeded = prefs.getStringSet("seeded", emptySet())!!.toMutableSet()
+        val names = runCatching { context.assets.list("skills")?.toList() }.getOrNull().orEmpty()
+        for (name in names) {
+            if (name in seeded) continue
+            val markdown = runCatching { context.assets.open("skills/$name/SKILL.md").bufferedReader().readText() }.getOrNull() ?: continue
+            Skill.fromMarkdown(markdown, "$name.md")?.takeIf { skill(it.name) == null }?.let { save(it) }
+            seeded += name
+        }
+        prefs.edit().putStringSet("seeded", seeded).apply()
+    }
+
     fun skill(named: String): Skill? = skills.firstOrNull { it.name.equals(named.trim(), ignoreCase = true) }
 
     /** Adds a skill, or replaces the one with the same id or name. */

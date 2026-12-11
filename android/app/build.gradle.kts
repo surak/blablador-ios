@@ -6,6 +6,8 @@ plugins {
 }
 
 android {
+    // Built-in skills, the same files bla reads (shared/skills/<name>/SKILL.md), as assets skills/<name>/SKILL.md.
+    sourceSets["main"].assets.srcDir("../../shared/skills-assets")
     namespace = "de.fz_juelich.blablador"
     compileSdk = 35
 

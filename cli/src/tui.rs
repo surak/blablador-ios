@@ -397,7 +397,7 @@ impl State {
             return Vec::new();
         }
         let typed: String = self.input[1..].iter().collect::<String>().to_lowercase();
-        self.commands.iter().enumerate().filter(|(_, (name, _))| name.starts_with(&typed)).map(|(i, _)| i).take(8).collect()
+        self.commands.iter().enumerate().filter(|(_, (name, _))| name.starts_with(&typed)).map(|(i, _)| i).collect()
     }
 }
 
@@ -1029,6 +1029,8 @@ const BLINKING_LOGO: [&str; 6] = [SMALL_LOGO[0], "█ ▄▄▄  ▄▄    █",
 /// The eyes are shut for `BLINK_TICKS` ticks (90 ms each) out of every `BLINK_EVERY`: 180 ms about every 4 seconds,
 /// which reads as a blink rather than a flicker.
 const BLINK_TICKS: usize = 2;
+/// How many / suggestions are shown at once; the rest scroll into view.
+const SUGGESTIONS_SHOWN: usize = 10;
 const BLINK_EVERY: usize = 47;
 
 fn blinking(tick: usize) -> bool {
@@ -1391,17 +1393,23 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
     let suggestions = s.suggestions();
     if !suggestions.is_empty() {
         s.suggestion = s.suggestion.min(suggestions.len() - 1);
-        let h = suggestions.len() as u16;
+        // At most SUGGESTIONS_SHOWN rows; the window follows the selection, so Up/Down (and the wheel) reach them all.
+        let rows = suggestions.len().min(SUGGESTIONS_SHOWN).min(r.y as usize).max(1);
+        let first = s.suggestion.saturating_sub(rows - 1).min(suggestions.len() - rows);
+        let h = rows as u16;
         let top = r.y.saturating_sub(h);
         let name_w = suggestions.iter().map(|&i| s.commands[i].0.width()).max().unwrap_or(0) + 2;
-        for (n, &i) in suggestions.iter().enumerate() {
-            let row = Rect { x: 1, y: top + n as u16, width: area.width.saturating_sub(2), height: 1 };
+        let more_above = first > 0;
+        let more_below = first + rows < suggestions.len();
+        for (n, &i) in suggestions.iter().enumerate().skip(first).take(rows) {
+            let row = Rect { x: 1, y: top + (n - first) as u16, width: area.width.saturating_sub(2), height: 1 };
+            let arrow = if n == first && more_above { "↑" } else if n + 1 == first + rows && more_below { "↓" } else { " " };
             let (name, help) = &s.commands[i];
             let selected = n == s.suggestion;
             let style = if selected { Style::default().fg(Color::Black).bg(ACCENT) } else { Style::default() };
             frame.render_widget(Clear, row);
             let line = Line::from(vec![
-                Span::styled(format!(" /{name:<name_w$}"), style.add_modifier(Modifier::BOLD)),
+                Span::styled(format!("{arrow}/{name:<name_w$}"), style.add_modifier(Modifier::BOLD)),
                 Span::styled(format!("{help} "), if selected { style } else { dim }),
             ]);
             frame.render_widget(Paragraph::new(line).style(style), row);
@@ -2138,7 +2146,11 @@ fn mouse(s: &mut State, m: MouseEvent, lines: &Sender<Option<String>>) {
         }
         return;
     }
+    // The wheel over the / suggestions moves through them.
+    let over_suggestions = s.hits.suggestions.iter().any(|(r, _)| inside(*r, x, y));
     match m.kind {
+        MouseEventKind::ScrollUp if over_suggestions => s.suggestion = s.suggestion.saturating_sub(1),
+        MouseEventKind::ScrollDown if over_suggestions => s.suggestion = (s.suggestion + 1).min(s.suggestions().len().saturating_sub(1)),
         MouseEventKind::ScrollUp => scroll(s, -3),
         MouseEventKind::ScrollDown => scroll(s, 3),
         MouseEventKind::Down(MouseButton::Left) => {
@@ -2295,8 +2307,16 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
             // Cleared and drawn again in one synchronized update, so terminals that support it (Ghostty, kitty, WezTerm,
             // recent VTE) never show the empty screen in between.
             let full = s.repaint || repainted.elapsed() > REPAINT_EVERY;
-            if full {
+            let animating = s.busy || s.items.iter().any(|i| !i.done);
+            // The logo blinks even while nothing else on the screen changes.
+            let blink = blinking(tick);
+            let drawing = full || s.dirty || blink != was_blinking || (animating && tick != last_tick);
+            // Every frame, not only the full repaints, goes out as one synchronized update: a terminal that shows the
+            // screen while a frame is half written (Ghostty did, every few seconds, at the logo's blink) can't flicker.
+            if drawing {
                 let _ = execute!(std::io::stdout(), ratatui::crossterm::terminal::BeginSynchronizedUpdate);
+            }
+            if full {
                 s.repaint = false;
                 repainted = Instant::now();
                 // Not EnableFocusChange: Linux terminals (VTE, xterm) answer it with a FocusIn at once when the window has
@@ -2305,16 +2325,13 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                 let _ = terminal.clear();
                 s.dirty = true;
             }
-            let animating = s.busy || s.items.iter().any(|i| !i.done);
-            // The logo blinks even while nothing else on the screen changes.
-            let blink = blinking(tick);
-            if s.dirty || blink != was_blinking || (animating && tick != last_tick) {
+            if drawing {
                 s.dirty = false;
                 last_tick = tick;
                 was_blinking = blink;
                 let _ = terminal.draw(|f| draw(f, &mut s, tick));
             }
-            if full {
+            if drawing {
                 let _ = execute!(std::io::stdout(), ratatui::crossterm::terminal::EndSynchronizedUpdate);
             }
         }

@@ -266,6 +266,7 @@ struct MessageView: View {
                 Image(systemName: copied ? "checkmark" : "doc.on.doc")
             }
             .accessibilityLabel(message.audio.isEmpty ? "Copy" : "Copy audio")
+            .help(message.audio.isEmpty ? "Copy the answer as text" : "Copy the audio")
 
             if message.audio.isEmpty {
                 Button {
@@ -274,19 +275,24 @@ struct MessageView: View {
                     Image(systemName: synthesizer.speakingID == message.id ? "stop.circle" : "speaker.wave.2")
                 }
                 .accessibilityLabel("Read aloud")
+                .help("Read the answer aloud")
 
+                // On the Mac the answer itself is selectable, so a sheet to select it in only copied what Copy copies.
+                #if os(iOS)
                 Button {
                     selectingText = true
                 } label: {
                     Image(systemName: "selection.pin.in.out")
                 }
                 .accessibilityLabel("Select text")
+                #endif
             }
 
             if message.audio.isEmpty {
                 ShareLink(item: message.content) {
                     Image(systemName: "square.and.arrow.up")
                 }
+                .help("Share the answer with another app")
                 Menu {
                     Button { copyForDocs() } label: {
                         Label("Copy for Google Docs or Word", systemImage: "doc.on.clipboard")
@@ -319,9 +325,9 @@ struct MessageView: View {
                     }
                 } label: {
                     Image(systemName: "arrow.down.doc")
-                } primaryAction: {
-                    copyForDocs()
                 }
+                // A click opens the menu. It used to copy with formatting instead, the menu only on a long press, so
+                // the button looked like a second Copy and Word, Excel and PowerPoint were never seen.
                 .menuIndicator(.hidden)
                 .fixedSize()
                 .accessibilityLabel("Export as a document")

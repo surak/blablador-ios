@@ -38,6 +38,31 @@ pub fn front_matter(text: &str) -> (Option<String>, Option<String>, &str) {
     (name, description, body)
 }
 
+/// Skills every app starts with: `shared/skills/<name>/SKILL.md`, the files Android packs and the Swift app copies.
+pub const BUILT_IN: &[(&str, &str)] = &[("arxiv", include_str!("../../../shared/skills/arxiv/SKILL.md"))];
+
+/// Writes each built-in skill into `own` once (`.seeded` lists them): one the user deleted or changed stays that way.
+fn seed_built_ins(own: &Path) {
+    let marker = own.join(".seeded");
+    let seeded = std::fs::read_to_string(&marker).unwrap_or_default();
+    let mut list: Vec<&str> = seeded.lines().collect();
+    let mut changed = false;
+    for (name, text) in BUILT_IN {
+        if list.contains(name) {
+            continue;
+        }
+        let dir = own.join(name);
+        if !dir.join("SKILL.md").exists() && std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(dir.join("SKILL.md"), text)).is_err() {
+            continue;
+        }
+        list.push(name);
+        changed = true;
+    }
+    if changed {
+        let _ = std::fs::write(&marker, list.join("\n") + "\n");
+    }
+}
+
 pub fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.len() <= 64 && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-') && !name.starts_with('-')
 }
@@ -72,6 +97,7 @@ pub struct Skills {
 impl Skills {
     /// `own` is where new skills go; `dirs` are searched in order, `own` first.
     pub fn new(own: PathBuf, mut dirs: Vec<PathBuf>) -> Skills {
+        seed_built_ins(&own);
         dirs.insert(0, own.clone());
         Skills { dirs, own, found: Arc::new(RwLock::new(Vec::new())) }
     }
@@ -273,4 +299,19 @@ mod tests {
         assert!(tool.run(&json!({"action": "update", "name": "deploy", "content": "---\nname: deploy\ndescription: x\n---\ny"}), &ctx).is_error);
         let _ = std::fs::remove_dir_all(home);
     }
+    #[test]
+    fn built_in_skills_are_written_once() {
+        let own = std::env::temp_dir().join(format!("bla-seed-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&own);
+        seed_built_ins(&own);
+        assert!(own.join("arxiv/SKILL.md").exists());
+        std::fs::remove_dir_all(own.join("arxiv")).unwrap();
+        seed_built_ins(&own);
+        assert!(!own.join("arxiv").exists(), "a deleted built-in skill stays deleted");
+        let (name, description, _) = front_matter(BUILT_IN[0].1);
+        assert_eq!(name.as_deref(), Some("arxiv"));
+        assert!(description.is_some());
+        let _ = std::fs::remove_dir_all(&own);
+    }
+
 }
