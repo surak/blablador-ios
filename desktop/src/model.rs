@@ -191,6 +191,9 @@ pub struct Settings {
     pub learn: bool,
     pub search_chats: bool,
     pub commands: bool,
+    /// When a command asks first, as in bla: "default" asks only before what can't be undone, "careful" lets only
+    /// commands that look through, "yolo" never asks.
+    pub ask_mode: String,
     /// Folder commands run in.
     pub workspace: Option<String>,
     pub dark: bool,
@@ -218,6 +221,7 @@ impl Default for Settings {
             learn: false,
             search_chats: true,
             commands: false,
+            ask_mode: "default".into(),
             workspace: None,
             dark: true,
             video_seconds: 4,

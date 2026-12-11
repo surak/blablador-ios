@@ -25,6 +25,8 @@ pub enum Command {
     Mode(crate::media::Mode, String),
     /// Talking with Blablador on, off (`Some`) or over (`None`).
     Talk(Option<bool>),
+    /// How much running a command asks first: "default", "careful" or "yolo", as in bla.
+    AskMode(&'static str),
     /// `/proof` and what follows it: Lean 4 proofs by bla.
     Proof(String),
 }
@@ -49,6 +51,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("image", "Image mode: draw what is asked, or edit the attached picture (/image ASK)"),
     ("video", "Video mode: a video with sound, from the ask or an attached picture (/video ASK)"),
     ("speech", "Speech mode: Drama 3 says the text (/speech TEXT)"),
+    ("yolo", "Run commands without asking (/default asks before what can't be undone again)"),
+    ("careful", "Ask before every command that changes something"),
+    ("default", "Ask only before commands that can't be undone"),
     ("talk", "Talk with Blablador: listens, answers out loud (/talk off ends it)"),
 ];
 
@@ -93,6 +98,9 @@ pub fn parse(text: &str) -> Option<Command> {
         "video" => Command::Mode(Mode::Video, arg.to_string()),
         "speech" => Command::Mode(Mode::Speech, arg.to_string()),
         "talk" => Command::Talk(switch(arg)),
+        "yolo" => Command::AskMode("yolo"),
+        "careful" => Command::AskMode("careful"),
+        "default" => Command::AskMode("default"),
         "proof" => Command::Proof(arg.to_string()),
         _ => return None,
     })
@@ -137,6 +145,8 @@ mod tests {
         assert_eq!(parse("/talk"), Some(Command::Talk(None)));
         assert_eq!(parse("/talk off"), Some(Command::Talk(Some(false))));
         assert_eq!(parse("/images"), None);
+        assert_eq!(parse("/yolo"), Some(Command::AskMode("yolo")));
+        assert_eq!(parse("/careful"), Some(Command::AskMode("careful")));
         let names: Vec<&str> = suggestions("/t").iter().map(|(n, _)| *n).collect();
         assert_eq!(names, ["text", "talk"]);
     }

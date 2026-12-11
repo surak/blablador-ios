@@ -13,6 +13,7 @@
 pub mod molecular;
 /// A security audit by several models that check each other.
 pub mod audit;
+pub mod shell;
 /// The key hand-off: an app asks the token generator for a key and collects it once the user approves.
 pub mod handoff;
 

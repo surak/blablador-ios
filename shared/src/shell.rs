@@ -1,0 +1,464 @@
+//! Which shell commands only look at things and which can't be undone, shared so `bla` and the desktop app decide
+//! the same way: a command that only looks runs without asking, a dangerous one always asks.
+
+use std::path::{Component, Path, PathBuf};
+
+mod util {
+    use super::*;
+
+    pub fn home() -> PathBuf {
+        std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+    }
+
+    pub fn resolve(cwd: &Path, path: &str) -> PathBuf {
+        let path = path.trim();
+        let joined = if let Some(rest) = path.strip_prefix("~/") {
+            home().join(rest)
+        } else if path == "~" {
+            home()
+        } else if Path::new(path).is_absolute() {
+            PathBuf::from(path)
+        } else {
+            cwd.join(path)
+        };
+        let mut out = PathBuf::new();
+        for part in joined.components() {
+            match part {
+                Component::CurDir => {}
+                Component::ParentDir => {
+                    out.pop();
+                }
+                other => out.push(other),
+            }
+        }
+        out
+    }
+
+    pub fn real_path(path: &Path) -> PathBuf {
+        let mut existing = path.to_path_buf();
+        let mut rest = Vec::new();
+        while !existing.exists() {
+            match (existing.file_name().map(|n| n.to_os_string()), existing.parent()) {
+                (Some(name), Some(parent)) => {
+                    rest.push(name);
+                    existing = parent.to_path_buf();
+                }
+                _ => break,
+            }
+        }
+        let mut real = existing.canonicalize().unwrap_or(existing);
+        for name in rest.into_iter().rev() {
+            real.push(name);
+        }
+        real
+    }
+
+    pub fn inside(root: &Path, path: &Path) -> bool {
+        real_path(path).starts_with(real_path(root))
+    }
+
+}
+
+/// Commands that only look at things: they print, search and count.
+const LOOKING: &[&str] = &[
+    "ls", "pwd", "wc", "head", "tail", "cat", "rg", "grep", "ag", "ack", "which", "date", "echo", "stat", "du", "tree", "uname", "whoami", "find", "fd",
+    "file", "sort", "uniq", "cut", "tr", "diff", "cmp", "comm", "basename", "dirname", "realpath", "nl", "column", "tac", "rev", "shasum", "sha256sum",
+    "md5sum", "md5", "true", "false", "printf", "jq", "yq", "df", "ps", "lsof", "id", "groups", "hostname", "sw_vers", "nproc", "uptime", "seq", "expr",
+    "od", "xxd", "strings", "less", "more", "man", "sleep", "locale", "cal", "sed", "awk", "gawk",
+    // Their Windows equivalents, so careful mode doesn't ask for `dir` or `type`.
+    "dir", "type", "where", "findstr", "more", "ver", "vol", "tasklist", "systeminfo",
+];
+/// Options that make a looking command write a file, run a program or follow a symlink out of the project.
+const RISKY_LONG: &[&str] =
+    &["--pre", "--output", "--exec", "--follow", "--ext-diff", "--config", "--dereference", "--files-from", "--hostname-bin", "--search-zip", "--in-place"];
+const RISKY_SHORT: &[char] = &['o', 'C', 'R', 'L', 'f', 'x', 'e', 'i'];
+/// Options that mean something risky only for one program.
+fn risky_short_for(program: &str) -> &'static [char] {
+    match program {
+        "tree" => &['l'],
+        "grep" => &['S', 'O', 'p'],
+        "rg" => &['z'],
+        "fd" => &['X'],
+        "du" | "stat" | "ls" => &['H'],
+        _ => &[],
+    }
+}
+/// `find` options that run programs or delete.
+const FIND_RISKY: &[&str] = &["-exec", "-execdir", "-ok", "-okdir", "-delete", "-fprint", "-fprint0", "-fprintf", "-fls"];
+/// `sed` and `awk` options that write a file in place or run a command.
+const STREAM_WRITES: &[&str] = &["-i", "--in-place", "-s", "--separate"];
+
+/// Commands that can't be undone by `/undo`: they delete, overwrite or change the machine. In default mode these ask.
+const DANGEROUS: &[&str] = &[
+    "rm", "rmdir", "unlink", "shred", "srm", "truncate", "dd", "mkfs", "mkswap", "fdisk", "diskutil", "sudo", "doas", "su", "chown", "chmod", "chgrp",
+    "kill", "pkill", "killall", "shutdown", "reboot", "halt", "poweroff", "launchctl", "systemctl", "mv", "mount", "umount", "crontab", "dropdb",
+    // The same work under Windows' names, which the cmd shell gives the model in place of the Unix ones.
+    "del", "erase", "rd", "taskkill", "tskill", "format", "diskpart", "bcdedit", "reg", "regedit", "schtasks", "vssadmin", "move", "icacls",
+    "takeown", "attrib", "cipher", "wevtutil", "wbadmin", "ntdsutil",
+];
+/// Programs that run a script or another command by name: `sh script.sh`, `ssh host …`. A pipe that feeds one of
+/// these turns whatever came before it into something to run (`curl … | sh`), so that asks.
+const INTERPRETERS: &[&str] = &["sh", "bash", "zsh", "dash", "fish", "ksh", "csh", "tcsh", "eval", "ssh", "source", "powershell", "pwsh", "cmd", "cscript", "wscript", "mshta"];
+/// Programs that are handed code as a string: `sh -c "…"`, `eval "$x"`, `python -c "…"`. What is in that string
+/// can't be read here, so one assembled from variables or substitutions asks.
+const EVAL: &[&str] = &["eval"];
+const EVAL_FLAGS: &[(&str, &str)] = &[
+    ("sh", "-c"),
+    ("bash", "-c"),
+    ("zsh", "-c"),
+    ("dash", "-c"),
+    ("su", "-c"),
+    ("sudo", "-s"),
+    ("python", "-c"),
+    ("python3", "-c"),
+    ("perl", "-e"),
+    ("ruby", "-e"),
+    ("node", "-e"),
+    ("node", "--eval"),
+    // Windows: `powershell -Command "…"`, `cmd /c …`. `-EncodedCommand` is base64, which nothing here can read.
+    ("powershell", "-command"),
+    ("powershell", "-c"),
+    ("powershell", "-encodedcommand"),
+    ("powershell", "-e"),
+    ("pwsh", "-command"),
+    ("pwsh", "-c"),
+    ("pwsh", "-encodedcommand"),
+    ("cmd", "/c"),
+    ("cmd", "/k"),
+];
+/// git subcommands that only print.
+const GIT_LOOKING: &[&str] = &["status", "diff", "log", "show", "blame", "ls-files", "rev-parse", "describe", "shortlog", "grep", "cat-file", "show-ref"];
+
+/// Characters that make a command line more than one simple command.
+pub const OPERATORS: &[char] = &['|', '&', ';', '>', '<', '`', '$', '\n', '(', ')', '{', '}'];
+
+/// The command line with its quoted strings blanked out, so an operator inside one (`rg "a|b"`) isn't read as an
+/// operator. A backslash blanks whatever it escapes, inside single quotes too (`echo 'it\'s; here'`), so an escaped
+/// separator stays part of its word. In cmd a backslash is a path separator (`dir C:\Windows`) and a single quote is
+/// just a character, so there it only holds inside double quotes, as `del /q "%TEMP%\*"` does.
+pub fn unquoted(command: &str) -> String {
+    let windows = cfg!(windows);
+    let mut out = String::with_capacity(command.len());
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for c in command.chars() {
+        if escaped {
+            escaped = false;
+            out.push(' ');
+            continue;
+        }
+        if c == '\\' && (!windows || quote.is_some()) && !(windows && quote == Some('\'')) {
+            // A trailing `\\` before the closing quote is a path, not an escape: `"C:\\dir\\"` stays a path.
+            escaped = true;
+            out.push(' ');
+            continue;
+        }
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+                out.push(' ');
+            }
+            // cmd has no single-quoted strings: `echo don't & del x` really does run `del x`.
+            None if c == '"' || (c == '\'' && !windows) => {
+                quote = Some(c);
+                out.push(' ');
+            }
+            None => out.push(c),
+        }
+    }
+    out
+}
+
+/// The simple commands in a command line, split at shell operators outside quotes; rules have to hold for each.
+pub fn simple_commands(command: &str) -> Vec<String> {
+    let masked = unquoted(command);
+    let mut out = Vec::new();
+    let mut start = 0;
+    let ends: Vec<usize> = masked.char_indices().filter(|(_, c)| matches!(c, '|' | '&' | ';' | '\n' | '(' | ')' | '`' | '{' | '}')).map(|(i, _)| i).collect();
+    for end in ends.into_iter().chain(std::iter::once(command.len())) {
+        let part = command.get(start..end).unwrap_or_default().trim().trim_matches(['$', '<', '>']).trim();
+        start = end + 1;
+        if part.is_empty() {
+            continue;
+        }
+        out.push(part.to_string());
+        // Also the command behind wrappers, so `sudo rm -rf /` meets a rule for `rm -rf *`.
+        let mut words: Vec<&str> = part.split_whitespace().collect();
+        let mut unwrapped = false;
+        while let Some(first) = words.first() {
+            match *first {
+                "sudo" | "env" | "command" | "nice" | "time" | "nohup" | "xargs" | "exec" | "doas" => {
+                    words.remove(0);
+                    while let Some(w) = words.first().copied().filter(|w| w.starts_with('-') || w.contains('=')) {
+                        words.remove(0);
+                        // Options that take a value: sudo -u user, nice -n 5, xargs -I {}.
+                        if matches!(w, "-u" | "-g" | "-C" | "-n" | "-I" | "-L" | "-P") && !words.is_empty() {
+                            words.remove(0);
+                        }
+                    }
+                    unwrapped = true;
+                }
+                "bash" | "sh" | "zsh" | "dash" if words.get(1) == Some(&"-c") => {
+                    let script = words[2..].join(" ");
+                    out.extend(simple_commands(script.trim_matches(['"', '\''])));
+                    words.clear();
+                }
+                _ => break,
+            }
+        }
+        if unwrapped && !words.is_empty() {
+            out.push(words.join(" "));
+        }
+    }
+    out
+}
+
+/// Whether a command line can lose work or change the machine: something in it deletes or overwrites, escalates,
+/// rewrites git history, or splices a download into a shell. These ask even in default mode; nothing else does.
+pub fn dangerous(command: &str, cwd: &Path) -> bool {
+    let masked = unquoted(command);
+    // A string assembled at runtime and handed to a shell or interpreter can't be read here: `eval "$x"`,
+    // `bash -c "$SCRIPT"`.
+    if command.contains(['$', '`']) && runs_assembled_code(command) {
+        return true;
+    }
+    // `cd /tmp/rec && rm -f *.png` is judged where it runs: the parts are followed in order, each in the folder the
+    // ones before it left behind.
+    let mut dir = cwd.to_path_buf();
+    for part in simple_commands(command) {
+        if let Some(rest) = part.trim().strip_prefix("cd ") {
+            let target = rest.trim().trim_matches(['"', '\'']);
+            if !target.is_empty() && !target.starts_with('-') {
+                dir = util::resolve(&dir, target);
+            }
+            continue;
+        }
+        if part_dangerous(&part, &dir, cwd) {
+            return true;
+        }
+    }
+    // `curl … | sh`: a pipe that feeds a program which runs what it is given.
+    let parts: Vec<&str> = masked.split(['|', ';', '\n']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    parts.iter().enumerate().any(|(i, part)| i > 0 && part_is_interpreter(part))
+}
+
+/// Whether a command line hands a string to a shell or interpreter: `eval …`, `sh -c …`, `python3 -c …`.
+fn runs_assembled_code(command: &str) -> bool {
+    let words: Vec<&str> = command.split_whitespace().collect();
+    words.iter().enumerate().any(|(i, w)| {
+        let program = program_name(w);
+        EVAL.contains(&program) || EVAL_FLAGS.iter().any(|(p, flag)| *p == program && words.get(i + 1) == Some(flag))
+    })
+}
+
+fn part_is_interpreter(part: &str) -> bool {
+    let first = part.split_whitespace().next().unwrap_or_default();
+    INTERPRETERS.contains(&program_name(first))
+}
+
+/// The program a word runs: its last path part, without `.exe`. Windows spells the whole path
+/// (`C:\\Windows\\system32\\taskkill.exe`), Unix lets `./rm` or `/bin/rm` through, and both have to be judged as the
+/// name a rule and these tables use.
+fn program_name(word: &str) -> &str {
+    let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
+    base.strip_suffix(".exe").or_else(|| base.strip_suffix(".EXE")).or_else(|| base.strip_suffix(".com")).unwrap_or(base)
+}
+
+fn part_dangerous(command: &str, dir: &Path, project: &Path) -> bool {
+    let words: Vec<String> = command.split_whitespace().map(|w| w.trim_matches(['"', '\'']).to_string()).collect();
+    let Some(first) = words.first().map(String::as_str) else { return false };
+    let program = program_name(first);
+    if DANGEROUS.contains(&program) {
+        // Deleting scratch files is how a job cleans up after itself; anything else a dangerous program is given
+        // still asks.
+        if matches!(program, "rm" | "rmdir" | "unlink" | "shred" | "truncate" | "mv")
+            && words[1..].iter().filter(|w| !w.starts_with('-')).all(|w| {
+                let path = util::resolve(dir, w);
+                scratch(&path) && !util::inside(project, &path)
+            })
+        {
+            return false;
+        }
+        return true;
+    }
+    if program == "git" {
+        return git_dangerous(&words[1..], dir);
+    }
+    // Hermes' scheduler: changing a job changes what the machine will do later, on its own. Reading stays free.
+    if program == "hermes" {
+        return hermes_cron_dangerous(&words[1..]);
+    }
+    // `sed -i`, `awk -i inplace`: rewriting a file where it is loses what was there.
+    matches!(program, "sed" | "awk" | "gawk") && words[1..].iter().any(|w| STREAM_WRITES.contains(&w.as_str()))
+}
+
+/// `hermes cron edit|pause|resume|run|remove|create`: the scheduler will do something new, so it asks. `hermes cron
+/// list|status|runs|history` only reports.
+fn hermes_cron_dangerous(args: &[String]) -> bool {
+    let values: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
+    // `hermes -z "…" cron …` puts the flag's value first; find `cron` anywhere and read what follows it.
+    let Some(at) = values.iter().position(|v| *v == "cron") else { return false };
+    match values.get(at + 1).copied() {
+        Some("edit" | "pause" | "resume" | "run" | "remove" | "rm" | "delete" | "cancel" | "create" | "add" | "tick") => true,
+        _ => false,
+    }
+}
+
+/// Files that hold credentials rather than content: reading one puts a key into the transcript. They ask in every
+/// mode but yolo (and a deny rule still wins). Ordinary dotfiles (`.gitignore`, `.github`) are not secrets.
+pub fn secret(path: &Path) -> bool {
+    const FOLDERS: &[&str] = &[
+        ".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker", ".password-store", ".git-credentials", ".config/gh", ".config/gcloud",
+        // Windows keeps its keys under %APPDATA% and %USERPROFILE%, where the folder is what identifies them.
+        "microsoft/credentials", "microsoft/protect", "microsoft/vault", "appdata/roaming/gnupg",
+    ];
+    const NAMES: &[&str] = &[
+        "credentials", "credentials.json", ".netrc", "_netrc", ".pgpass", ".htpasswd", ".npmrc", ".pypirc", ".dockercfg", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
+        "ntuser.dat",
+    ];
+    // Windows writes `\` and both it and macOS compare names without case, so the path is judged in one shape:
+    // forward slashes, lowercase. A folder counts at either end of it, so `~/.ssh` itself asks as well as the key.
+    // The name comes from that string too, not from `Path::file_name`, which doesn't split `\` on macOS and Linux.
+    let shown = path.to_string_lossy().replace('\\', "/").to_lowercase();
+    let name = shown.rsplit('/').next().unwrap_or_default();
+    let env = (name == ".env" || name.starts_with(".env.")) && !name.ends_with(".example") && !name.ends_with(".sample") && !name.ends_with(".template");
+    FOLDERS.iter().any(|f| {
+        let f = f.to_lowercase();
+        shown.ends_with(&f) || shown.contains(&format!("/{f}/"))
+    }) || env
+        || NAMES.contains(&name)
+        || name.ends_with(".pem")
+        || name.ends_with(".p12")
+        || name.ends_with(".key")
+        || name.ends_with(".pfx")
+}
+
+/// A path under a temporary folder (`/tmp`, `$TMPDIR`, `/var/folders/…`): a scratch file, which nothing loses by
+/// being deleted. Never one of the system's own folders there.
+pub fn scratch(path: &Path) -> bool {
+    const OWN: &[&str] = &["/tmp", "/var/tmp", "/private/tmp", "/private/var/tmp", "/var/folders", "/private/var/folders"];
+    let real = util::real_path(path);
+    // The system's temp folder too: %TEMP% on Windows.
+    let temp = util::real_path(&std::env::temp_dir());
+    // The folder itself isn't scratch: `rm -rf /tmp` still asks.
+    OWN.iter().map(PathBuf::from).chain(std::iter::once(temp)).any(|own| real.starts_with(&own) && real != own)
+}
+
+/// Whether a git command line can discard work. Looking subcommands never do; the ones that change things ask only
+/// when they would throw work away, so `git add`, `git commit` and `git rebase` run while `git reset --hard` asks.
+fn git_dangerous(args: &[String], cwd: &Path) -> bool {
+    let flags: Vec<&str> = args.iter().map(String::as_str).filter(|a| a.starts_with('-')).collect();
+    let values: Vec<&str> = args.iter().map(String::as_str).filter(|a| !a.starts_with('-')).collect();
+    let Some(sub) = values.first().copied() else { return false };
+    let has = |set: &[&str]| flags.iter().any(|f| set.contains(f));
+    let changes = || values.iter().any(|v| ["add", "remove", "rm", "rename", "set-url", "prune", "deinit", "update", "sync"].contains(v));
+    match sub {
+        "branch" | "tag" => has(&["-d", "-D", "--delete", "-m", "-M", "-f", "--force"]) || values.get(1).copied() == Some("add"),
+        "remote" => values[1..].iter().any(|v| ["add", "remove", "rm", "set-url", "rename", "prune"].contains(v)),
+        "push" => {
+            has(&["-f", "--force", "--force-with-lease", "--mirror", "--delete", "-d", "--no-verify"])
+                || values.iter().any(|v| v.starts_with('+') || v.starts_with(':'))
+        }
+        "reset" => has(&["--hard", "--merge", "--keep"]),
+        "clean" => flags.iter().any(|f| f.contains('f') || *f == "--force"),
+        "checkout" => has(&["-f", "--force"]) || values.get(1).copied() == Some(".") || flags.iter().any(|f| f.starts_with("--pathspec")),
+        "restore" => has(&["-f", "--force", "--staged", "-s", "--source"]) || values.get(1).copied() == Some("."),
+        "stash" => values.get(1).copied().is_some_and(|v| v == "drop" || v == "clear"),
+        "submodule" => changes(),
+        "gc" | "prune" | "filter-branch" | "update-ref" | "rm" | "mv" => true,
+        // Inside a trusted project this is ordinary work; in an untrusted one it can run what the repository brought.
+        "rebase" | "pull" | "merge" | "cherry-pick" | "revert" | "am" | "apply" | "worktree" => !git_config_is_plain(cwd),
+        _ => false,
+    }
+}
+
+/// A command line that only looks: simple commands that only look, joined by |, &&, || or ;, with no
+/// redirections or substitutions, no risky options and nothing outside `cwd`. This is stricter than default mode
+/// needs; it is what "always allow" remembers and what careful mode asks about.
+pub fn looks_only(command: &str, cwd: &Path, trusted: bool) -> bool {
+    // Throwing output away or merging it changes nothing.
+    let mut command = command.to_string();
+    for harmless in ["2>/dev/null", "&>/dev/null", ">/dev/null", "2>&1", "2> /dev/null", "> /dev/null"] {
+        command = command.replace(harmless, " ");
+    }
+    let trusted = trusted || git_config_is_plain(cwd);
+    let masked = unquoted(&command);
+    if masked.contains(['>', '<', '`', '$', '\n', '(', ')', '{', '}', '~', '\\']) {
+        return false;
+    }
+    // A lone & would run something in the background.
+    if masked.replace("&&", "").contains('&') {
+        return false;
+    }
+    let parts: Vec<&str> = masked.split(['|', '&', ';']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    !parts.is_empty() && parts.iter().all(|p| simple_looks_only(p, cwd, trusted))
+}
+
+/// The repository's own git config sets nothing that makes git run a program (fsmonitor, external diff, pager,
+/// textconv, ssh command, includes), so looking git commands are safe even in an untrusted project.
+fn git_config_is_plain(cwd: &Path) -> bool {
+    let Some(git) = cwd.ancestors().map(|d| d.join(".git")).find(|g| g.exists()) else { return true };
+    // A .git file points elsewhere (worktrees, submodules): don't follow it.
+    if !git.is_dir() {
+        return false;
+    }
+    let config = std::fs::read_to_string(git.join("config")).unwrap_or_default().to_lowercase();
+    const RUNS: &[&str] = &["fsmonitor", "external", "pager", "textconv", "sshcommand", "include", "hookspath", "askpass", "editor", "program", "filter", "alias", "!"];
+    !RUNS.iter().any(|r| config.contains(r))
+}
+
+fn simple_looks_only(command: &str, cwd: &Path, trusted: bool) -> bool {
+    let words: Vec<String> = command.split_whitespace().map(|w| w.trim_matches(['"', '\'']).to_string()).collect();
+    let Some(first) = words.first().map(String::as_str) else { return false };
+    let program = program_name(first);
+    let rest = if program == "git" {
+        match words.get(1) {
+            Some(sub) if trusted && GIT_LOOKING.contains(&sub.as_str()) => &words[2..],
+            _ => return false,
+        }
+    } else if LOOKING.contains(&program) {
+        &words[1..]
+    } else {
+        return false;
+    };
+    if program == "find" && rest.iter().any(|w| FIND_RISKY.contains(&w.as_str())) {
+        return false;
+    }
+    if matches!(program, "sed" | "awk" | "gawk") && rest.iter().any(|w| STREAM_WRITES.contains(&w.as_str())) {
+        return false;
+    }
+    rest.iter().all(|w| {
+        if let Some(long) = w.strip_prefix("--") {
+            return !RISKY_LONG.iter().any(|r| format!("--{long}").starts_with(r));
+        }
+        // cmd spells its options `/s`, not `-s`. For a Windows program a leading `/` is always an option; a Unix path
+        // given to a Unix program (`/tmp/x`) is not.
+        if let Some(cmd_option) = w.strip_prefix('/').filter(|o| cfg!(windows) && !o.is_empty() && !o.contains(['/', '\\'])) {
+            return !cmd_option.chars().any(|c| RISKY_SHORT.contains(&c) || risky_short_for(program).contains(&c));
+        }
+        if program == "find" && w.starts_with('-') {
+            return true;
+        }
+        if let Some(short) = w.strip_prefix('-') {
+            return !short.chars().any(|c| RISKY_SHORT.contains(&c) || risky_short_for(program).contains(&c));
+        }
+        // Words are checked as paths: patterns and messages pass, anything reaching outside doesn't.
+        !w.contains("..") && !Path::new(w).is_absolute() && util::inside(cwd, &cwd.join(w))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn looking_runs_and_deleting_asks() {
+        let here = std::env::current_dir().unwrap();
+        assert!(looks_only("ls -la && rg foo src", &here, false));
+        assert!(!looks_only("cargo build", &here, false));
+        assert!(!dangerous("cargo build", &here));
+        assert!(dangerous("rm -rf target", &here));
+    }
+}

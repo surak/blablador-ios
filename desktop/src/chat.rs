@@ -416,7 +416,13 @@ async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<
                 return ("Running commands is turned off.".into(), StepState::Denied);
             };
             let command = arguments["command"].as_str().unwrap_or("").to_string();
-            if !turn.commands_allowed {
+            // The same rules as bla: default asks only before what can't be undone, careful lets only looking through.
+            let asks = match turn.settings.ask_mode.as_str() {
+                "yolo" => false,
+                "careful" => !blablador_models::shell::looks_only(&command, folder, false),
+                _ => blablador_models::shell::dangerous(&command, folder),
+            };
+            if asks && !turn.commands_allowed {
                 let (sender, receiver) = oneshot::channel();
                 events.send(Event::Approval { chat: turn.chat, command: command.clone(), folder: folder.display().to_string(), reply: sender });
                 match receiver.await.unwrap_or(Approval::Deny) {

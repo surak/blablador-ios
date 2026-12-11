@@ -335,6 +335,15 @@ impl App {
                     Some(say(flip(&mut self.settings.commands, to), "Running commands"))
                 }
             }
+            Command::AskMode(mode) => {
+                self.settings.ask_mode = mode.to_string();
+                Some(match mode {
+                    "yolo" => "Yolo: commands run without asking",
+                    "careful" => "Careful: commands that change something ask first",
+                    _ => "Default: only commands that can't be undone ask first",
+                }
+                .to_string())
+            }
             Command::MemoryWindow => {
                 self.show_memory = true;
                 None
