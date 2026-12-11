@@ -105,26 +105,62 @@ jobs:
         run: gh release upload $env:TAG $env:APPX $env:CER $(if ($env:STORE) { $env:STORE }) --clobber
       # Submitting needs a Partner Center API login (Account settings → User management → Microsoft Entra
       # applications, role Manager) in the four PARTNER_CENTER_* secrets, and the app's Store ID (9N…) in the
-      # MSSTORE_PRODUCT_ID variable. The submission adds this package; the desktop MSIX already there stays.
-      - uses: microsoft/setup-msstore-cli@v1
-        if: (github.event_name == 'release' || inputs.tag != '') && env.STORE != '' && vars.MSSTORE_PRODUCT_ID != ''
+      # MSSTORE_PRODUCT_ID variable. One submission carries both packages: the Windows desktop
+      # Blablador-<v>-windows.msixupload (desktop.yml puts it on the release; waited for here) and this Xbox one.
+      # The msstore CLI took one package and replaced the other, which left a submission with Xbox only, so this
+      # talks to the Store submission API itself: older packages are marked PendingDelete, both new ones uploaded
+      # in one zip, the submission committed.
       - name: Submit to the Microsoft Store
         if: (github.event_name == 'release' || inputs.tag != '') && env.STORE != '' && vars.MSSTORE_PRODUCT_ID != ''
         env:
           TENANT: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
           CLIENT: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
           SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
-          SELLER: ${{ secrets.PARTNER_CENTER_SELLER_ID }}
           PRODUCT: ${{ vars.MSSTORE_PRODUCT_ID }}
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
         shell: pwsh
         run: |
-          if (-not $env:SECRET) { Write-Host "No Partner Center login yet; the package is on the release for a manual submission."; exit 0 }
-          msstore reconfigure --tenantId $env:TENANT --sellerId $env:SELLER --clientId $env:CLIENT --clientSecret $env:SECRET
-          # The CLI takes a ready package only by the .msixupload name (same zip, the appx inside).
-          Copy-Item $env:STORE submission.msixupload
-          msstore publish submission.msixupload --appId $env:PRODUCT --verbose
-          # A Store refusal (the Partner Center app not given access to this product yet, a
-          # submission still in review) must not fail the release run and mail everyone: the
-          # package is on the release for a manual submission either way.
-          if ($LASTEXITCODE) { Write-Host "::warning::The Microsoft Store did not take the package; it is on the release for a manual submission." }
+          if (-not $env:SECRET) { Write-Host "No Partner Center login yet; the packages are on the release for a manual submission."; exit 0 }
+          $ErrorActionPreference = "Stop"
+          try {
+            $version = (Select-String -Path xbox/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+            $windows = "Blablador-$version-windows.msixupload"
+            # The desktop workflow builds for longer; wait up to 90 minutes for its package on the release.
+            for ($i = 0; $i -lt 90; $i++) {
+              gh release download $env:TAG -p $windows --clobber 2>$null
+              if (Test-Path $windows) { break }
+              Start-Sleep 60
+            }
+            if (-not (Test-Path $windows)) { throw "$windows never appeared on the release" }
+            $token = (Invoke-RestMethod -Method Post "https://login.microsoftonline.com/$env:TENANT/oauth2/token" -Body @{
+              grant_type = "client_credentials"; client_id = $env:CLIENT; client_secret = $env:SECRET; resource = "https://manage.devcenter.microsoft.com" }).access_token
+            $h = @{ Authorization = "Bearer $token" }
+            $api = "https://manage.devcenter.microsoft.com/v1.0/my/applications/$env:PRODUCT"
+            $app = Invoke-RestMethod -Headers $h "$api"
+            # A draft left by an earlier run or by hand would block a new submission: replace it.
+            if ($app.pendingApplicationSubmission) {
+              Invoke-RestMethod -Method Delete -Headers $h "$api/submissions/$($app.pendingApplicationSubmission.id)" | Out-Null
+            }
+            $sub = Invoke-RestMethod -Method Post -Headers $h "$api/submissions"
+            foreach ($p in $sub.applicationPackages) { $p.fileStatus = "PendingDelete" }
+            $sub.applicationPackages = @($sub.applicationPackages) + @(
+              [pscustomobject]@{ fileName = $windows; fileStatus = "PendingUpload" },
+              [pscustomobject]@{ fileName = $env:STORE; fileStatus = "PendingUpload" })
+            $sub.allowTargetFutureDeviceFamilies = [pscustomobject]@{ Desktop = $true; Mobile = $false; Holographic = $false; Xbox = $true; Team = $false }
+            $body = $sub | ConvertTo-Json -Depth 30
+            Invoke-RestMethod -Method Put -Headers $h -ContentType "application/json; charset=utf-8" "$api/submissions/$($sub.id)" -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
+            Compress-Archive -Path $windows, $env:STORE -DestinationPath packages.zip -Force
+            Invoke-RestMethod -Method Put -Uri $sub.fileUploadUrl -InFile packages.zip -Headers @{ "x-ms-blob-type" = "BlockBlob" } | Out-Null
+            Invoke-RestMethod -Method Post -Headers $h "$api/submissions/$($sub.id)/commit" | Out-Null
+            do {
+              Start-Sleep 30
+              $status = Invoke-RestMethod -Headers $h "$api/submissions/$($sub.id)/status"
+              Write-Host "Store: $($status.status)"
+            } while ($status.status -eq "CommitStarted")
+            if ($status.status -eq "CommitFailed") { throw ($status.statusDetails | ConvertTo-Json -Depth 10) }
+          } catch {
+            # A Store refusal must not fail the release run: the packages are on the release for a manual submission.
+            Write-Host "::warning::The Microsoft Store did not take the packages: $_"
+          }
           exit 0

@@ -241,7 +241,7 @@ jobs:
 
   msix:
     # The Microsoft Store package: the app and bla for x64 and ARM64 in one Blablador-<version>-windows.msixupload,
-    # uploaded to Partner Center by hand. The Store signs it. Without the identity Partner Center gave the app
+    # submitted to the Store with the Xbox package by xbox.yml. The Store signs it. Without the identity Partner Center gave the app
     # (repository variables MSIX_NAME, MSIX_PUBLISHER, MSIX_PUBLISHER_NAME) nothing is built.
     needs: [build, cli]
     runs-on: windows-latest
