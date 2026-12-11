@@ -1730,20 +1730,36 @@ final class ChatStore: ObservableObject {
                     $0.reasoning = Self.joined(reasoningPrefix, reasoning + thinking)
                 }
             }
+            let requested = Date()
+            var firstPiece: Date?
+            var usageTokens = 0
+            func arrived() {
+                guard firstPiece == nil else { return }
+                firstPiece = Date()
+                let wait = firstPiece!.timeIntervalSince(requested)
+                updateMessage(replyID) {
+                    if $0.trace?.firstTokenSeconds == nil { $0.trace?.firstTokenSeconds = wait }
+                }
+                if round == 1 { ModelLatency.shared.record(wait, model: model) }
+            }
             do {
                 for try await event in api.streamChat(model: model, messages: messages, tools: tools, effort: ReasoningEffort.level(for: model)) {
                     switch event {
                     case let .content(delta):
+                        arrived()
                         text += delta
                         pending = true
                         show()
                     case let .reasoning(delta):
+                        arrived()
                         reasoning += delta
                         pending = true
                         show()
                     case let .toolCalls(toolCalls):
+                        arrived()
                         calls = toolCalls
                     case let .usage(prompt, completion):
+                        usageTokens += completion
                         updateMessage(replyID) {
                             $0.trace?.promptTokens += prompt
                             $0.trace?.completionTokens += completion
@@ -1751,7 +1767,16 @@ final class ChatStore: ObservableObject {
                     }
                 }
                 show(force: true)
-                updateMessage(replyID) { $0.trace?.rounds += 1 }
+                let streamed = firstPiece.map { Date().timeIntervalSince($0) } ?? 0
+                let written = usageTokens > 0 ? usageTokens : (text.count + reasoning.count) / 4
+                updateMessage(replyID) {
+                    $0.trace?.rounds += 1
+                    if firstPiece != nil, var trace = $0.trace {
+                        trace.generationSeconds = (trace.generationSeconds ?? 0) + streamed
+                        trace.generatedTokens = (trace.generatedTokens ?? 0) + written
+                        $0.trace = trace
+                    }
+                }
             } catch BlabladorAPIError.http(let status, let body) where status == 400 && !tools.isEmpty && round == 1 && !body.localizedCaseInsensitiveContains("image") {
                 // Model without tool support: answer without tools.
                 tools = []

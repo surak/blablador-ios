@@ -145,7 +145,11 @@ pub fn wire(message: &Message) -> Value {
 
 pub async fn run(mut turn: Turn, events: Events) {
     let mut reply = turn.reply.clone();
+    let started = Instant::now();
     let outcome = write_reply(&mut turn, &mut reply, &events).await;
+    if reply.first_token_secs.is_some() {
+        reply.total_secs = Some(started.elapsed().as_secs_f64());
+    }
     reply.status = None;
     match &outcome {
         Err(error) => reply.error = Some(format!("{error:#}")),
@@ -257,6 +261,8 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
     }
 
     let mut round = 0;
+    // Output tokens and seconds of streaming after the first token, over every model request of the turn.
+    let (mut out_tokens, mut streaming_secs) = (0u64, 0f64);
     loop {
         round += 1;
         let final_round = round > MAX_ROUNDS;
@@ -286,15 +292,20 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
             reply.reasoning = joined(&reasoning_prefix, &(reasoning.to_string() + &thinking));
             events.send(Event::Reply { chat, message: reply.clone() });
         };
+        let requested = Instant::now();
+        let mut first: Option<Instant> = None;
+        let mut round_completion: Option<u64> = None;
         let candidates = if turn.effort.is_some() { turn.candidates.clone() } else { vec![Map::new()] };
         let streamed = turn
             .api
             .stream_chat(&turn.model, &messages, &tool_list, &candidates, |event| match event {
                 StreamEvent::Content(delta) => {
+                    first.get_or_insert_with(Instant::now);
                     text += &delta;
                     show(reply, &text, &reasoning, false);
                 }
                 StreamEvent::Reasoning(delta) => {
+                    first.get_or_insert_with(Instant::now);
                     reasoning += &delta;
                     show(reply, &text, &reasoning, false);
                 }
@@ -302,6 +313,7 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
                 StreamEvent::Usage { prompt, completion } => {
                     let (p, c) = reply.tokens.unwrap_or((0, 0));
                     reply.tokens = Some((p + prompt, c + completion));
+                    round_completion = Some(round_completion.unwrap_or(0) + completion);
                 }
             })
             .await;
@@ -325,6 +337,14 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
                 }
                 return Err(error);
             }
+        }
+        if let Some(first) = first {
+            if reply.first_token_secs.is_none() {
+                reply.first_token_secs = Some(first.duration_since(requested).as_secs_f64());
+            }
+            streaming_secs += first.elapsed().as_secs_f64();
+            out_tokens += round_completion.unwrap_or_else(|| crate::timing::estimate_tokens(text.chars().count() + reasoning.chars().count()));
+            reply.tokens_per_sec = crate::timing::tokens_per_sec(out_tokens, streaming_secs);
         }
         show(reply, &text, &reasoning, true);
 

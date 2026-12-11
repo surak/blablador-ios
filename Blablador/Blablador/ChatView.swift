@@ -687,7 +687,10 @@ private struct ModelMenu: View {
 #if os(macOS)
             // The window title already shows "Blablador"; use a native pop-up for the model.
             // No avatar: macOS 26 toolbars ignore the image frame and draw it full size.
-            Text(modelLabel)
+            HStack(spacing: 5) {
+                LatencyDot(model: store.selectedModel)
+                Text(modelLabel)
+            }
 #else
             VStack(spacing: 0) {
                 HStack(spacing: 6) {
@@ -707,6 +710,7 @@ private struct ModelMenu: View {
                         Text(store.selectedModelName).fixedSize()
                     }
                     .lineLimit(1)
+                    LatencyDot(model: store.selectedModel)
                     Image(systemName: "chevron.down")
                         .imageScale(.small)
                 }

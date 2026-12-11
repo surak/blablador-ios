@@ -26,6 +26,8 @@ pub trait Ui {
     fn notice(&mut self, text: &str);
     fn error(&mut self, text: &str);
     fn usage(&mut self, _usage: &Usage) {}
+    /// The turn's time to first token and throughput, with how congested the model looks.
+    fn speed(&mut self, _speed: &crate::speed::Speed, _congestion: Option<crate::speed::Congestion>) {}
     /// Messages the user typed to steer the answer while it runs; the agent reads them between steps.
     fn steer(&mut self) -> Vec<String> {
         Vec::new()
@@ -223,5 +225,8 @@ impl Ui for Json {
     }
     fn usage(&mut self, usage: &Usage) {
         self.emit(json!({"type": "usage", "input": usage.input, "output": usage.output}));
+    }
+    fn speed(&mut self, speed: &crate::speed::Speed, _congestion: Option<crate::speed::Congestion>) {
+        self.emit(json!({"type": "speed", "first_token_s": speed.first_token, "tokens_per_s": speed.tokens_per_sec}));
     }
 }

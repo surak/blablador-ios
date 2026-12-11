@@ -161,6 +161,7 @@ impl Agent {
         let max_continuations = if on_a_goal { budget } else { MAX_CONTINUATIONS };
         let mut continuations = 0;
         let mut steps = 0;
+        let mut meter = crate::speed::Meter::default();
         let result = loop {
             if self.cancel.load(Ordering::Relaxed) {
                 break Err("cancelled".to_string());
@@ -179,11 +180,31 @@ impl Agent {
                     tools: &schemas,
                     effort: self.effort.as_deref(),
                 };
-                let mut on = |delta: Delta| match delta {
-                    Delta::Text(t) => ui.text(t),
-                    Delta::Thinking(t) => ui.thinking(t),
+                let sent = std::time::Instant::now();
+                let mut first: Option<std::time::Instant> = None;
+                let mut chars = 0usize;
+                let mut on = |delta: Delta| {
+                    let t = match delta {
+                        Delta::Text(t) | Delta::Thinking(t) => t,
+                    };
+                    if !t.is_empty() {
+                        first.get_or_insert_with(std::time::Instant::now);
+                    }
+                    chars += t.chars().count();
+                    match delta {
+                        Delta::Text(t) => ui.text(t),
+                        Delta::Thinking(t) => ui.thinking(t),
+                    }
                 };
-                self.provider.stream(&request, &mut on, &self.cancel)
+                let reply = self.provider.stream(&request, &mut on, &self.cancel);
+                let args: usize = reply.as_ref().map(|r| r.message.tool_calls.iter().map(|c| c.arguments.chars().count()).sum()).unwrap_or(0);
+                meter.request(
+                    first.map(|f| f - sent),
+                    first.map(|f| f.elapsed()).unwrap_or_default(),
+                    reply.as_ref().ok().and_then(|r| r.usage.map(|u| u.output)),
+                    chars + args,
+                );
+                reply
             };
             ui.end_reply();
             let reply = match reply {
@@ -223,6 +244,10 @@ impl Agent {
             self.run_tools(&calls, ui);
             self.take_steer(ui);
         };
+        if let Some(speed) = meter.speed() {
+            let congestion = crate::speed::record(&self.model, speed.first_token);
+            ui.speed(&speed, congestion);
+        }
         let ps = PluginSession { id: &self.session.id, cwd: &self.session.cwd, interactive: self.interactive };
         self.host.event(&ps, &Event::TurnEnd { turn });
         result

@@ -21,6 +21,7 @@ mod model;
 mod proof;
 mod proteins;
 mod storage;
+mod timing;
 mod tools;
 
 fn main() {

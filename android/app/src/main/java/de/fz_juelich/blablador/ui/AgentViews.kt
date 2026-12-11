@@ -73,6 +73,7 @@ import de.fz_juelich.blablador.data.SelfCheck
 import de.fz_juelich.blablador.data.RemoteModel
 import de.fz_juelich.blablador.data.StepState
 import de.fz_juelich.blablador.data.Trace
+import de.fz_juelich.blablador.data.Latency
 
 /**
  * The icon for scheduled tasks: the Blablador avatar with a small clock at the top right whose glow fades in and
@@ -161,6 +162,8 @@ fun traceDuration(seconds: Double): String = when {
 fun traceSummary(trace: Trace): String = buildList {
     if (trace.calls.isNotEmpty()) add("${trace.calls.size} tool${if (trace.calls.size == 1) "" else "s"}")
     add(traceDuration(trace.seconds))
+    trace.firstTokenSeconds?.let { add("${Latency.seconds(it)} to first word") }
+    trace.tokensPerSecond?.let { add(Latency.rate(it)) }
     val tokens = trace.promptTokens + trace.completionTokens
     if (tokens > 0) add("%,d tokens".format(tokens))
     trace.check?.let { add(if (it == SelfCheck.Result.passed) "checked" else "corrected after a check") }
@@ -187,6 +190,17 @@ fun TraceLine(trace: Trace, canRerun: (String) -> Boolean, onRerun: (String) -> 
                     Text("Time: ${traceDuration(trace.seconds)} · model calls: ${trace.rounds}", style = MaterialTheme.typography.bodySmall)
                     if (trace.promptTokens + trace.completionTokens > 0) {
                         Text("Tokens in: %,d · out: %,d".format(trace.promptTokens, trace.completionTokens), style = MaterialTheme.typography.bodySmall)
+                    }
+                    if (trace.requests.size > 1) trace.requests.forEachIndexed { i, r ->
+                        Text("Request ${i + 1}: " + listOfNotNull(
+                            r.firstTokenSeconds?.let { "${Latency.seconds(it)} to first word" },
+                            r.tokensPerSecond?.let(Latency::rate),
+                            if (r.outputTokens > 0) "%,d tokens out%s".format(r.outputTokens, if (r.estimated) " (estimated)" else "") else null,
+                        ).ifEmpty { listOf("no output") }.joinToString(" · "), style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    } else if (trace.firstTokenSeconds != null || trace.tokensPerSecond != null) {
+                        Text(listOfNotNull(trace.firstTokenSeconds?.let { "${Latency.seconds(it)} to first word" }, trace.tokensPerSecond?.let(Latency::rate))
+                            .joinToString(" · "), style = MaterialTheme.typography.bodySmall)
                     }
                     HorizontalDivider()
                     if (trace.calls.isEmpty()) Text("No tools used", color = MaterialTheme.colorScheme.onSurfaceVariant)

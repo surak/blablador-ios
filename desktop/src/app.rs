@@ -109,6 +109,8 @@ pub struct App {
     /// "Forget everything" is waiting for its confirmation.
     confirm_forget_everything: bool,
     markdown: CommonMarkCache,
+    /// The last first-token times of each model, for the dot by the model picker.
+    congestion: crate::timing::Congestion,
     /// The reply mode, and the chat it was chosen in: another chat starts in Text.
     mode: Mode,
     mode_chat: Option<Uuid>,
@@ -183,6 +185,7 @@ impl App {
             confirm_delete_all: false,
             confirm_forget_everything: false,
             markdown: CommonMarkCache::default(),
+            congestion: Default::default(),
             mode: Mode::Text,
             mode_chat: None,
             textures: HashMap::new(),
@@ -553,6 +556,9 @@ impl App {
             match event {
                 Event::Reply { chat, message } => self.replace_message(chat, message),
                 Event::Done { chat, message } => {
+                    if let (Some(model), Some(secs)) = (&message.model, message.first_token_secs) {
+                        self.congestion.record(model, secs);
+                    }
                     // A spoken question's answer is said, unless it failed or was stopped.
                     if self.talk_reply == Some(message.id) {
                         self.talk_reply = None;
@@ -1339,6 +1345,14 @@ impl App {
                     ui.selectable_value(&mut model, id.clone(), id);
                 }
             });
+            if let Some((level, text)) = self.congestion.status(&self.settings.model) {
+                let color = match level {
+                    crate::timing::Level::Green => Color32::from_rgb(60, 170, 80),
+                    crate::timing::Level::Amber => Color32::from_rgb(230, 160, 30),
+                    crate::timing::Level::Red => Color32::from_rgb(210, 60, 50),
+                };
+                ui.label(RichText::new("●").color(color)).on_hover_text(text);
+            }
             if ui.button("⟳").on_hover_text("Reload the models").clicked() {
                 self.load_models();
             }
@@ -1470,8 +1484,13 @@ impl App {
                                     if index == last && !busy && ui.small_button(again).clicked() {
                                         actions.push(Action::Regenerate);
                                     }
-                                    if let Some((prompt, completion)) = message.tokens {
-                                        ui.weak(format!("{prompt} + {completion} tokens"));
+                                    let tokens = message.tokens.map(|(prompt, completion)| prompt + completion);
+                                    let timing = crate::timing::line(message.total_secs, message.first_token_secs, message.tokens_per_sec, tokens);
+                                    if !timing.is_empty() {
+                                        let label = ui.weak(timing);
+                                        if let Some((prompt, completion)) = message.tokens {
+                                            label.on_hover_text(format!("{} in + {} out", crate::timing::thousands(prompt), crate::timing::thousands(completion)));
+                                        }
                                     }
                                 });
                             }

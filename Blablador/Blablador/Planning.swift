@@ -30,6 +30,17 @@ struct Trace: Codable, Hashable {
     var calls: [TraceCall] = []
     /// The second look at the answer before it was shown.
     var check: SelfCheck.Result?
+    /// Seconds from sending the first request to its first streamed piece: what waiting feels like, queue included.
+    var firstTokenSeconds: Double?
+    /// Seconds spent streaming after each request's first piece, and the tokens written in them (the server's count,
+    /// else about four characters a token), for the speed: tokens / generationSeconds, the wait left out.
+    var generationSeconds: Double?
+    var generatedTokens: Int?
+
+    var tokensPerSecond: Double? {
+        guard let seconds = generationSeconds, seconds > 0.05, let tokens = generatedTokens, tokens > 0 else { return nil }
+        return Double(tokens) / seconds
+    }
 }
 
 /// A mention in the composer (@web, @skill, @knowledge base…), sent with the message and kept on it.
@@ -189,6 +200,8 @@ struct TraceLine: View {
         var parts: [String] = []
         if !trace.calls.isEmpty { parts.append("\(trace.calls.count) tool\(trace.calls.count == 1 ? "" : "s")") }
         parts.append(Self.duration(trace.seconds))
+        if let first = trace.firstTokenSeconds { parts.append(String(format: "%.1f s to first word", first)) }
+        if let speed = trace.tokensPerSecond { parts.append("\(Int(speed.rounded())) tok/s") }
         let tokens = trace.promptTokens + trace.completionTokens
         if tokens > 0 { parts.append("\(tokens.formatted()) tokens") }
         if let check = trace.check { parts.append(check == .passed ? "checked" : "corrected after a check") }
@@ -280,6 +293,64 @@ struct TraceView: View {
         case .done: .green
         case .failed: .orange
         case .denied: .secondary
+        }
+    }
+}
+
+/// How long each model has recently taken to start answering, for the dot beside its name: green when the last wait
+/// was close to its usual one, amber when it was much longer, red when the model looks congested.
+@MainActor
+final class ModelLatency: ObservableObject {
+    static let shared = ModelLatency()
+    enum Level { case normal, slow, congested }
+    static let kept = 20
+
+    @Published private(set) var waits: [String: [Double]]
+
+    private init() {
+        waits = (UserDefaults.standard.dictionary(forKey: "modelLatency") as? [String: [Double]]) ?? [:]
+    }
+
+    func record(_ seconds: Double, model: String) {
+        var list = waits[model] ?? []
+        list.append(seconds)
+        waits[model] = Array(list.suffix(Self.kept))
+        UserDefaults.standard.set(waits, forKey: "modelLatency")
+    }
+
+    /// Nothing until three waits are known; then the last one against the median of all.
+    nonisolated static func level(_ list: [Double]) -> Level? {
+        guard list.count >= 3, let last = list.last else { return nil }
+        let usual = median(list)
+        guard usual > 0 else { return .normal }
+        return last <= usual * 1.5 ? .normal : last <= usual * 3 ? .slow : .congested
+    }
+
+    nonisolated static func median(_ list: [Double]) -> Double {
+        let sorted = list.sorted()
+        guard !sorted.isEmpty else { return 0 }
+        let mid = sorted.count / 2
+        return sorted.count.isMultiple(of: 2) ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid]
+    }
+
+    func describe(_ model: String) -> String? {
+        guard let list = waits[model], list.count >= 3, let last = list.last else { return nil }
+        return String(format: "usually %.1f s, now %.1f s to first word", Self.median(list), last)
+    }
+}
+
+/// The dot beside a model's name; nothing until the model has answered a few times.
+struct LatencyDot: View {
+    let model: String
+    @ObservedObject private var latency = ModelLatency.shared
+
+    var body: some View {
+        if let level = ModelLatency.level(latency.waits[model] ?? []) {
+            Circle()
+                .fill(level == .normal ? Color.green : level == .slow ? Color.orange : Color.red)
+                .frame(width: 6, height: 6)
+                .help(latency.describe(model) ?? "")
+                .accessibilityLabel(latency.describe(model) ?? "")
         }
     }
 }

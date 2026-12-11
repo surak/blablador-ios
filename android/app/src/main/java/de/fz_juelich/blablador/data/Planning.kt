@@ -49,6 +49,12 @@ data class Trace(
     val calls: List<TraceCall> = emptyList(),
     /** The second look at the answer before it was shown. */
     val check: SelfCheck.Result? = null,
+    /** Time to the first word of the turn's first model request. */
+    val firstTokenSeconds: Double? = null,
+    /** Output tokens per second of streaming, over the turn's model requests. */
+    val tokensPerSecond: Double? = null,
+    /** Every model request, for the detailed trace. */
+    val requests: List<TraceRequest> = emptyList(),
 )
 
 /** A mention in the composer (@web, @skill, @knowledge base…), sent with the message and kept on it. */

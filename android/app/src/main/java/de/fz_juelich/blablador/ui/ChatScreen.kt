@@ -143,6 +143,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
@@ -532,6 +534,22 @@ fun ChatScreen(vm: ChatViewModel) {
     }
 }
 
+/** A small dot before a model's name: green as usual, amber slower, red much slower to the first word. */
+@Composable
+private fun CongestionDot(vm: ChatViewModel, model: String) {
+    val level = vm.congestionLevel(model) ?: return
+    val description = vm.congestionDescription(model) ?: return
+    val color = when (level) {
+        de.fz_juelich.blablador.data.Congestion.normal -> Color(0xFF34A853)
+        de.fz_juelich.blablador.data.Congestion.slow -> Color(0xFFF9AB00)
+        de.fz_juelich.blablador.data.Congestion.congested -> Color(0xFFEA4335)
+    }
+    val context = androidx.compose.ui.platform.LocalContext.current
+    Box(Modifier.padding(end = 5.dp).size(7.dp).clip(CircleShape).background(color)
+        .semantics { contentDescription = description }
+        .clickable { android.widget.Toast.makeText(context, description, android.widget.Toast.LENGTH_SHORT).show() })
+}
+
 @Composable
 private fun ModelMenu(vm: ChatViewModel) {
     var open by remember { mutableStateOf(false) }
@@ -539,8 +557,11 @@ private fun ModelMenu(vm: ChatViewModel) {
     var efforts by remember { mutableStateOf<String?>(null) }
     Column(Modifier.clickable { open = true }) {
         Text("Blablador", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
-        Text(vm.selectedModelName + (vm.effort(vm.selectedModel)?.let { " · ${it.label}" } ?: "") + " ▾", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            CongestionDot(vm, vm.selectedModel)
+            Text(vm.selectedModelName + (vm.effort(vm.selectedModel)?.let { " · ${it.label}" } ?: "") + " ▾", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
         DropdownMenu(expanded = open, onDismissRequest = { open = false }) {
             if (vm.chatModels.isEmpty()) DropdownMenuItem(text = { Text(vm.modelsError ?: "Loading models…") }, onClick = {}, enabled = false)
             vm.chatModels.forEach { model ->
@@ -549,7 +570,7 @@ private fun ModelMenu(vm: ChatViewModel) {
                 DropdownMenuItem(
                     text = {
                         Column {
-                            Text(model.displayName)
+                            Row(verticalAlignment = Alignment.CenterVertically) { CongestionDot(vm, model.id); Text(model.displayName) }
                             effort?.let { Text("Thinking: ${it.label}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                         }
                     },

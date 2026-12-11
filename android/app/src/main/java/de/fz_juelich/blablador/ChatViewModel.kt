@@ -11,6 +11,9 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.fz_juelich.blablador.data.AudioPlayback
+import de.fz_juelich.blablador.data.CongestionTracker
+import de.fz_juelich.blablador.data.Latency
+import de.fz_juelich.blablador.data.TraceRequest
 import de.fz_juelich.blablador.data.AudioStore
 import de.fz_juelich.blablador.data.VideoStore
 import de.fz_juelich.blablador.data.BlabladorApi
@@ -101,6 +104,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     val settings = Settings(application)
+    val congestion = CongestionTracker(application.getSharedPreferences("congestion", android.content.Context.MODE_PRIVATE))
+    /** Bumped when a first-token time is recorded, so the model's dot is drawn again. */
+    var congestionVersion by mutableIntStateOf(0)
+        private set
+
+    /** Adds one model request to the reply's trace; the turn's first one also counts towards the model's congestion. */
+    private fun recordRequest(replyId: String, model: String, request: TraceRequest) {
+        var first = false
+        updateMessage(replyId) { m ->
+            m.copy(trace = m.trace?.let { t ->
+                first = t.requests.isEmpty()
+                val requests = t.requests + request
+                t.copy(requests = requests, firstTokenSeconds = Latency.firstToken(requests), tokensPerSecond = Latency.throughput(requests))
+            })
+        }
+        if (first) request.firstTokenSeconds?.let { congestion.record(model, it); congestionVersion++ }
+    }
+
+    fun congestionLevel(model: String) = congestionVersion.let { congestion.level(model) }
+    fun congestionDescription(model: String) = congestionVersion.let { congestion.description(model) }
     val images = ImageStore(application)
     private val conversationStore = ConversationStore(application)
     private val pdf = PdfExtractor(application, settings)
@@ -1298,6 +1321,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             val effort = ReasoningEffort.level(model, settings.effort(model))
             val extras = effort?.let { ReasoningEffort.candidates(model, it, settings.effortWorked(model, it.name)) } ?: listOf(JsonObject(emptyMap()))
+            val sentAt = System.currentTimeMillis()
+            var firstAt: Long? = null
+            var usageOut: Int? = null
             try {
                 api.streamChat(model, messages, tools, extras) { extra ->
                     if (effort != null) {
@@ -1307,22 +1333,26 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 }.collect { event ->
                     when (event) {
                         is BlabladorApi.StreamEvent.Content -> {
+                            if (firstAt == null && event.text.isNotEmpty()) firstAt = System.currentTimeMillis()
                             text += event.text
                             pending = true
                             show()
                         }
                         is BlabladorApi.StreamEvent.Reasoning -> {
+                            if (firstAt == null && event.text.isNotEmpty()) firstAt = System.currentTimeMillis()
                             reasoning += event.text
                             pending = true
                             show()
                         }
                         is BlabladorApi.StreamEvent.ToolCalls -> calls = event.calls
                         is BlabladorApi.StreamEvent.Usage -> updateMessage(replyId) { m ->
+                            usageOut = (usageOut ?: 0) + event.completion
                             m.copy(trace = m.trace?.let { it.copy(promptTokens = it.promptTokens + event.prompt, completionTokens = it.completionTokens + event.completion) })
                         }
                     }
                 }
                 show(force = true)
+                recordRequest(replyId, model, Latency.request(sentAt, firstAt, System.currentTimeMillis(), usageOut, text.length + reasoning.length))
                 // An image model answers with the picture inline: keep it as a picture, and out of the text and history.
                 val (withoutImages, pictures) = InlineImages.extract(text)
                 if (pictures.isNotEmpty()) {

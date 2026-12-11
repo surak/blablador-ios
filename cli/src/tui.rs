@@ -222,6 +222,10 @@ struct Info {
     cwd: String,
     input_tokens: u64,
     output_tokens: u64,
+    /// The last answer's time to first word and tokens per second.
+    speed: Option<String>,
+    /// How congested the model looked at its last answer: the coloured dot beside its name.
+    congestion: Option<crate::speed::Congestion>,
 }
 
 /// A list to choose from with the arrows, the wheel or a click (`/model`). Choosing one sends `/{command} {value}`
@@ -351,7 +355,7 @@ impl State {
             chord_x: false,
             toast: None,
             quit_armed: None,
-            info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0 },
+            info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0, speed: None, congestion: None },
             voice: None,
             hits: Hits::default(),
             stop: false,
@@ -465,7 +469,7 @@ impl Screen {
             chord_x: false,
             toast: None,
             quit_armed: None,
-            info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0 },
+            info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0, speed: None, congestion: None },
             voice: None,
             hits: Hits::default(),
             stop: false,
@@ -494,6 +498,7 @@ impl Screen {
     pub fn set_info(&self, model: &str, effort: Option<&str>, cwd: &str) {
         self.with(|s| {
             s.info.model = model.to_string();
+            s.info.congestion = crate::speed::congestion(model);
             s.info.effort = effort.unwrap_or_default().to_string();
             s.info.cwd = cwd.to_string();
         });
@@ -825,6 +830,14 @@ impl Ui for Screen {
         self.with(|s| {
             s.info.input_tokens = usage.input;
             s.info.output_tokens += usage.output;
+        });
+    }
+
+    fn speed(&mut self, speed: &crate::speed::Speed, congestion: Option<crate::speed::Congestion>) {
+        let line = speed.line();
+        self.with(|s| {
+            s.info.speed = Some(line);
+            s.info.congestion = congestion;
         });
     }
 }
@@ -1386,7 +1399,22 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
     y += input_rows + 2;
 
     // The status line.
-    let line = Line::from(Span::styled(status(&s.info), dim));
+    let text = status(&s.info);
+    let line = match (s.info.congestion, text.strip_prefix(&format!("  {}", s.info.model))) {
+        (Some(c), Some(rest)) => {
+            let colour = match c {
+                crate::speed::Congestion::Clear => Color::Green,
+                crate::speed::Congestion::Busy => Color::Yellow,
+                crate::speed::Congestion::Congested => Color::Red,
+            };
+            Line::from(vec![
+                Span::styled(format!("  {}", s.info.model), dim),
+                Span::styled(" ●", Style::default().fg(colour)),
+                Span::styled(rest.to_string(), dim),
+            ])
+        }
+        _ => Line::from(Span::styled(text, dim)),
+    };
     frame.render_widget(Paragraph::new(line), Rect { x: 0, y, width: area.width, height: 1 });
 
     // / suggestions, over the conversation just above the input.
@@ -1486,6 +1514,9 @@ fn status(info: &Info) -> String {
     parts.push(format!("{} tokens in · {} out", tokens(info.input_tokens), tokens(info.output_tokens)));
     if info.input_tokens + info.output_tokens > 0 {
         parts.push(price::line(info.input_tokens, info.output_tokens));
+    }
+    if let Some(speed) = &info.speed {
+        parts.push(speed.clone());
     }
     parts.push(info.cwd.clone());
     if let Some(audit) = audit_line() {
@@ -2417,6 +2448,8 @@ mod tests {
             cwd: "~/code".into(),
             input_tokens,
             output_tokens,
+            speed: None,
+            congestion: None,
         };
         let fresh = status(&info(0, 0));
         assert!(fresh.contains("0 tokens in · 0 out"), "{fresh}");
@@ -2425,6 +2458,8 @@ mod tests {
         assert!(used.contains("150.0k tokens in · 20.0k out"), "{used}");
         assert!(used.contains("≈$2.50 at commercial rates"), "{used}");
         assert!(used.ends_with("~/code"), "{used}");
+        let timed = status(&Info { speed: Some("0.8 s to first word · 52 tok/s".into()), ..info(1, 1) });
+        assert!(timed.contains("0.8 s to first word · 52 tok/s · ~/code"), "{timed}");
         // The hint that used to sit on the right is gone.
         assert!(!used.contains("wheel") && !used.contains("drag") && !used.contains("click"), "{used}");
     }

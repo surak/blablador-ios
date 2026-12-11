@@ -18,6 +18,7 @@ mod plugins;
 mod price;
 mod secret;
 mod session;
+mod speed;
 mod telegram;
 mod swarm_view;
 mod tui;

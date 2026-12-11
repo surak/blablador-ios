@@ -69,6 +69,15 @@ pub struct Message {
     pub model: Option<String>,
     #[serde(default)]
     pub tokens: Option<(u64, u64)>,
+    /// Seconds the whole reply took, from sending to the last word.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub total_secs: Option<f64>,
+    /// Seconds from sending the first model request to its first streamed word or thought.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_token_secs: Option<f64>,
+    /// Output tokens per second of streaming after the first token, over the turn's model requests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tokens_per_sec: Option<f64>,
     pub created: DateTime<Utc>,
     /// The chat a question was asked aside (/btw) in, so the kept chat says where it came from.
     #[serde(default)]
@@ -104,6 +113,9 @@ impl Message {
             error: None,
             model: None,
             tokens: None,
+            total_secs: None,
+            first_token_secs: None,
+            tokens_per_sec: None,
             created: Utc::now(),
             aside_of: None,
             images: vec![],
