@@ -16,46 +16,55 @@ if [ -z "$cargo" ]; then
   exit 0
 fi
 export PATH="${cargo:h}:$PATH"
-export CARGO_TARGET_DIR="$root/cli/target"
 sysroot=$(rustc --print sysroot)
-built=()
-for arch in ${=ARCHS:-arm64}; do
-  case $arch in
-    arm64) triple=aarch64-apple-darwin ;;
-    x86_64) triple=x86_64-apple-darwin ;;
-    *) continue ;;
-  esac
-  if [ ! -d "$sysroot/lib/rustlib/$triple" ]; then
-    echo "warning: Rust target $triple is not installed (rustup target add $triple); bla is built without $arch"
-    continue
+
+# embed MANIFEST BINARY NAME: builds BINARY for the app's architectures and puts it in Resources as NAME.
+embed() {
+  local manifest=$1 binary=$2 name=$3
+  export CARGO_TARGET_DIR="${manifest:h}/target"
+  local built=() arch triple
+  for arch in ${=ARCHS:-arm64}; do
+    case $arch in
+      arm64) triple=aarch64-apple-darwin ;;
+      x86_64) triple=x86_64-apple-darwin ;;
+      *) continue ;;
+    esac
+    if [ ! -d "$sysroot/lib/rustlib/$triple" ]; then
+      echo "warning: Rust target $triple is not installed (rustup target add $triple); $name is built without $arch"
+      continue
+    fi
+    "$cargo" build --release --quiet --manifest-path "$manifest" --target "$triple" --bin "$binary"
+    built+=("$CARGO_TARGET_DIR/$triple/release/$binary")
+  done
+  if [ ${#built} -eq 0 ]; then
+    echo "warning: no Rust target for $ARCHS; $name is not built"
+    return 0
   fi
-  "$cargo" build --release --quiet --manifest-path "$root/cli/Cargo.toml" --target "$triple"
-  built+=("$CARGO_TARGET_DIR/$triple/release/bla")
-done
-if [ ${#built} -eq 0 ]; then
-  echo "warning: no Rust target for $ARCHS; the app keeps the shell-script bla"
-  exit 0
-fi
-dest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/bla"
-# Xcode copies the shell-script bla over this file on every build, and this phase puts the real one back. When the
-# app is up to date Xcode does not sign it again, so bla must come back byte for byte as it was signed: a bla signed
-# anew has new bytes, and the app's seal no longer matches ("a sealed resource is missing or invalid" for
-# Resources/bla, the state every released app was in, whose updater then refused every update). So the program is
-# signed only when it changed, and the signed copy is kept and reused.
-cache="${DERIVED_FILE_DIR:-$TARGET_TEMP_DIR}/bla-embed"
-mkdir -p "$cache"
-lipo -create "${built[@]}" -output "$cache/unsigned.new"
-if [ -f "$cache/signed" ] && [ -f "$cache/unsigned" ] && cmp -s "$cache/unsigned.new" "$cache/unsigned"; then
-  rm -f "$cache/unsigned.new"
-else
-  mv -f "$cache/unsigned.new" "$cache/unsigned"
-  cp "$cache/unsigned" "$cache/signed"
-  chmod 755 "$cache/signed"
-  if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
-    codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --options runtime --timestamp=none "$cache/signed"
+  local dest="$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/$name"
+  # Xcode copies the shell-script bla over its file on every build, and this phase puts the real one back. When the
+  # app is up to date Xcode does not sign it again, so the program must come back byte for byte as it was signed: one
+  # signed anew has new bytes, and the app's seal no longer matches ("a sealed resource is missing or invalid", the
+  # state every released app was in, whose updater then refused every update). So it is signed only when it changed,
+  # and the signed copy is kept and reused.
+  local cache="${DERIVED_FILE_DIR:-$TARGET_TEMP_DIR}/$name-embed"
+  mkdir -p "$cache"
+  lipo -create "${built[@]}" -output "$cache/unsigned.new"
+  if [ -f "$cache/signed" ] && [ -f "$cache/unsigned" ] && cmp -s "$cache/unsigned.new" "$cache/unsigned"; then
+    rm -f "$cache/unsigned.new"
   else
-    codesign --force --sign - "$cache/signed"
+    mv -f "$cache/unsigned.new" "$cache/unsigned"
+    cp "$cache/unsigned" "$cache/signed"
+    chmod 755 "$cache/signed"
+    if [ -n "${EXPANDED_CODE_SIGN_IDENTITY:-}" ]; then
+      codesign --force --sign "$EXPANDED_CODE_SIGN_IDENTITY" --options runtime --timestamp=none "$cache/signed"
+    else
+      codesign --force --sign - "$cache/signed"
+    fi
   fi
-fi
-rm -f "$dest"
-cp -p "$cache/signed" "$dest"
+  rm -f "$dest"
+  cp -p "$cache/signed" "$dest"
+}
+
+embed "$root/cli/Cargo.toml" bla bla
+# The Windows/Linux app, built for the Mac too: Homebrew links it as blablador-rust-gui.
+embed "$root/desktop/Cargo.toml" blablador blablador-rust-gui
