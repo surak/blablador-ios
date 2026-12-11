@@ -263,15 +263,35 @@ enum DocumentExport {
         ])
     }
 
-    /// A file name from the answer's first heading or words.
+    /// A file name from the answer's first heading, else its first sentence, cut at a word to at most 50 characters:
+    /// "Below is a ready-to-use PowerPoint-style outline for a presentation about potatoes. You can…" was cut mid-word
+    /// at 60 to "…for a prese", while the deck's own "# Potatoes" heading came later.
     static func fileName(for markdown: String) -> String {
-        let first = blocks(markdown).lazy.compactMap { block -> String? in
-            switch block {
-            case let .heading(_, text), let .paragraph(text): spans(text).map(\.text).joined()
-            default: nil
-            }
-        }.first ?? "Blablador"
-        let name = first.components(separatedBy: CharacterSet(charactersIn: "/\\:?*\"<>|")).joined().prefix(60).trimmingCharacters(in: .whitespaces)
+        let all = blocks(markdown)
+        let heading = all.lazy.compactMap { block -> String? in
+            if case let .heading(_, text) = block { return spans(text).map(\.text).joined() }
+            return nil
+        }.first
+        let paragraph = all.lazy.compactMap { block -> String? in
+            if case let .paragraph(text) = block { return spans(text).map(\.text).joined() }
+            return nil
+        }.first
+        return cleanName(heading ?? paragraph.map(firstSentence) ?? "")
+    }
+
+    static func firstSentence(_ text: String) -> String {
+        guard let end = text.range(of: #"[.!?:](\s|$)"#, options: .regularExpression) else { return text }
+        return String(text[..<end.lowerBound])
+    }
+
+    static func cleanName(_ text: String, limit: Int = 50) -> String {
+        var name = text.components(separatedBy: CharacterSet(charactersIn: "/\\:?*\"<>|\n")).joined()
+            .trimmingCharacters(in: .whitespaces)
+        if name.count > limit {
+            let cut = name.prefix(limit)
+            name = String(cut.range(of: " ", options: .backwards).map { cut[..<$0.lowerBound] } ?? cut)
+        }
+        name = name.trimmingCharacters(in: CharacterSet(charactersIn: " .,;-–—"))
         return name.isEmpty ? "Blablador" : name
     }
 }

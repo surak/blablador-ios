@@ -334,7 +334,7 @@ struct MessageView: View {
                 .help("Export: save as Word, Excel or PowerPoint, or copy with formatting for Google Docs or Word")
                 .fileExporter(isPresented: Binding(get: { exportFile != nil }, set: { if !$0 { exportFile = nil } }),
                               document: exportFile, contentType: exportFile?.contentType ?? .data,
-                              defaultFilename: DocumentExport.fileName(for: message.content)) { _ in exportFile = nil }
+                              defaultFilename: DocumentExport.fileName(for: message.content) + "." + (exportFile?.kind.rawValue ?? "docx")) { _ in exportFile = nil }
             } else {
                 #if os(iOS)
                 Button {

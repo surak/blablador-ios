@@ -213,16 +213,25 @@ object DocumentExport {
         return out.toByteArray()
     }
 
-    /** A file name from the answer's first heading or words. */
+    /** A file name from the answer's first heading, else its first sentence, cut at a word to at most 50 characters. */
     fun fileName(markdown: String): String {
-        val first = blocks(markdown).firstNotNullOfOrNull { block ->
-            when (block) {
-                is Block.Heading -> block.text
-                is Block.Paragraph -> block.text
-                else -> null
-            }?.let { text -> spans(text).joinToString("") { it.text } }
-        } ?: "Blablador"
-        val name = first.filterNot { it in "/\\:?*\"<>|" }.take(60).trim()
-        return name.ifEmpty { "Blablador" }
+        val all = blocks(markdown)
+        val heading = all.firstNotNullOfOrNull { (it as? Block.Heading)?.text }
+        val paragraph = all.firstNotNullOfOrNull { (it as? Block.Paragraph)?.text }
+        val text = heading?.let { plainName(it) } ?: paragraph?.let { firstSentence(plainName(it)) } ?: ""
+        return cleanName(text)
+    }
+
+    private fun plainName(text: String) = spans(text).joinToString("") { it.text }
+
+    fun firstSentence(text: String): String = Regex("[.!?:](\\s|$)").find(text)?.let { text.substring(0, it.range.first) } ?: text
+
+    fun cleanName(text: String, limit: Int = 50): String {
+        var name = text.filterNot { it in "/\\:?*\"<>|\n" }.trim()
+        if (name.length > limit) {
+            val cut = name.take(limit)
+            name = cut.lastIndexOf(' ').takeIf { it > 0 }?.let { cut.substring(0, it) } ?: cut
+        }
+        return name.trim(' ', '.', ',', ';', '-', '–', '—').ifEmpty { "Blablador" }
     }
 }
