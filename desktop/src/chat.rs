@@ -52,6 +52,8 @@ pub enum Event {
     Approval { chat: Uuid, command: String, folder: String, reply: oneshot::Sender<Approval> },
     Title { chat: Uuid, title: String },
     Models(Result<Vec<String>, String>),
+    /// The token generator's name for the key (None when it gave none or couldn't be reached).
+    UserName(Option<String>),
     EffortWorked { model: String, level: Effort, index: usize },
     MemoriesChanged,
     KnowledgeProgress { base: Uuid, text: Option<String> },

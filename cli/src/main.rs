@@ -368,6 +368,29 @@ fn main() {
         if args.json {
             println!("{}", serde_json::json!({"type": "session", "id": agent.session.id}));
         }
+        // `bla "/proof …"` (or the apps running bla): a plugin's command, as in a chat. Its text is the answer, its
+        // prompt the question.
+        plugins::proof::set_json_progress(args.json);
+        let mut question = question;
+        if let Some(rest) = question.trim().strip_prefix('/') {
+            let (name, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+            let (name, rest) = (name.to_string(), rest.trim().to_string());
+            match agent.command(&name, &rest) {
+                Some(Ok(CommandResult::Output(text))) => {
+                    ui.text(&text);
+                    ui.end_reply();
+                    agent.finish();
+                    return;
+                }
+                Some(Ok(CommandResult::Prompt(prompt))) => question = prompt,
+                Some(Err(e)) => {
+                    ui.error(&e);
+                    agent.finish();
+                    std::process::exit(1);
+                }
+                None => {}
+            }
+        }
         let result = agent.turn(&question, ui.as_mut());
         agent.finish();
         if let Err(e) = result {

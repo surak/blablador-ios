@@ -169,6 +169,8 @@ the chat id, `/help` lists them. Each chat keeps its own conversation. Ctrl-C st
 ```text
 /proof the sum of the first n odd numbers is n²
 /proof theorem foo (a b : ℝ) (h : 0 < a) : a / (a + b^2 + 1) < 1
+/proof swarm STATEMENT    # several provers and a verifier on one board
+/proof paper SLUG         # a refereed LaTeX paper about a settled project (add `tex` for the source only)
 /proof list               # projects and their verdicts
 /proof continue SLUG      # back to one
 /proof status             # what is installed, and the setup's progress
@@ -204,9 +206,33 @@ How a proof goes (the prompt `/proof` sends walks the model through it):
    proofs that declare axioms, notation, macros, syntax, `unsafe` or `implemented_by`. The accepted file is
    saved as `Proof.lean` or `Disproof.lean`.
 
-Unlike proof-finder there is no Kanban campaign, paper writing (Phase C), warm language server or second
-kernel (`lake comparator`): one chat works the problem, `/swarm` can split one across workers, and Lean's own
-kernel is the judge.
+**Hard problems on the swarm.** proof-finder runs Kanban rounds; here `/proof swarm` does it with the
+[swarm](#plugins): the chat locks the statement itself, then coordinates 2–4 provers with different strategies
+(automation and library search, induction or a construction, a lemma decomposition, a counterexample hunt) and a
+verifier on alias-large who runs `proof_verify`. Proved lemmas go on the board for the others; dead ends go in
+the ledger. `/proof swarm continue SLUG` puts a team on an existing project.
+
+**A paper afterwards.** Once a project is settled, the model offers `/proof paper SLUG` (proof-finder's Phase C).
+The chat's own model drafts it first, without waiting for a team — `paper/paper.tex` and a plain `README.md` with
+`proof_paper_write`, typeset with `proof_paper_build` — so a draft is there in minutes. Then a swarm of two
+referees on other models reads it line by line against `Challenge.lean` and
+`Proof.lean` — the statement exactly the locked one, nothing unproved stated as a theorem, citations real — each
+writing `referee.md`, until both accept (at most four rounds). The paper is yours: the author is the name the Blablador Token Generator has for your key (the one the apps greet
+you with; `/proof author` shows it, `BLA_AUTHOR_NAME` changes it), with a note under it that the proof was written
+and proved by Blablador and checked by Lean, and an Acknowledgements section with the wording Blablador asks for
+([Acknowledging Blablador](https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_acknowledgements)): JSC, the
+JUWELS Booster, HZDR when a model ran there, and each model by its real name with the dates it worked. The referees
+check that too. The PDF needs a TeX engine: `pdflatex` when one is
+installed, else `/proof setup paper` installs tectonic (`brew install tectonic` or its installer; on Windows,
+install tectonic or MiKTeX yourself), and `/proof paper SLUG tex` writes only the LaTeX.
+
+What it still doesn't have from proof-finder: a warm language server and the second kernel (`lake comparator`).
+Lean's own kernel is the judge.
+
+**In the apps.** The Mac app and the Windows/Linux app run the same thing through the `bla` that comes with them:
+`/proof …` in the message box (or + → Prove a theorem…, or the new-chat idea) opens a chat answered by bla, and
+every later message in it goes to the same bla session, so confirming the statement or asking for the paper are
+just replies.
 
 **In the apps' Python?** The Mac, iPhone and Android apps run Python in Pyodide 0.26.4 (`run_python`). Tested:
 sympy, mpmath, numpy and scipy load and work there, so exploring and counterexample hunting can be done in the

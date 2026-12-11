@@ -106,7 +106,7 @@ pub fn load(o: Options) -> (Vec<Arc<dyn Plugin>>, Vec<String>) {
         plugins.push(Arc::new(processes::Processes::new()));
     }
     if on("proof") {
-        plugins.push(Arc::new(proof::Proof::new()));
+        plugins.push(Arc::new(proof::Proof::new(&s.endpoint, o.api_key.clone())));
     }
     // Only on a machine that has Hermes: elsewhere the tools could do nothing but say so.
     if on("hermes") && hermes::Hermes::present() {

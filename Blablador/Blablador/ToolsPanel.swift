@@ -124,6 +124,8 @@ struct ToolsPanel: View {
         case camera, photos, files, paste, scanText, decide, mapRoom, proteins, newKnowledge, cloneVoice, talk
         /// A folder typed after /audit or /folder; empty asks with a picker.
         case securityAudit(path: String = ""), workspace(path: String = "")
+        /// `/proof` and what follows it: Lean 4 proofs by the bundled bla.
+        case proof(text: String = "")
         /// Switch the kind of reply; `ask` goes into the composer.
         case mode(ReplyMode, ask: String)
         /// Turn a tool on, off, or (nil) the other way.
@@ -400,6 +402,13 @@ struct ToolsPanelContent: View {
                             }
                             .buttonStyle(.plain)
 #if os(macOS)
+                            Divider().padding(.leading, 44)
+                            Button { onAction(.proof()) } label: {
+                                row("Prove a theorem…", "function", "Lean 4 and Mathlib check every step") {
+                                    Image(systemName: "chevron.right").foregroundStyle(.secondary)
+                                }
+                            }
+                            .buttonStyle(.plain)
                             Divider().padding(.leading, 44)
                             Button { onAction(.securityAudit()) } label: {
                                 row("Security audit…", "checkmark.shield", "Several models look for vulnerabilities in a folder") {

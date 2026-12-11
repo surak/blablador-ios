@@ -1,5 +1,9 @@
 package de.fz_juelich.blablador.ui
 
+import androidx.compose.material.icons.outlined.ViewInAr
+import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.Alarm
+import androidx.compose.material.icons.outlined.Timer
 import androidx.compose.material.icons.outlined.ContentPaste
 import android.content.Intent
 import android.net.Uri
@@ -663,6 +667,11 @@ private val allSuggestions = listOf(
     Suggestion(Icons.Outlined.ManageSearch, "What did we talk about last week?", tool("chats")),
     Suggestion(Icons.AutoMirrored.Outlined.LibraryBooks, "Answer from your own documents: make a knowledge base", action = SuggestionAction.Panel(PanelAction.NewKnowledge, null)),
     Suggestion(Icons.Outlined.Lightbulb, "Explain quantum computing in simple terms"),
+    Suggestion(Icons.Outlined.Timer, "Set a timer for 12 minutes for the pasta"),
+    Suggestion(Icons.Outlined.Alarm, "Wake me up at 7 tomorrow"),
+    Suggestion(Icons.Outlined.Science, "Fold a protein from its sequence on the GPUs", action = SuggestionAction.Panel(PanelAction.Proteins, null)),
+    Suggestion(Icons.Outlined.ViewInAr, "Turn photos of a room into a 3D model", action = SuggestionAction.Panel(PanelAction.RoomMapper, null)),
+    Suggestion(Icons.Outlined.Functions, "Hunt for a counterexample: is n² + n + 41 always prime?", tool("python")),
 )
 
 /** [count] examples at random, with the featured ones. */

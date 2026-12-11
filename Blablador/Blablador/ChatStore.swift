@@ -430,6 +430,17 @@ final class ChatStore: ObservableObject {
             trimmed = aside
         }
         guard !trimmed.isEmpty || !attachments.isEmpty || !documents.isEmpty, !isStreaming else { return }
+#if os(macOS)
+        // A proof chat is answered by bla, which keeps the Lean session; /proof itself starts or continues one.
+        if let argument = ProofCommand.parse(trimmed) {
+            LeanProof.shared.begin(argument, store: self)
+            return
+        }
+        if current?.blaSession != nil {
+            LeanProof.shared.send(trimmed, store: self)
+            return
+        }
+#endif
 
         if currentID == nil {
             let title = !trimmed.isEmpty ? Self.title(for: trimmed) : documents.first?.name ?? "Image"
@@ -1013,6 +1024,9 @@ final class ChatStore: ObservableObject {
     }
 
     func stop() {
+#if os(macOS)
+        if current?.blaSession != nil { LeanProof.shared.stop() }
+#endif
         guard let currentID else { return }
         running[currentID]?.cancel()
         running[currentID] = nil
@@ -1482,6 +1496,13 @@ final class ChatStore: ObservableObject {
         conversations.insert(conversation, at: 0)
         persist()
         return (conversation.id, reply.id)
+    }
+
+    /// Remembers which bla session answers a chat.
+    func setBlaSession(_ chat: UUID, _ session: String) {
+        guard let c = conversations.firstIndex(where: { $0.id == chat }), conversations[c].blaSession != session else { return }
+        conversations[c].blaSession = session
+        persist()
     }
 
     /// An activity asked from the composer (`/audit`): the request and a reply to fill go into the open chat, as a

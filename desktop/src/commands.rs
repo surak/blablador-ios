@@ -25,6 +25,8 @@ pub enum Command {
     Mode(crate::media::Mode, String),
     /// Talking with Blablador on, off (`Some`) or over (`None`).
     Talk(Option<bool>),
+    /// `/proof` and what follows it: Lean 4 proofs by bla.
+    Proof(String),
 }
 
 /// Name, what it does (shown in the suggestions) and whether it takes an argument.
@@ -40,6 +42,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ("settings", "Open Settings"),
     ("room", "3D room from photos"),
     ("proteins", "Fold, design and sample proteins"),
+    ("proof", "Prove a theorem in Lean 4 (/proof STATEMENT, setup, paper SLUG, swarm, list)"),
     ("audit", "Security audit of a folder by several models (/audit PATH, /audit stop, /audit resume)"),
     ("btw", "Ask something aside, while the reply is written"),
     ("text", "Answers in words again (ends Image, Video or Speech mode)"),
@@ -90,6 +93,7 @@ pub fn parse(text: &str) -> Option<Command> {
         "video" => Command::Mode(Mode::Video, arg.to_string()),
         "speech" => Command::Mode(Mode::Speech, arg.to_string()),
         "talk" => Command::Talk(switch(arg)),
+        "proof" => Command::Proof(arg.to_string()),
         _ => return None,
     })
 }
@@ -114,6 +118,8 @@ mod tests {
         assert_eq!(parse(" /WEB off "), Some(Command::Web(Some(false))));
         assert_eq!(parse("/audit /src/shop"), Some(Command::Audit("/src/shop".into())));
         assert_eq!(parse("/audit"), Some(Command::Audit(String::new())));
+        assert_eq!(parse("/proof √2 is irrational"), Some(Command::Proof("√2 is irrational".into())));
+        assert_eq!(parse("/proof"), Some(Command::Proof(String::new())));
         assert_eq!(parse("/etc/hosts is a file"), None);
         assert_eq!(parse("/webs"), None);
         assert_eq!(parse("please /web"), None);

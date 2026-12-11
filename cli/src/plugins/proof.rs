@@ -63,6 +63,45 @@ fn which(name: &str) -> Option<PathBuf> {
     dirs.into_iter().map(|d| d.join(&file)).find(|p| p.is_file())
 }
 
+/// What turns paper.tex into a PDF: tectonic (fetches only the LaTeX packages it needs), else a TeX distribution.
+fn tex_engine() -> Option<PathBuf> {
+    which("tectonic").or_else(|| Some(root().join("bin").join(exe("tectonic"))).filter(|p| p.is_file())).or_else(|| which("pdflatex"))
+}
+
+fn paper_plan() -> Option<Step> {
+    if tex_engine().is_some() {
+        return None;
+    }
+    let how = if which("brew").is_some() {
+        "brew install tectonic".to_string()
+    } else if cfg!(windows) {
+        "not automatic on Windows: install tectonic (tectonic-typesetting.github.io) or MiKTeX, or write only the LaTeX".to_string()
+    } else {
+        format!("tectonic's installer (drop-sh.fullyjustified.net) into {}", root().join("bin").display())
+    };
+    Some(Step { what: "tectonic, to make the paper's PDF", how })
+}
+
+fn install_tex(cancel: &AtomicBool) -> Result<(), String> {
+    if tex_engine().is_some() {
+        return Ok(());
+    }
+    if let Some(brew) = which("brew") {
+        let mut c = Command::new(brew);
+        c.args(["install", "tectonic"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
+        step(c, "brew install tectonic", cancel)?;
+    } else if cfg!(windows) {
+        return Err("install tectonic or MiKTeX yourself on Windows, then try again".into());
+    } else {
+        let bin = root().join("bin");
+        std::fs::create_dir_all(&bin).map_err(|e| e.to_string())?;
+        let mut c = sh("curl --proto '=https' --tlsv1.2 -fsSL https://drop-sh.fullyjustified.net | sh");
+        c.current_dir(&bin);
+        step(c, "tectonic installer", cancel)?;
+    }
+    tex_engine().map(|_| ()).ok_or_else(|| "tectonic was installed but can't be found".into())
+}
+
 fn lake() -> Option<PathBuf> {
     which("lake")
 }
@@ -151,8 +190,20 @@ fn setup_log() -> PathBuf {
     root().join("setup.log")
 }
 
+static JSON_PROGRESS: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// When bla runs with --json (the apps), setup lines also go out as notices, so the app can show them as they come.
+pub fn set_json_progress(on: bool) {
+    JSON_PROGRESS.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
 fn log(line: &str) {
     use std::io::Write;
+    if JSON_PROGRESS.load(std::sync::atomic::Ordering::Relaxed) {
+        for l in line.lines().filter(|l| !l.trim().is_empty()).take(20) {
+            println!("{}", json!({"type": "notice", "text": util::clip(l, 300)}));
+        }
+    }
     let _ = std::fs::create_dir_all(root());
     if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(setup_log()) {
         let _ = writeln!(f, "{line}");
@@ -563,7 +614,7 @@ fn search(src: &Path, query: &str, regex: bool, limit: usize, cancel: &AtomicBoo
             };
             if found {
                 let shown: Vec<&str> = lines[i..(i + 4).min(lines.len())].iter().take_while(|l| !l.trim().is_empty()).copied().collect();
-                let rel = path.strip_prefix(base).unwrap_or(path).display();
+                let rel = path.strip_prefix(base).unwrap_or(path).to_string_lossy().replace('\\', "/");
                 hits.push(format!("{rel}:{}\n{}", i + 1, shown.join("\n")));
                 if hits.len() >= limit {
                     break;
@@ -718,7 +769,7 @@ impl Tool for ProofStart {
         if let Err(e) = p.save().and_then(|_| std::fs::write(p.dir().join("Challenge.lean"), &challenge).map_err(|e| e.to_string())) {
             return ToolOutput::err(e);
         }
-        p.record(json!({"kind": "locked", "summary": format!("{} : {}", p.theorem, p.statement), "sha256": p.sha256}));
+        p.record(json!({"kind": "locked", "summary": format!("{} : {}", p.theorem, p.statement), "sha256": p.sha256, "model": current_model()}));
         ToolOutput::ok(format!(
             "Locked as project {} (Challenge.lean, sha256 {}).\nProve `theorem {} : {}` and check it with proof_verify; \
              if it is false, prove `theorem {}_false : ¬ ({})` instead and verify with disproof=true.",
@@ -854,12 +905,14 @@ impl Tool for ProofVerify {
                 let _ = std::fs::write(p.dir().join(file), verify_source(&p, code, disproof));
                 p.verdict = Some(verdict.into());
                 let _ = p.save();
-                p.record(json!({"kind": verdict, "summary": format!("accepted; axioms: {}", if axioms.is_empty() { "none".into() } else { axioms.join(", ") })}));
+                p.record(json!({"kind": verdict, "model": current_model(), "summary": format!("accepted; axioms: {}", if axioms.is_empty() { "none".into() } else { axioms.join(", ") })}));
                 ToolOutput::ok(format!(
-                    "ACCEPTED: {} is {verdict}. The kernel checked it against the locked statement; axioms: {}. Saved as {}.",
+                    "ACCEPTED: {} is {verdict}. The kernel checked it against the locked statement; axioms: {}. Saved as {}.\n\
+                     Show the user the proof and its idea, then offer to write a paper about it: they type /proof paper {}.",
                     p.theorem,
                     if axioms.is_empty() { "none".into() } else { axioms.join(", ") },
-                    p.dir().join(file).display()
+                    p.dir().join(file).display(),
+                    p.slug
                 ))
             }
         }
@@ -893,13 +946,116 @@ fn verify(p: &Project, code: &str, disproof: bool, cancel: &AtomicBool) -> Resul
     Ok(axioms)
 }
 
+struct PaperWrite;
+
+/// The files a paper is made of, written into the project's `paper/` folder and nowhere else.
+const PAPER_FILES: &[&str] = &["paper.tex", "refs.bib", "README.md", "referee.md"];
+
+impl Tool for PaperWrite {
+    fn name(&self) -> &str {
+        "proof_paper_write"
+    }
+    fn description(&self) -> &str {
+        "Write one file of a proved project's paper into its paper/ folder: paper.tex (the LaTeX source), refs.bib, \
+         README.md (a plain summary) or referee.md (a referee's report). Send the whole file each time."
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {
+            "project": {"type": "string"},
+            "file": {"type": "string", "enum": PAPER_FILES},
+            "content": {"type": "string"}
+        }, "required": ["file", "content"]})
+    }
+    fn kind(&self, _: &Value) -> Kind {
+        Kind::Internal
+    }
+    fn summary(&self, args: &Value) -> String {
+        s(args, "file").to_string()
+    }
+    fn run(&self, args: &Value, _: &ToolCtx) -> ToolOutput {
+        let p = match project(s(args, "project")) {
+            Ok(p) => p,
+            Err(e) => return ToolOutput::err(e),
+        };
+        let file = s(args, "file");
+        if !PAPER_FILES.contains(&file) {
+            return ToolOutput::err(format!("file must be one of {}", PAPER_FILES.join(", ")));
+        }
+        let dir = p.dir().join("paper");
+        let path = dir.join(file);
+        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&path, args["content"].as_str().unwrap_or_default())) {
+            Ok(()) => {
+                p.record(json!({"kind": "paper", "summary": format!("wrote {file}")}));
+                ToolOutput::ok(format!("Wrote {}", path.display()))
+            }
+            Err(e) => ToolOutput::err(e.to_string()),
+        }
+    }
+}
+
+struct PaperBuild;
+
+impl Tool for PaperBuild {
+    fn name(&self) -> &str {
+        "proof_paper_build"
+    }
+    fn description(&self) -> &str {
+        "Typeset a project's paper/paper.tex into paper.pdf (tectonic, else pdflatex) and return the errors and warnings, \
+         or where the PDF is. The Lean files are copied next to it as Challenge.lean and Proof.lean."
+    }
+    fn parameters(&self) -> Value {
+        json!({"type": "object", "properties": {"project": {"type": "string"}}})
+    }
+    fn kind(&self, _: &Value) -> Kind {
+        Kind::Read
+    }
+    fn run(&self, args: &Value, ctx: &ToolCtx) -> ToolOutput {
+        let p = match project(s(args, "project")) {
+            Ok(p) => p,
+            Err(e) => return ToolOutput::err(e),
+        };
+        let dir = p.dir().join("paper");
+        if !dir.join("paper.tex").is_file() {
+            return ToolOutput::err("No paper.tex yet: write it with proof_paper_write.");
+        }
+        for f in ["Challenge.lean", "Proof.lean", "Disproof.lean"] {
+            let _ = std::fs::copy(p.dir().join(f), dir.join(f));
+        }
+        let Some(engine) = tex_engine() else {
+            return ToolOutput::err("No TeX engine: /proof setup paper installs tectonic. paper.tex is kept as it is.");
+        };
+        let tectonic = engine.file_stem().is_some_and(|n| n == "tectonic");
+        let mut cmd = Command::new(&engine);
+        if tectonic {
+            cmd.args(["--keep-logs", "paper.tex"]);
+        } else {
+            cmd.args(["-interaction=nonstopmode", "-halt-on-error", "paper.tex"]);
+        }
+        cmd.current_dir(&dir);
+        let done = match util::run(cmd, &[], Duration::from_secs(600), ctx.cancel) {
+            Ok(d) => d,
+            Err(e) => return ToolOutput::err(format!("could not run {}: {e}", engine.display())),
+        };
+        let out = format!("{}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+        let notable: Vec<&str> =
+            out.lines().filter(|l| l.contains("error") || l.contains("Error") || l.starts_with('!') || l.contains("Undefined") || l.contains("warning")).take(60).collect();
+        let pdf = dir.join("paper.pdf");
+        if done.code == Some(0) && pdf.is_file() {
+            p.record(json!({"kind": "paper", "summary": "built paper.pdf"}));
+            ToolOutput::ok(format!("Built {}{}", pdf.display(), if notable.is_empty() { String::new() } else { format!("\nWarnings:\n{}", notable.join("\n")) }))
+        } else {
+            ToolOutput::err(format!("The PDF wasn't made:\n{}", if notable.is_empty() { util::truncate_tail(&out, 60, 8000).0 } else { notable.join("\n") }))
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------------------
 // The plugin and /proof.
 
 const GUIDE: &str = "You are proving a theorem in Lean 4 with Mathlib. Work like this:
 
 1. Formalize. Write the statement in Lean and check it compiles with lean_check (`theorem name : statement := by sorry`). \
-Look names up with lean_search; check that it isn't vacuous (hypotheses that can't hold, a wrong type such as ℕ subtraction \
+Write big operators in current Mathlib syntax (`∑ i ∈ Finset.range n, f i`, not the old `∑ i in`). Look names up with lean_search; check that it isn't vacuous (hypotheses that can't hold, a wrong type such as ℕ subtraction \
 or division) with an `example` that instantiates it. Show the user the Lean statement next to their words and ask them to \
 confirm it, unless they already gave Lean code. Then lock it with proof_start.
 2. Explore. Test small cases with math_python (sympy, numpy, mpmath, z3) to see whether it is even true. If it looks false, \
@@ -913,13 +1069,106 @@ Then show the user the final proof and explain its idea in a few sentences.
 
 Use only these tools for Lean and Python, not bash: they know where Lean and Mathlib are.";
 
+/// A proof campaign on the swarm, in place of proof-finder's Kanban rounds: the board is the shared state, workers
+/// take distinct strategies, a verifier settles it with proof_verify.
+const SWARM_GUIDE: &str = "Work on this theorem with a swarm. First, yourself: formalize it and lock it with proof_start \
+exactly as in step 1 below (unless a project is given). Then coordinate, as follows:
+- Give 2 to 4 provers distinct strategies (for example: automation and library search; induction or a direct construction; \
+a decomposition into named lemmas; a counterexample hunt with math_python when it might be false). Name them prover-1… and \
+tell each the project slug and to use only lean_check, lean_search, math_python, proof_status and proof_record_attempt.
+- Add a verifier (alias-large) who reads what provers post, runs proof_verify on promising complete proofs, and reports \
+exactly what failed back to the prover.
+- Provers post proved lemmas on the board (with their Lean code) so others build on them, and record dead ends with \
+proof_record_attempt. When one is stuck, have it split its goal into lemmas and hand some to an idle prover.
+- It is settled only when proof_verify says ACCEPTED. Then stop the swarm, show the user the proof and its idea, and offer \
+to write a paper about it (/proof paper SLUG).";
+
+/// The paper, after proof-finder's Phase C, as a swarm: an author, referees on other models, revisions until they agree.
+const PAPER_GUIDE: &str = "Write a short mathematical paper about this verified result. First a draft, fast, by yourself \
+on the chat's model (deepseek-v4.1-flash-at-hzdr by default), then referees on other models.
+1. Draft it yourself now, without a swarm: write paper/paper.tex with proof_paper_write — a LaTeX article with title, \
+abstract, introduction, the statement in mathematical notation, the proof written for people (following the Lean proof's \
+structure: its lemmas become lemmas), a section on the formal verification (the Lean statement verbatim in a listing, Lean \
+and Mathlib, the axioms it depends on, that the kernel checked it against the locked statement), and references (refs.bib) \
+only to works you are sure exist. Use standard packages (amsmath, amsthm, amssymb, hyperref, listings) and plain ASCII in \
+listings. Run proof_paper_build until it compiles, and write README.md, a plain-language summary. Tell the user where the \
+draft is.
+2. Then referee it with a swarm: two referees on other models (alias-large and alias-huge), read-only, who read \
+paper/paper.tex against Challenge.lean and Proof.lean in the project folder line by line: every claim must match what Lean \
+proved, the statement must be exactly the locked one (no stronger claim), nothing unproved may be stated as a theorem, every \
+citation must be real, and the authorship note and the Blablador acknowledgement are there as required. Each posts its verdict on the board: accept, or the list of required changes, and writes referee.md \
+through you (post it; you save it with proof_paper_write).
+3. Revise the paper yourself after each round and rebuild it, until both referees accept; at most 4 rounds, then report \
+what is still disputed. Remove the referees, tell the user where paper.pdf is and summarize the reports.";
+
+/// The model answering now, so the ledger can say which model locked and proved what (the paper names them).
+static MODEL: Mutex<String> = Mutex::new(String::new());
+
+fn current_model() -> String {
+    MODEL.lock().unwrap().clone()
+}
+
+/// Who the paper is by: the person the apps greet. `BLA_AUTHOR_NAME` (the apps pass the name they greet with), else
+/// the Blablador Token Generator's name for the key (`/api/v1/user`, as the apps ask), on Blablador only.
+fn author_name(endpoint: &str, key: &str) -> Option<String> {
+    if let Some(name) = std::env::var("BLA_AUTHOR_NAME").ok().map(|n| n.trim().to_string()).filter(|n| !n.is_empty()) {
+        return Some(name);
+    }
+    if endpoint.trim_end_matches('/') != crate::config::DEFAULT_ENDPOINT {
+        return None;
+    }
+    let key = crate::secret::api_key().filter(|k| !k.trim().is_empty()).unwrap_or_else(|| key.to_string());
+    if key.is_empty() {
+        return None;
+    }
+    let url = format!("{}/api/v1/user", blablador_models::token_generator());
+    let agent = crate::http::agent(Duration::from_secs(10), Some(Duration::from_secs(10)));
+    let response = crate::http::check(agent.get(&url).header("Authorization", &format!("Bearer {key}")).call()).ok()?;
+    blablador_models::token_user_name(&crate::http::text(response).ok()?)
+}
+
+/// The models the ledger says worked on the project, each with the dates it did.
+fn models_used(p: &Project) -> Vec<String> {
+    let mut seen: Vec<(String, String)> = Vec::new();
+    for e in p.ledger() {
+        let (Some(model), Some(at)) = (e["model"].as_str().filter(|m| !m.is_empty()), e["at"].as_str()) else { continue };
+        let day = at.get(..10).unwrap_or(at).to_string();
+        if !seen.iter().any(|(m, d)| m == model && *d == day) {
+            seen.push((model.to_string(), day));
+        }
+    }
+    seen.into_iter().map(|(m, d)| format!("{m} ({d})")).collect()
+}
+
+/// What the paper must say about who wrote it and how Blablador is acknowledged
+/// (sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_acknowledgements).
+fn authorship(author: Option<&str>, models: &[String]) -> String {
+    let models = if models.is_empty() { "the models named in the ledger".to_string() } else { models.join(", ") };
+    format!(
+        "Authorship and acknowledgement (required):
+- Author: {}. A language model is never an author.
+- Right under the author, a note (\\thanks or a remark): \"The proof was written and proved by Helmholtz Blablador and \
+checked by the Lean 4 kernel; the paper was drafted by Blablador.\"
+- An Acknowledgements section before the references with exactly this sentence: \"The authors gratefully acknowledge the use \
+of Helmholtz Blablador, the large language model service operated by the Jülich Supercomputing Centre (JSC) at \
+Forschungszentrum Jülich, and the computing time on the JUWELS Booster supercomputer through which its models are served.\" \
+Add the partner site when a model ran there (a name ending in -at-hzdr ran at HZDR, Helmholtz-Zentrum Dresden-Rossendorf), \
+then name the models by their real names and dates of use and what each did: {models}; and cite \
+\\url{{https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_acknowledgements}}.
+- README.md says the same in one paragraph.",
+        author.map(|a| a.to_string()).unwrap_or_else(|| "the user (ask for their name if you don't know it)".into())
+    )
+}
+
 pub struct Proof {
     setup: Arc<Mutex<SetupState>>,
+    endpoint: String,
+    key: String,
 }
 
 impl Proof {
-    pub fn new() -> Proof {
-        Proof { setup: Arc::default() }
+    pub fn new(endpoint: &str, key: String) -> Proof {
+        Proof { setup: Arc::default(), endpoint: endpoint.to_string(), key }
     }
 
     fn start_setup(&self) -> String {
@@ -958,6 +1207,28 @@ impl Proof {
         text
     }
 
+    fn start_setup_paper(&self) -> String {
+        let Some(step) = paper_plan() else { return "A TeX engine is installed: /proof paper SLUG.".into() };
+        let mut state = self.setup.lock().unwrap();
+        if state.running {
+            return "Setup is already running; /proof status shows how far it is.".into();
+        }
+        state.running = true;
+        state.finished = None;
+        let shared = self.setup.clone();
+        std::thread::spawn(move || {
+            let result = install_tex(&AtomicBool::new(false));
+            log(&match &result {
+                Ok(()) => "tectonic is installed.".to_string(),
+                Err(e) => format!("Setup failed: {e}"),
+            });
+            let mut state = shared.lock().unwrap();
+            state.running = false;
+            state.finished = Some(result);
+        });
+        format!("Installing in the background: {}: {}. /proof status shows when it's done.", step.what, step.how)
+    }
+
     fn status(&self) -> String {
         let state = self.setup.lock().unwrap();
         let mut text = String::new();
@@ -970,17 +1241,27 @@ impl Proof {
         }
         let yes = |b: bool| if b { "yes" } else { "no" };
         text.push_str(&format!(
-            "Lean (lake): {}\nMathlib: {}\nPython for math_python: {}{}\nmath_python sandbox: {}\nProjects in {}: {}",
+            "Lean (lake): {}\nMathlib: {}\nPython for math_python: {}{}\nmath_python sandbox: {}\nTeX for papers: {}\nProjects in {}: {}",
             lake().map(|p| p.display().to_string()).unwrap_or("no".into()),
             yes(mathlib_ready()),
             yes(python_ready()),
             if python_ready() { String::new() } else { " (the system python3 is used without sympy etc.)".into() },
             yes(sandboxed()),
+            tex_engine().map(|p| p.display().to_string()).unwrap_or("no (/proof setup paper)".into()),
             projects_dir().display(),
             projects().len()
         ));
         text
     }
+}
+
+/// Setup in the foreground, for a bla that ends when its one command does (the apps run it that way).
+fn setup_now(paper: bool) -> Result<CommandResult, String> {
+    let cancel = AtomicBool::new(false);
+    let result = if paper { install_tex(&cancel) } else { install(&cancel) };
+    result.map(|()| {
+        CommandResult::Output(if paper { "tectonic is installed.".into() } else { "Lean, Mathlib and Python are installed. /proof STATEMENT to start.".into() })
+    })
 }
 
 impl Plugin for Proof {
@@ -999,23 +1280,41 @@ impl Plugin for Proof {
             Arc::new(ProofStatus),
             Arc::new(ProofRecord),
             Arc::new(ProofVerify),
+            Arc::new(PaperWrite),
+            Arc::new(PaperBuild),
         ]
+    }
+    fn before_request(&self, ctx: &Ctx, _: &mut Vec<Message>) -> bool {
+        *MODEL.lock().unwrap() = ctx.model.to_string();
+        false
     }
     fn commands(&self) -> Vec<CommandSpec> {
         vec![CommandSpec {
             name: "proof".into(),
-            help: "STATEMENT: prove (or disprove) it in Lean 4; /proof setup installs Lean and Mathlib, /proof status, /proof list".into(),
+            help: "STATEMENT: prove (or disprove) it in Lean 4; /proof swarm STATEMENT with several provers; /proof paper SLUG \
+                   writes a refereed paper; /proof setup installs Lean and Mathlib (setup paper: tectonic); /proof status, /proof list"
+                .into(),
         }]
     }
-    fn command(&self, _: &Ctx, name: &str, args: &str, _: &mut Vec<Message>) -> Option<Result<CommandResult, String>> {
+    fn command(&self, ctx: &Ctx, name: &str, args: &str, _: &mut Vec<Message>) -> Option<Result<CommandResult, String>> {
         if name != "proof" {
             return None;
         }
         let args = args.trim();
         let out = |t: String| Some(Ok(CommandResult::Output(t)));
+        let interactive = ctx.session.interactive;
         match args {
+            "setup" | "install" if !interactive => return Some(setup_now(false)),
+            "setup paper" | "install paper" if !interactive => return Some(setup_now(true)),
             "setup" | "install" => return out(self.start_setup()),
+            "setup paper" | "install paper" => return out(self.start_setup_paper()),
             "status" => return out(self.status()),
+            "author" => {
+                return out(match author_name(&self.endpoint, &self.key) {
+                    Some(name) => format!("Papers are by {name} (set BLA_AUTHOR_NAME to change it)."),
+                    None => "No name found: the Blablador Token Generator didn't give one for this key. Set BLA_AUTHOR_NAME.".into(),
+                })
+            }
             "list" => {
                 let list = projects();
                 return out(if list.is_empty() {
@@ -1037,6 +1336,55 @@ impl Plugin for Proof {
                 "Lean and Mathlib are ready. /proof STATEMENT (in words or Lean) to start; /proof continue NAME to resume one.\n\n{}",
                 self.status()
             ));
+        }
+        if let Some(rest) = args.strip_prefix("paper").filter(|r| r.is_empty() || r.starts_with(' ')) {
+            let mut words: Vec<&str> = rest.split_whitespace().collect();
+            let tex_only = words.iter().any(|w| *w == "tex");
+            words.retain(|w| *w != "tex");
+            let p = match project(words.first().copied().unwrap_or("")) {
+                Ok(p) => p,
+                Err(e) => return Some(Err(e)),
+            };
+            if p.verdict.is_none() {
+                return Some(Err(format!("{} isn't settled yet: a paper comes after proof_verify accepts it (/proof continue {}).", p.slug, p.slug)));
+            }
+            if !tex_only {
+                if let Some(step) = paper_plan() {
+                    return out(format!(
+                        "A PDF needs a TeX engine, which isn't installed. /proof setup paper would install:\n  • {}: {}\n\
+                         Or /proof paper {} tex writes only the LaTeX.",
+                        step.what, step.how, p.slug
+                    ));
+                }
+            }
+            let author = author_name(&self.endpoint, &self.key);
+            return Some(Ok(CommandResult::Prompt(format!(
+                "{PAPER_GUIDE}\n\n{}{}\n\n{}\n\n{}\n\nThe project ({} in {}):\n{}",
+                authorship(author.as_deref(), &models_used(&p)),
+                if tex_only { "\nThere is no TeX engine: skip proof_paper_build and check the LaTeX by reading it." } else { "" },
+                super::swarm::GUIDE,
+                super::swarm::models_guide(),
+                p.slug,
+                p.dir().display(),
+                describe(&p, true)
+            ))));
+        }
+        if let Some(rest) = args.strip_prefix("swarm").filter(|r| r.is_empty() || r.starts_with(' ')).map(str::trim) {
+            if rest.is_empty() {
+                return Some(Err("/proof swarm STATEMENT, or /proof swarm continue SLUG".into()));
+            }
+            let task = match rest.strip_prefix("continue").map(str::trim) {
+                Some(slug) => match project(slug) {
+                    Ok(p) => format!("Continue this locked project (skip step 1):\n{}", describe(&p, true)),
+                    Err(e) => return Some(Err(e)),
+                },
+                None => format!("The statement: {rest}"),
+            };
+            return Some(Ok(CommandResult::Prompt(format!(
+                "{SWARM_GUIDE}\n\nStep 1, and the rules every prover follows:\n{GUIDE}\n\n{}\n\n{}\n\n{task}",
+                super::swarm::GUIDE,
+                super::swarm::models_guide()
+            ))));
         }
         if let Some(slug) = args.strip_prefix("continue").map(str::trim) {
             return Some(project(slug).map(|p| {
@@ -1121,6 +1469,16 @@ mod tests {
     }
 
     #[test]
+    fn the_paper_names_the_author_and_acknowledges_blablador() {
+        let text = authorship(Some("Ada Lovelace"), &["deepseek-v4.1-flash-at-hzdr (2026-12-10)".into()]);
+        assert!(text.contains("Author: Ada Lovelace"));
+        assert!(text.contains("written and proved by Helmholtz Blablador"));
+        assert!(text.contains("JUWELS Booster") && text.contains("HZDR") && text.contains("deepseek-v4.1-flash-at-hzdr (2026-12-10)"));
+        assert!(text.contains("https://sdlaml.pages.jsc.fz-juelich.de/ai/guides/blablador_acknowledgements"));
+        assert!(authorship(None, &[]).contains("ask for their name"));
+    }
+
+    #[test]
     fn the_first_proof_lists_what_it_would_install() {
         let text = plan_text(&[Step { what: "Lean 4 (elan, lean, lake)", how: "brew install elan-init".into() }]);
         assert!(text.contains("brew install elan-init") && text.contains("/proof setup"));
@@ -1167,3 +1525,4 @@ mod live {
         }
     }
 }
+

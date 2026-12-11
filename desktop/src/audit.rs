@@ -142,7 +142,7 @@ pub fn running_elsewhere() -> Option<PathBuf> {
 }
 
 /// Where bla keeps its audits: BLA_HOME, else ~/.bla.
-fn bla_home() -> PathBuf {
+pub(crate) fn bla_home() -> PathBuf {
     std::env::var_os("BLA_HOME").map(PathBuf::from).unwrap_or_else(|| {
         PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).unwrap_or_default()).join(".bla")
     })
@@ -160,7 +160,7 @@ fn last_unfinished(home: &Path) -> Option<(String, PathBuf)> {
 }
 
 /// Where bla is: beside this program, inside the Mac app, then on the PATH and the usual install places.
-fn find_bla() -> Option<PathBuf> {
+pub(crate) fn find_bla() -> Option<PathBuf> {
     let exe = if cfg!(windows) { "bla.exe" } else { "bla" };
     let mut places = Vec::new();
     if let Ok(me) = std::env::current_exe() {

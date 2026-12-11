@@ -143,6 +143,9 @@ pub struct Conversation {
     /// A disappearing chat: never written to chats.json, not in the list, not searched, nothing learned from it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ephemeral: bool,
+    /// The bla session answering this chat (`/proof`): its later messages go to `bla -r` instead of a model.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bla_session: Option<String>,
 }
 
 impl Conversation {
@@ -153,7 +156,7 @@ impl Conversation {
 
     pub fn new() -> Conversation {
         let now = Utc::now();
-        Conversation { id: Uuid::new_v4(), title: "New chat".into(), messages: vec![], knowledge: vec![], context: vec![], created: now, updated: now, ephemeral: false }
+        Conversation { id: Uuid::new_v4(), title: "New chat".into(), messages: vec![], knowledge: vec![], context: vec![], created: now, updated: now, ephemeral: false, bla_session: None }
     }
 }
 
@@ -196,6 +199,9 @@ pub struct Settings {
     pub video_aspect: String,
     /// The language spoken to the microphone (ISO 639-1, such as "de"); empty lets Whisper guess.
     pub speech_language: String,
+    /// The name the Blablador Token Generator gives the key, for the greeting and as the author of proof papers;
+    /// kept when a lookup fails, so being offline never loses it.
+    pub user_name: String,
 }
 
 impl Default for Settings {
@@ -217,6 +223,7 @@ impl Default for Settings {
             video_seconds: 4,
             video_aspect: "16:9".into(),
             speech_language: String::new(),
+            user_name: String::new(),
         }
     }
 }

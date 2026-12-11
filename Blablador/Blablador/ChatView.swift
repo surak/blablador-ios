@@ -785,10 +785,18 @@ struct Suggestion: Hashable {
             Suggestion(icon: "brain", text: "What do you remember about me?", mentions: tool("memory")),
             Suggestion(icon: "text.magnifyingglass", text: "What did we talk about last week?", mentions: tool("chats")),
             Suggestion(icon: "books.vertical", text: "Answer from your own documents: make a knowledge base", action: .panel(.newKnowledge, fill: nil)),
-            Suggestion(icon: "lightbulb", text: "Explain quantum computing in simple terms")
+            Suggestion(icon: "lightbulb", text: "Explain quantum computing in simple terms"),
+            Suggestion(icon: "timer", text: "Set a timer for 12 minutes for the pasta"),
+            Suggestion(icon: "alarm", text: "Wake me up at 7 tomorrow"),
+            Suggestion(icon: "atom", text: "Fold a protein from its sequence on the GPUs", action: .panel(.proteins, fill: nil)),
+            Suggestion(icon: "cube.transparent", text: "Turn photos of a room into a 3D model", action: .panel(.mapRoom, fill: nil)),
+            Suggestion(icon: "sum", text: "Hunt for a counterexample: is n² + n + 41 always prime?", mentions: tool("python"))
         ]
 #if os(macOS)
         all.append(Suggestion(icon: "terminal", text: "Work on code in a folder: read, edit, run", action: .panel(.workspace(), fill: nil)))
+        all.append(Suggestion(icon: "checkmark.shield", text: "Check a code folder for security holes with several models", action: .panel(.securityAudit(), fill: nil)))
+        all.append(Suggestion(icon: "square.stack.3d.up", text: "Which Shortcuts do I have? Run one for me"))
+        all.append(Suggestion(icon: "function", text: "Prove that √2 is irrational, checked by Lean", action: .panel(.proof(text: "the square root of 2 is irrational"), fill: nil)))
 #endif
         return all
     }
@@ -1454,9 +1462,17 @@ private struct ComposerView: View {
 
     private func runSlashCommand() -> Bool {
         guard let (_, argument) = SlashCommand.parse(draft), let action = SlashCommand.action(for: draft) else { return false }
+#if os(macOS)
+        // Typed /proof goes to bla as it is, bare too (it then says what is installed and how to start).
+        if case let .proof(text) = action {
+            draft = ""
+            LeanProof.shared.begin(text, store: store)
+            return true
+        }
+#endif
         switch action {
         case let .mode(_, ask): draft = ask
-        case .securityAudit, .workspace, .toggle(_, on: .some): draft = ""
+        case .securityAudit, .workspace, .proof, .toggle(_, on: .some): draft = ""
         default: draft = argument
         }
         pendingAction = action
@@ -1484,6 +1500,16 @@ private struct ComposerView: View {
         case .decide: showDecision = true
         case .mapRoom: showRoomMapper = true
         case .proteins: showProteins = true
+        case let .proof(text):
+#if os(macOS)
+            // From the + panel the statement still has to be typed; from an idea it is given.
+            if text.isEmpty {
+                draft = "/proof "
+                focused.wrappedValue = true
+            } else {
+                LeanProof.shared.begin(text, store: store)
+            }
+#endif
         case let .securityAudit(path):
 #if os(macOS)
             if let message = SecurityAudit.shared.begin(typed: (path as NSString).expandingTildeInPath, store: store) {

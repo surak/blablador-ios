@@ -119,6 +119,8 @@ struct Conversation: Identifiable, Codable, Equatable {
     var ephemeral: Bool?
     /// What was said in the chat an aside (/btw) was asked in, sent ahead of its own messages.
     var context: [ChatMessage]?
+    /// The bla session answering this chat (`/proof` on the Mac): its later messages go to `bla -r` instead of a model.
+    var blaSession: String?
 
     /// Chats that go when the app is closed.
     var isEphemeral: Bool { ephemeral == true }

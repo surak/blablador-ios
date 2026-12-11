@@ -36,7 +36,7 @@ pub const MAX_MEMBERS: usize = 8;
 /// One wake-up of one worker: a run that goes on longer is stopped.
 const RUN_TIMEOUT: Duration = Duration::from_secs(60 * 60);
 
-const GUIDE: &str = "You are the coordinator of a swarm. Don't do the technical work yourself: split it, brief, judge, report.\n\
+pub const GUIDE: &str = "You are the coordinator of a swarm. Don't do the technical work yourself: split it, brief, judge, report.\n\
 1. swarm_start with a short title.\n\
 2. Split the task into pieces that don't collide (one worker per file, package or question). For each, swarm_add a worker \
 with a short name (parser, api-tests, docs; a pool of similar workers as fix-1, fix-2… so @fix reaches them all) and a \
@@ -83,7 +83,7 @@ pub fn models_for(name: &str, mode: &str, asked: Option<&str>) -> Vec<String> {
     chain
 }
 
-fn models_guide() -> String {
+pub fn models_guide() -> String {
     let lines: Vec<String> = MODELS.iter().map(|(m, what)| format!("- {m}: {what}")).collect();
     format!("Pick each member's model by its job (swarm_add model):\n{}\nUsually leave it out: without one, every member runs on deepseek-v4.1-flash-at-hzdr; when a model fails, the member falls back to the aliases for its job (verifiers and read-only members alias-large, the others alias-code, then the rest).", lines.join("\n"))
 }

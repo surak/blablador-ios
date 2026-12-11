@@ -106,6 +106,20 @@ impl Api {
         format!("{base}/{path}")
     }
 
+    /// The Blablador Token Generator's name for this key (`GET /api/v1/user`, `user.name`), as the other apps greet
+    /// with; only on Blablador, and None when it can't say.
+    pub async fn user_name(&self) -> Option<String> {
+        if !self.is_blablador() || self.key.is_empty() {
+            return None;
+        }
+        let url = format!("{}/api/v1/user", blablador_models::token_generator());
+        let response = self.client.get(url).bearer_auth(&self.key).timeout(Duration::from_secs(15)).send().await.ok()?;
+        if !response.status().is_success() {
+            return None;
+        }
+        blablador_models::token_user_name(&response.text().await.ok()?)
+    }
+
     pub fn is_blablador(&self) -> bool {
         self.endpoint.is_empty() || self.endpoint == DEFAULT_ENDPOINT
     }

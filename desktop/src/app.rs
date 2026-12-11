@@ -38,6 +38,10 @@ enum Action {
     OpenVideo(String),
     /// Save a file of media/ where the user chooses, with this name.
     SaveAs(String, String),
+    /// An idea on the empty chat was clicked.
+    Idea(crate::ideas::Do),
+    /// "More ideas" / "Fewer ideas".
+    AllIdeas(bool),
 }
 
 pub struct App {
@@ -77,6 +81,16 @@ pub struct App {
     show_knowledge: bool,
     mapper: crate::mapper::Mapper,
     audit: crate::audit::Audit,
+    /// `/proof`: bla answering a proof chat, and the chat and message it writes into, with the version last written.
+    proof: crate::proof::Proof,
+    proof_answer: Option<(Uuid, Uuid, u64)>,
+    /// A message for bla waiting for `update`, which has the context it needs.
+    proof_pending: Option<String>,
+    /// The ideas shown on an empty chat (indexes into `ideas::all()`), and whether all of them are.
+    ideas: Vec<usize>,
+    all_ideas: bool,
+    /// Picked once, so it doesn't change under the user's eyes.
+    salutation: &'static str,
     proteins: crate::proteins::Proteins,
     new_memory: String,
     new_base: String,
@@ -155,6 +169,12 @@ impl App {
             editing: None,
             audit_answer: None,
             audit: Default::default(),
+            proof: Default::default(),
+            proof_answer: None,
+            proof_pending: None,
+            ideas: crate::ideas::pick(6, &mut rand::thread_rng()),
+            all_ideas: false,
+            salutation: crate::ideas::greeting(chrono::Timelike::hour(&chrono::Local::now()), &mut rand::thread_rng()),
             proteins: Default::default(),
             new_memory: String::new(),
             new_base: String::new(),
@@ -181,6 +201,11 @@ impl App {
         app
     }
 
+    /// "Good morning, Name", or the greeting alone before the name is known.
+    fn greeting_line(&self) -> String {
+        if self.settings.user_name.is_empty() { self.salutation.to_string() } else { format!("{}, {}", self.salutation, self.settings.user_name) }
+    }
+
     fn api(&self) -> Api {
         Api::new(&self.settings.endpoint, &self.api_key, self.settings.timeout_minutes)
     }
@@ -191,6 +216,7 @@ impl App {
         self.runtime.spawn(async move {
             let models = api.models().await.map_err(|e| format!("{e:#}"));
             events.send(Event::Models(models));
+            events.send(Event::UserName(api.user_name().await));
         });
     }
 
@@ -330,6 +356,10 @@ impl App {
                 None
             }
             Command::Audit(arg) => self.audit_command(ctx, &arg),
+            Command::Proof(arg) => {
+                let request = if arg.trim().is_empty() { "/proof".to_string() } else { format!("/proof {}", arg.trim()) };
+                self.proof_in_chat(ctx, request)
+            }
             Command::Mode(mode, ask) => {
                 self.mode = mode;
                 self.mode_chat = self.current;
@@ -406,6 +436,67 @@ impl App {
         None
     }
 
+    /// `/proof …` or a message in a proof chat: the request and an answer bla fills, in the proof chat that is open,
+    /// else in a chat of its own. Returns a line for the user when there is nothing to do.
+    fn proof_in_chat(&mut self, ctx: &egui::Context, request: String) -> Option<String> {
+        if self.proof.running() {
+            return Some("bla is still working on a proof; Stop ends it".into());
+        }
+        let session = self.current.and_then(|id| self.chat(id)).and_then(|c| c.bla_session.clone());
+        if session.is_none() {
+            // A proof gets a chat of its own unless the open one is still empty.
+            if self.current.and_then(|id| self.chat(id)).is_none_or(|c| !c.messages.is_empty() || c.ephemeral) {
+                self.delete_ephemeral();
+                let chat = Conversation::new();
+                self.current = Some(chat.id);
+                self.chats.insert(0, chat);
+            }
+        }
+        let id = self.current?;
+        let api = self.api();
+        let author = self.settings.user_name.clone();
+        self.proof.start(ctx, &api, &request, session, &author);
+        let answer = Message::new(Role::Assistant, self.proof.answer().0);
+        let answer_id = answer.id;
+        if let Some(chat) = self.chat_mut(id) {
+            if chat.messages.is_empty() {
+                chat.title = crate::proof::title(&request);
+            }
+            chat.messages.push(Message::new(Role::User, request));
+            chat.messages.push(answer);
+            chat.updated = chrono::Utc::now();
+        }
+        self.proof_answer = Some((id, answer_id, 0));
+        self.save_chats();
+        None
+    }
+
+    /// Writes what bla has said into its answer whenever there is something new, keeps the chat's session, and
+    /// saves at the end.
+    fn follow_proof(&mut self) {
+        let Some((chat, message, seen)) = self.proof_answer else { return };
+        let (text, trace, version, ended, session) = self.proof.answer();
+        if version == seen {
+            return;
+        }
+        if let Some(c) = self.chat_mut(chat) {
+            if session.is_some() {
+                c.bla_session = session;
+            }
+            if let Some(m) = c.messages.iter_mut().find(|m| m.id == message) {
+                m.content = text;
+                m.reasoning = trace;
+            }
+            if ended {
+                c.updated = chrono::Utc::now();
+            }
+        }
+        self.proof_answer = if ended { None } else { Some((chat, message, version)) };
+        if ended {
+            self.save_chats();
+        }
+    }
+
     /// The request and an answer to fill, in the open chat (a new one when there is none).
     fn audit_in_chat(&mut self, question: String) {
         if self.current.is_none_or(|id| self.chat(id).is_none()) {
@@ -477,6 +568,15 @@ impl App {
                 Event::Models(Ok(models)) => {
                     self.models = models;
                     self.error = None;
+                }
+                Event::UserName(name) => {
+                    if !self.api().is_blablador() {
+                        self.settings.user_name.clear();
+                        self.settings.save();
+                    } else if let Some(name) = name.filter(|n| *n != self.settings.user_name) {
+                        self.settings.user_name = name;
+                        self.settings.save();
+                    }
                 }
                 Event::Models(Err(error)) => self.error = Some(format!("Couldn't load the models: {error}")),
                 Event::EffortWorked { model, level, index } => {
@@ -566,6 +666,12 @@ impl App {
     fn send(&mut self) {
         let text = self.input.trim().to_string();
         if text.is_empty() && self.attachments.is_empty() {
+            return;
+        }
+        // A proof chat is answered by bla, which keeps the Lean session.
+        if !text.starts_with('/') && self.current.and_then(|id| self.chat(id)).is_some_and(|c| c.bla_session.is_some()) {
+            self.input.clear();
+            self.proof_pending = Some(text);
             return;
         }
         // Everything in the side panel and the toolbar can be typed as a / command.
@@ -808,6 +914,9 @@ impl App {
     }
 
     fn stop(&mut self, id: Uuid) {
+        if self.proof_answer.is_some_and(|(chat, _, _)| chat == id) {
+            self.proof.stop();
+        }
         let Some((reply_id, handle)) = self.running.remove(&id) else { return };
         handle.abort();
         self.approvals.retain(|a| a.chat != id);
@@ -1196,6 +1305,11 @@ impl App {
                     *flag = !*flag;
                 }
             }
+            // Puts /proof in the message box: the statement goes after it.
+            let label = if self.proof.running() { "Proof (running)" } else { "Prove a theorem…" };
+            if ui.add_sized([ui.available_width(), 24.0], egui::Button::new(label).selected(self.proof.running())).clicked() {
+                self.input = "/proof ".into();
+            }
             // The same as typing /audit: asks for the folder, and the audit is answered in the chat.
             let label = if self.audit.running() { "Security audit (running)" } else { "Security audit…" };
             if ui.add_sized([ui.available_width(), 24.0], egui::Button::new(label).selected(self.audit.running())).clicked() {
@@ -1291,11 +1405,11 @@ impl App {
     fn messages(&mut self, ui: &mut egui::Ui) -> Vec<Action> {
         let mut actions = Vec::new();
         let Some(chat) = self.current.and_then(|id| self.chats.iter().find(|c| c.id == id)) else {
-            empty_state(ui);
+            welcome(ui, &self.ideas, self.all_ideas, &self.greeting_line(), &mut actions);
             return actions;
         };
         if chat.messages.is_empty() {
-            empty_state(ui);
+            welcome(ui, &self.ideas, self.all_ideas, &self.greeting_line(), &mut actions);
             return actions;
         }
         let busy = self.running.contains_key(&chat.id);
@@ -1462,7 +1576,7 @@ impl App {
                 }
             });
         }
-        let busy = self.current.is_some_and(|id| self.running.contains_key(&id));
+        let busy = self.current.is_some_and(|id| self.running.contains_key(&id) || self.proof_answer.is_some_and(|(chat, _, _)| chat == id));
         let editor_id = egui::Id::new("composer");
         // Enter sends, Shift+Enter starts a new line.
         // The box takes Enter and Up when it has the keyboard, or when nothing has (the window is focused but no
@@ -2075,11 +2189,38 @@ impl App {
     }
 }
 
-fn empty_state(ui: &mut egui::Ui) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(ui.available_height() / 3.0);
-        ui.heading("Blablador");
-        ui.weak("Ask anything. Attach PDFs or text files, or drop them here.");
+/// The empty chat: a greeting and ideas of what to ask, six at a time, or all of them with "More ideas".
+fn welcome(ui: &mut egui::Ui, picked: &[usize], all: bool, greeting: &str, actions: &mut Vec<Action>) {
+    let ideas = crate::ideas::all();
+    let shown: Vec<usize> = if all { (0..ideas.len()).collect() } else { picked.to_vec() };
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        ui.vertical_centered(|ui| {
+            ui.add_space((ui.available_height() / 5.0).max(16.0));
+            ui.heading(egui::RichText::new(greeting).size(30.0).strong());
+            ui.label(egui::RichText::new("How can I help you today?").size(24.0).weak());
+            ui.weak("Ask anything. Attach PDFs or text files, or drop them here.");
+            ui.add_space(16.0);
+            let width = ui.available_width().min(640.0);
+            ui.set_max_width(width);
+            let columns = if width > 520.0 { 2 } else { 1 };
+            let cell = (width - 8.0 * (columns as f32 - 1.0)) / columns as f32;
+            for row in shown.chunks(columns) {
+                ui.horizontal(|ui| {
+                    for &i in row {
+                        let idea = &ideas[i];
+                        let button = egui::Button::new(format!("{}  {}", idea.icon, idea.text)).wrap().min_size(egui::vec2(cell, 40.0));
+                        if ui.add_sized([cell, 40.0], button).clicked() {
+                            actions.push(Action::Idea(idea.action.clone()));
+                        }
+                    }
+                });
+                ui.add_space(4.0);
+            }
+            ui.add_space(6.0);
+            if ui.button(if all { "Fewer ideas" } else { "✨ More ideas" }).clicked() {
+                actions.push(Action::AllIdeas(!all));
+            }
+        });
     });
 }
 
@@ -2283,6 +2424,11 @@ impl eframe::App for App {
         if let Some(command) = self.pending_command.take() {
             self.run_command(ctx, command);
         }
+        if let Some(request) = self.proof_pending.take() {
+            if let Some(text) = self.proof_in_chat(ctx, request) {
+                self.notice = Some((text, std::time::Instant::now()));
+            }
+        }
         egui::SidePanel::left("chats").resizable(true).default_width(230.0).show(ctx, |ui| self.sidebar(ui));
         egui::TopBottomPanel::top("toolbar").show(ctx, |ui| {
             ui.add_space(4.0);
@@ -2319,6 +2465,19 @@ impl eframe::App for App {
                         self.error = Some(format!("{error:#}"));
                     }
                 }
+                Action::AllIdeas(all) => self.all_ideas = all,
+                Action::Idea(action) => {
+                    use crate::ideas::Do;
+                    match action {
+                        Do::Send(text) => {
+                            self.input = text;
+                            self.send();
+                        }
+                        Do::Fill(text) => self.input = text,
+                        Do::Run(command) => self.pending_command = Some(command),
+                        Do::Disappearing => self.new_disappearing_chat(),
+                    }
+                }
                 Action::SaveAs(name, suggested) => {
                     if let Err(error) = media::save_as(&name, &suggested) {
                         self.error = Some(format!("Couldn't save: {error:#}"));
@@ -2337,6 +2496,7 @@ impl eframe::App for App {
             self.record(question, answer);
         }
         self.follow_audit();
+        self.follow_proof();
         self.proteins.update(ctx, &self.runtime, &api);
         for note in self.proteins.take_notes() {
             self.record(note.question, note.answer);
