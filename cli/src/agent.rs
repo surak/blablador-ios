@@ -162,6 +162,7 @@ impl Agent {
         let mut continuations = 0;
         let mut steps = 0;
         let mut meter = crate::speed::Meter::default();
+        let turn_started = std::time::Instant::now();
         let result = loop {
             if self.cancel.load(Ordering::Relaxed) {
                 break Err("cancelled".to_string());
@@ -244,7 +245,8 @@ impl Agent {
             self.run_tools(&calls, ui);
             self.take_steer(ui);
         };
-        if let Some(speed) = meter.speed() {
+        if let Some(mut speed) = meter.speed() {
+            speed.total = Some(turn_started.elapsed().as_secs_f64());
             let congestion = crate::speed::record(&self.model, speed.first_token);
             ui.speed(&speed, congestion);
         }

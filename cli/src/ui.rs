@@ -227,6 +227,6 @@ impl Ui for Json {
         self.emit(json!({"type": "usage", "input": usage.input, "output": usage.output}));
     }
     fn speed(&mut self, speed: &crate::speed::Speed, _congestion: Option<crate::speed::Congestion>) {
-        self.emit(json!({"type": "speed", "first_token_s": speed.first_token, "tokens_per_s": speed.tokens_per_sec}));
+        self.emit(json!({"type": "speed", "first_token_s": speed.first_token, "tokens_per_s": speed.tokens_per_sec, "total_s": speed.total}));
     }
 }

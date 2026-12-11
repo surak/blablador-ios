@@ -15,15 +15,29 @@ pub struct Speed {
     pub first_token: f64,
     /// Output tokens per second of streaming after the first token; None when there was nothing to time.
     pub tokens_per_sec: Option<f64>,
+    /// The whole turn, tools included, as the apps show under each reply.
+    pub total: Option<f64>,
 }
 
 impl Speed {
     pub fn line(&self) -> String {
-        let mut s = format!("{:.1} s to first word", self.first_token);
+        let mut s = self.total.map(|t| format!("{} · ", duration(t))).unwrap_or_default();
+        s.push_str(&format!("{:.1} s to first word", self.first_token));
         if let Some(t) = self.tokens_per_sec {
             s.push_str(&format!(" · {t:.0} tok/s"));
         }
         s
+    }
+}
+
+/// Like the apps: 4.2 s, 37 s, 2 min 5 s.
+pub fn duration(secs: f64) -> String {
+    if secs < 10.0 {
+        format!("{secs:.1} s")
+    } else if secs < 120.0 {
+        format!("{} s", secs.round() as u64)
+    } else {
+        format!("{} min {} s", secs as u64 / 60, secs as u64 % 60)
     }
 }
 
@@ -49,7 +63,7 @@ impl Meter {
 
     pub fn speed(&self) -> Option<Speed> {
         let first = self.first_token?;
-        Some(Speed { first_token: first.as_secs_f64(), tokens_per_sec: throughput(self.tokens, self.streaming) })
+        Some(Speed { first_token: first.as_secs_f64(), tokens_per_sec: throughput(self.tokens, self.streaming), total: None })
     }
 }
 
@@ -140,5 +154,14 @@ mod tests {
         assert_eq!(record("test-model-x", 5.0), Some(Congestion::Congested));
         assert_eq!(congestion("test-model-x"), Some(Congestion::Congested));
         assert_eq!(HISTORY.lock().unwrap().as_ref().unwrap()["test-model-x"].len(), SAMPLES);
+    }
+
+    #[test]
+    fn the_whole_turn_comes_first() {
+        let speed = Speed { first_token: 0.8, tokens_per_sec: Some(52.0), total: Some(12.4) };
+        assert_eq!(Speed { total: Some(4.2), ..speed }.line(), "4.2 s · 0.8 s to first word · 52 tok/s");
+        assert_eq!(speed.line(), "12 s · 0.8 s to first word · 52 tok/s");
+        assert_eq!(duration(37.4), "37 s");
+        assert_eq!(duration(125.0), "2 min 5 s");
     }
 }

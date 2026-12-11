@@ -836,6 +836,9 @@ impl Ui for Screen {
     fn speed(&mut self, speed: &crate::speed::Speed, congestion: Option<crate::speed::Congestion>) {
         let line = speed.line();
         self.with(|s| {
+            // Under the answer too, dim, as the apps show each reply's time: the status line alone went unnoticed.
+            s.items.push(Item::new(Kind::Notice, line.clone()));
+            s.changed();
             s.info.speed = Some(line);
             s.info.congestion = congestion;
         });
