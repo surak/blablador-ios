@@ -2292,7 +2292,11 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
             // bla's back (a program run by a command that opens /dev/tty, a terminal that drops the alternate screen)
             // makes those changes land on a screen that is not there: a blank screen with the status line adrift.
             // So now and then, and on Ctrl-L or when the window gets the focus back, everything is drawn afresh.
-            if s.repaint || repainted.elapsed() > REPAINT_EVERY {
+            // Cleared and drawn again in one synchronized update, so terminals that support it (Ghostty, kitty, WezTerm,
+            // recent VTE) never show the empty screen in between.
+            let full = s.repaint || repainted.elapsed() > REPAINT_EVERY;
+            if full {
+                let _ = execute!(std::io::stdout(), ratatui::crossterm::terminal::BeginSynchronizedUpdate);
                 s.repaint = false;
                 repainted = Instant::now();
                 // Not EnableFocusChange: Linux terminals (VTE, xterm) answer it with a FocusIn at once when the window has
@@ -2309,6 +2313,9 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                 last_tick = tick;
                 was_blinking = blink;
                 let _ = terminal.draw(|f| draw(f, &mut s, tick));
+            }
+            if full {
+                let _ = execute!(std::io::stdout(), ratatui::crossterm::terminal::EndSynchronizedUpdate);
             }
         }
         if !event::poll(Duration::from_millis(30)).unwrap_or(false) {
