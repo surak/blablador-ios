@@ -459,7 +459,7 @@ dependencies = [
 
 [[package]]
 name = "blablador"
-version = "3.21.6"
+version = "3.21.7"
 dependencies = [
  "aes-gcm",
  "anyhow",
