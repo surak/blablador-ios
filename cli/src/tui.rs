@@ -2295,7 +2295,9 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
             if s.repaint || repainted.elapsed() > REPAINT_EVERY {
                 s.repaint = false;
                 repainted = Instant::now();
-                let _ = execute!(std::io::stdout(), EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange);
+                // Not EnableFocusChange: Linux terminals (VTE, xterm) answer it with a FocusIn at once when the window has
+                // the focus, which asked for another repaint, and so on: a screen cleared over and over, only the cursor left.
+                let _ = execute!(std::io::stdout(), EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste);
                 let _ = terminal.clear();
                 s.dirty = true;
             }
@@ -2328,7 +2330,8 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                     let _ = terminal.autoresize();
                     s.repaint = true;
                 }
-                Ok(Event::FocusGained) => s.repaint = true,
+                // At most once a second, so a terminal that reports the focus whenever it likes can't keep the screen blank.
+                Ok(Event::FocusGained) if repainted.elapsed() > Duration::from_secs(1) => s.repaint = true,
                 _ => {}
             }
             if !event::poll(Duration::ZERO).unwrap_or(false) {
