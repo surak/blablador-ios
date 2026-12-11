@@ -893,7 +893,8 @@ impl Tool for ProofVerify {
             Err(e) => return ToolOutput::err(e),
         };
         let disproof = args["disproof"].as_bool().unwrap_or(false);
-        let code = s(args, "code");
+        let code = unwrap_saved(s(args, "code"));
+        let code = code.as_str();
         match verify(&p, code, disproof, ctx.cancel) {
             Err(reason) => {
                 p.record(json!({"kind": "verify_failed", "summary": util::clip(&reason, 300)}));
@@ -902,7 +903,11 @@ impl Tool for ProofVerify {
             Ok(axioms) => {
                 let verdict = if disproof { "disproved" } else { "proved" };
                 let file = if disproof { "Disproof.lean" } else { "Proof.lean" };
-                let _ = std::fs::write(p.dir().join(file), verify_source(&p, code, disproof));
+                // A settled project keeps the file that settled it: checking it again (for a paper) changes nothing.
+                let settled = p.verdict.is_some() && p.dir().join(file).is_file();
+                if !settled {
+                    let _ = std::fs::write(p.dir().join(file), verify_source(&p, code, disproof));
+                }
                 p.verdict = Some(verdict.into());
                 let _ = p.save();
                 p.record(json!({"kind": verdict, "model": current_model(), "summary": format!("accepted; axioms: {}", if axioms.is_empty() { "none".into() } else { axioms.join(", ") })}));
@@ -917,6 +922,21 @@ impl Tool for ProofVerify {
             }
         }
     }
+}
+
+/// The proof itself when a model sends a file proof_verify saved before (import, `section BlaProof`, the locked
+/// statement's check): wrapped again, it would nest and pile a second check under the first.
+fn unwrap_saved(code: &str) -> String {
+    let body = code.split("-- bla: the locked statement").next().unwrap_or(code);
+    body.lines()
+        .filter(|l| {
+            let t = l.trim();
+            !(t.starts_with("import ") || t == "section BlaProof" || t == "end BlaProof")
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        .trim()
+        .to_string()
 }
 
 /// Every check of a proof; the axioms on success, the reason otherwise.
@@ -1084,7 +1104,7 @@ proof_record_attempt. When one is stuck, have it split its goal into lemmas and 
 to write a paper about it (/proof paper SLUG).";
 
 /// The paper, after proof-finder's Phase C, as a swarm: an author, referees on other models, revisions until they agree.
-const PAPER_GUIDE: &str = "Write a short mathematical paper about this verified result. First a draft, fast, by yourself \
+const PAPER_GUIDE: &str = "Write a short mathematical paper about this verified result. The result is settled: don't run proof_verify again or change the project's Lean files, only read them. First a draft, fast, by yourself \
 on the chat's model (deepseek-v4.1-flash-at-hzdr by default), then referees on other models.
 1. Draft it yourself now, without a swarm: write paper/paper.tex with proof_paper_write — a LaTeX article with title, \
 abstract, introduction, the statement in mathematical notation, the proof written for people (following the Lean proof's \
@@ -1441,6 +1461,16 @@ mod tests {
         assert!(body < check && src.contains("#print axioms _root_.two_add"));
         let src = verify_source(&p, "theorem two_add_false : ¬ (2 + 2 = 4) := by norm_num", true);
         assert!(src.contains("example : ¬ (2 + 2 = 4) := _root_.two_add_false"));
+    }
+
+    #[test]
+    fn a_saved_proof_sent_again_is_not_wrapped_twice() {
+        let p = sample();
+        let saved = verify_source(&p, "theorem two_add : 2 + 2 = 4 := by norm_num", false);
+        let body = unwrap_saved(&saved);
+        assert_eq!(body, "theorem two_add : 2 + 2 = 4 := by norm_num");
+        assert_eq!(verify_source(&p, &body, false), saved);
+        assert_eq!(unwrap_saved("theorem x : True := trivial"), "theorem x : True := trivial");
     }
 
     #[test]
