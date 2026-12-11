@@ -48,8 +48,14 @@ jobs:
           $layout = "layout"
           New-Item -ItemType Directory -Force "$layout/Assets" | Out-Null
           Copy-Item xbox/target/x86_64-uwp-windows-msvc/release/Blablador.exe $layout/
-          function Manifest($name, $pub, $pubName, $family) {
-            (Get-Content xbox/AppxManifest.xml) -creplace '@NAME@', $name -creplace '@PUBLISHER_NAME@', $pubName -creplace '@PUBLISHER@', $pub -creplace '@VERSION@', "$version.0" -creplace '@FAMILY@', $family | Set-Content "$layout/AppxManifest.xml"
+          # The Store package's version: the Windows MSIX bundle carries x64 packages named Name_<version>.0_x64_ too,
+          # and the Store refuses two packages (or bundles) with one full name, in a submission or ever published.
+          # So the Xbox one is the patch plus 1000 (3.21.8 -> 3.21.1008.0): unique and still rising; the revision
+          # stays 0 for the Store.
+          $v = $version.Split('.')
+          $storeVersion = "$($v[0]).$($v[1]).$([int]$v[2] + 1000).0"
+          function Manifest($name, $pub, $pubName, $family, $ver = "$version.0") {
+            (Get-Content xbox/AppxManifest.xml) -creplace '@NAME@', $name -creplace '@PUBLISHER_NAME@', $pubName -creplace '@PUBLISHER@', $pub -creplace '@VERSION@', $ver -creplace '@FAMILY@', $family | Set-Content "$layout/AppxManifest.xml"
           }
           Manifest "de.fz-juelich.blablador" $publisher "Forschungszentrum Jülich" "Windows.Universal"
           Add-Type -AssemblyName System.Drawing
@@ -74,7 +80,7 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           # The Store package: the identity Partner Center gave the app, Xbox only, unsigned (the Store signs it).
           if ($env:MSIX_NAME) {
-            Manifest $env:MSIX_NAME $env:MSIX_PUBLISHER $env:MSIX_PUBLISHER_NAME "Windows.Xbox"
+            Manifest $env:MSIX_NAME $env:MSIX_PUBLISHER $env:MSIX_PUBLISHER_NAME "Windows.Xbox" $storeVersion
             $store = "Blablador-$version-xbox-store.appx"
             & "$($sdk.FullName)\makeappx.exe" pack /d $layout /p $store /o
             if ($LASTEXITCODE) { exit 1 }
@@ -82,12 +88,7 @@ jobs:
             New-Item -ItemType Directory -Force bundle | Out-Null
             Move-Item $store bundle/
             $bundle = "Blablador-$version-xbox.appxbundle"
-            # The Windows bundle is Name_<version>.0_neutral_~ too, and the Store refuses two bundles with one full
-            # name in a submission: the Xbox bundle's build number is the patch plus 1000 (3.21.8 -> 3.21.1008.0),
-            # unique and still rising; the revision must stay 0 for the Store. The appx inside keeps <version>.0.
-            $v = $version.Split('.')
-            $bv = "$($v[0]).$($v[1]).$([int]$v[2] + 1000).0"
-            & "$($sdk.FullName)\makeappx.exe" bundle /d bundle /p $bundle /bv $bv /o
+            & "$($sdk.FullName)\makeappx.exe" bundle /d bundle /p $bundle /bv $storeVersion /o
             if ($LASTEXITCODE) { exit 1 }
             Compress-Archive -Path $bundle -DestinationPath "Blablador-$version-xbox.zip" -Force
             Move-Item "Blablador-$version-xbox.zip" "Blablador-$version-xbox.appxupload" -Force
