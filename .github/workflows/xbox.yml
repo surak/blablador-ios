@@ -82,7 +82,12 @@ jobs:
             New-Item -ItemType Directory -Force bundle | Out-Null
             Move-Item $store bundle/
             $bundle = "Blablador-$version-xbox.appxbundle"
-            & "$($sdk.FullName)\makeappx.exe" bundle /d bundle /p $bundle /bv "$version.0" /o
+            # The Windows bundle is Name_<version>.0_neutral_~ too, and the Store refuses two bundles with one full
+            # name in a submission: the Xbox bundle's build number is the patch plus 1000 (3.21.8 -> 3.21.1008.0),
+            # unique and still rising; the revision must stay 0 for the Store. The appx inside keeps <version>.0.
+            $v = $version.Split('.')
+            $bv = "$($v[0]).$($v[1]).$([int]$v[2] + 1000).0"
+            & "$($sdk.FullName)\makeappx.exe" bundle /d bundle /p $bundle /bv $bv /o
             if ($LASTEXITCODE) { exit 1 }
             Compress-Archive -Path $bundle -DestinationPath "Blablador-$version-xbox.zip" -Force
             Move-Item "Blablador-$version-xbox.zip" "Blablador-$version-xbox.appxupload" -Force
