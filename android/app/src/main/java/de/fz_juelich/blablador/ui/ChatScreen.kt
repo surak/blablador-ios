@@ -1011,7 +1011,7 @@ private fun Composer(
         }
         if (documents.isNotEmpty() || reading > 0) Row(Modifier.horizontalScroll(rememberScrollState()).padding(8.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            documents.forEach { document -> DocumentChip(document) { documents.remove(document) } }
+            documents.forEach { document -> DocumentChip(document, onRemove = { documents.remove(document) }) }
             if (reading > 0) Row(verticalAlignment = Alignment.CenterVertically) {
                 CircularProgressIndicator(Modifier.size(16.dp), strokeWidth = 2.dp)
                 Spacer(Modifier.width(6.dp))

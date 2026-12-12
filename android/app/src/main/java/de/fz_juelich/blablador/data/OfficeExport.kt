@@ -190,3 +190,46 @@ object OfficeExport {
             "ppt/slideLayouts/_rels/slideLayout1.xml.rels" to layoutRels, "ppt/theme/theme1.xml" to theme) + files)
     }
 }
+
+
+/** save_document: the model makes a Word, PowerPoint or Excel file from Markdown; the same tool as the Mac and iPhone. */
+object DocumentTools {
+    val tool = Tools.function(
+        "save_document",
+        "Create a file for the user from Markdown: a PowerPoint presentation (pptx: every # or ## heading starts a slide, its bullet points and short paragraphs are the slide's text, at most 7 per slide), a Word document (docx: headings, paragraphs, lists, tables) or an Excel workbook (xlsx: one sheet per Markdown table). The file is attached to your answer.",
+        kotlinx.serialization.json.buildJsonObject {
+            put("format", Tools.stringProperty("pptx for slides or a presentation, docx for a document, xlsx for a spreadsheet.", listOf("pptx", "docx", "xlsx")))
+            put("name", Tools.stringProperty("File name without extension, plain words, no emoji."))
+            put("markdown", Tools.stringProperty("The whole content in Markdown. Write formulas as plain text with Unicode (∂u/∂t = α ∂²u/∂x²), not LaTeX."))
+        },
+        listOf("format", "name", "markdown"),
+    )
+
+    const val SYSTEM_PROMPT = "save_document makes a plain Word, PowerPoint or Excel file from Markdown; use it when run_python isn't available or failed, or for text-only documents. Never say a file was made unless a tool succeeded."
+
+    /** With Python on: a designed deck with real figures rather than bullet slides. */
+    const val PYTHON_PROMPT = "For a presentation, build a designed deck with run_python: python-pptx (16:9, a title slide, a consistent colour scheme, one idea per slide, speaker notes) and matplotlib figures inserted from io.BytesIO (plots of the actual functions and solutions, diagrams), all in one script that ends with prs.save(\"<plain name>.pptx\"). Matplotlib's mathtext (\$...\$) works but full LaTeX does not. Work in at most three to five runs: one for all the figures (saved as PNG files, which stay for the next run), one that builds and saves the whole deck, then fix only what an error message names. Don't test fonts or rendering, measure text or check layout programmatically; size text boxes generously instead. When the file is saved, stop and tell the user what is in it. Same for Word (python-docx, figures with add_picture) and Excel (openpyxl, with native charts from openpyxl.chart and formulas where they help). Make files only with Python or save_document, never with other apps."
+
+    /** The file for the arguments (name, bytes), or the reason there is none. */
+    fun make(format: String, name: String, markdown: String): Result<Pair<String, ByteArray>> {
+        val text = markdown.trim()
+        if (text.isEmpty()) return Result.failure(IllegalArgumentException("The Markdown has no content for the file."))
+        val ext = when (format.lowercase()) {
+            "pptx", "ppt", "powerpoint" -> "pptx"
+            "docx", "doc", "word" -> "docx"
+            "xlsx", "xls", "excel" -> "xlsx"
+            else -> return Result.failure(IllegalArgumentException("Unknown format $format; use pptx, docx or xlsx."))
+        }
+        val data = when (ext) {
+            "pptx" -> {
+                if (OfficeExport.slides(text).isEmpty()) return Result.failure(IllegalArgumentException("The Markdown has no content for the file."))
+                OfficeExport.pptx(text)
+            }
+            "docx" -> DocumentExport.docx(text)
+            else -> OfficeExport.xlsx(text) ?: return Result.failure(IllegalArgumentException("An Excel file needs at least one Markdown table."))
+        }
+        var base = if (name.lowercase().endsWith(".$ext")) name.dropLast(ext.length + 1) else name
+        if (base.isBlank()) base = DocumentExport.fileName(text).substringBeforeLast('.')
+        return Result.success(DataFiles.safeName("$base.$ext") to data)
+    }
+}

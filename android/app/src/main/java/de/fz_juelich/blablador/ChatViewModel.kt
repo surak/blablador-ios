@@ -33,6 +33,7 @@ import de.fz_juelich.blablador.data.Incoming
 import de.fz_juelich.blablador.data.find
 import de.fz_juelich.blablador.data.ChatIndex
 import de.fz_juelich.blablador.data.PythonRunner
+import de.fz_juelich.blablador.data.DocumentTools
 import de.fz_juelich.blablador.data.DataFiles
 import de.fz_juelich.blablador.data.complete
 import de.fz_juelich.blablador.data.McpLibrary
@@ -202,7 +203,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private val maxToolRounds = 8
     /** Milliseconds between screen updates while a reply streams. */
     private val STREAM_INTERVAL_MS = 80L
-    private val maxPlanRounds = 25
+    private val maxPlanRounds = 60
     private val prettyJson = kotlinx.serialization.json.Json { prettyPrint = true }
 
     /** Runs the work of a reply for a chat; when it ends, due scheduled tasks get their turn. */
@@ -1048,7 +1049,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         var system = systemPrompt
         system += "\n\nToday is ${DateFormat.getDateInstance(DateFormat.FULL).format(now)}, local time ${DateFormat.getTimeInstance(DateFormat.SHORT).format(now)}."
         if (useWeb) system += WebSearch.SYSTEM_PROMPT
-        if (usePython) system += " " + PythonRunner.SYSTEM_PROMPT
+        system += " " + DocumentTools.SYSTEM_PROMPT
+        if (usePython) system += " " + PythonRunner.SYSTEM_PROMPT + " " + DocumentTools.PYTHON_PROMPT
         if (useImages) {
             system += " You can create images with generate_image and modify the latest image in the chat with edit_image. Never describe an image as created unless the tool succeeded."
         }
@@ -1089,6 +1091,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             // Links the user pastes (Google Docs among them) can be read even with web search off.
             add(Tools.readPage)
             if (usePython) add(Tools.runPython)
+            add(DocumentTools.tool)
             if (useImages) { add(Tools.generateImage); add(Tools.editImage) }
             if (useSpeech) add(Tools.generateSpeech)
             if (memory.enabled && !conversation.isEphemeral) { add(Tools.remember); add(Tools.forget) }
@@ -1566,6 +1569,17 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 outsideContent[0] = true
                 runPython(jsonString(arguments?.get("code")).orEmpty(), replyId)
             }
+            name == "save_document" -> {
+                DocumentTools.make(jsonString(arguments?.get("format")).orEmpty(), jsonString(arguments?.get("name")).orEmpty(),
+                                   jsonString(arguments?.get("markdown")).orEmpty()).fold(
+                    onSuccess = { (file, data) ->
+                        val saved = withContext(Dispatchers.IO) { DataFiles.store(getApplication(), file, data, "$file, made in this chat.") }
+                        attach(listOf(saved), replyId)
+                        "$file was made and attached to your answer; tell the user what is in it." to StepState.done
+                    },
+                    onFailure = { "No file was made: ${it.message}" to StepState.failed },
+                )
+            }
             mcpTools.any { it.qualifiedName == name } -> {
                 outsideContent[0] = true
                 runMcpTool(mcpTools.first { it.qualifiedName == name }, arguments ?: JsonObject(emptyMap()), replyId, chatId)
@@ -1690,13 +1704,19 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
         return try {
-            val result = python.run(code, files)
-            val names = result.images.map(images::save)
+            val result = python.run(code, files, chatContaining(replyId)?.id)
+            // Figures of a run that failed are usually half-drawn retries; only a working run's are kept.
+            val names = if (result.error == null) result.images.map(images::save) else emptyList()
+            val documents = withContext(Dispatchers.IO) {
+                result.files.map { (name, data) -> DataFiles.store(getApplication(), DataFiles.safeName(name), data, "${DataFiles.safeName(name)}, made with Python in this chat.") }
+            }
+            attach(documents, replyId)
             if (names.isNotEmpty()) updateMessage(replyId) { it.copy(images = it.images + names) }
             var output = result.output.trim()
             result.value?.takeIf { it.isNotEmpty() && it != "None" }?.let { output += (if (output.isEmpty()) "" else "\n") + "Result: " + it }
             result.error?.let { output += (if (output.isEmpty()) "" else "\n") + it }
             if (names.isNotEmpty()) output += "\n[${names.size} figure(s) shown to the user]"
+            if (documents.isNotEmpty()) output += "\n[File(s) given to the user as attachments: ${documents.joinToString { it.name }}]"
             output = output.trim()
             (if (output.isEmpty()) "The code ran without output." else output.takeLast(20_000)) to (if (result.error == null) StepState.done else StepState.failed)
         } catch (e: CancellationException) {
@@ -1704,6 +1724,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         } catch (e: Exception) {
             "Python failed: ${e.message}" to StepState.failed
         }
+    }
+
+    /** Puts files on a reply; one with the same name as a file already there replaces it. */
+    private fun attach(documents: List<DocumentAttachment>, replyId: String) {
+        if (documents.isEmpty()) return
+        val names = documents.map { it.name }.toSet()
+        var replaced = emptyList<String>()
+        updateMessage(replyId) { message ->
+            replaced = message.documents.filter { it.name in names }.mapNotNull { it.dataFile }
+            message.copy(documents = message.documents.filter { it.name !in names } + documents)
+        }
+        DataFiles.delete(getApplication(), replaced)
     }
 
     /** Replaces a new chat's provisional title (its first words) with a short name from the helper model. */

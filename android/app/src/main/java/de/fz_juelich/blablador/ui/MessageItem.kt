@@ -182,7 +182,8 @@ fun MessageItem(
                 message.images.forEach { ChatImage(imageFile(it), 420, square = false) { onEditImage(it) } }
                 ImageRequest(message.request)
                 message.documents.forEach { document ->
-                    if (document.name.lowercase().endsWith(".ply")) SavedRoomModel(document) { madeFile(document) } else DocumentChip(document)
+                    if (document.name.lowercase().endsWith(".ply")) SavedRoomModel(document) { madeFile(document) }
+                    else DocumentChip(document, made = if (document.dataFile != null) ({ madeFile(document) }) else null)
                 }
                 message.audio.forEach { speechClip(it) }
                 message.videos.forEach { name -> VideoClip(videoFile(name)) { onContinueVideo(name) } }
@@ -353,10 +354,23 @@ private fun ZoomableImage(file: File, onClose: () -> Unit) {
 }
 
 @Composable
-fun DocumentChip(document: DocumentAttachment, onRemove: (() -> Unit)? = null) {
+fun DocumentChip(document: DocumentAttachment, onRemove: (() -> Unit)? = null, made: (() -> ByteArray?)? = null) {
     val pages = if (document.pageCount == 1) "1 page" else "${document.pageCount} pages"
+    val context = LocalContext.current
+    // A file the app made on a reply (Python, save_document): a decrypted copy under its own name, opened or shared.
+    fun copy(): Pair<Uri, String>? {
+        val bytes = made?.invoke() ?: return null
+        val folder = File(File(context.cacheDir, "exports"), document.id).apply { mkdirs() }
+        val file = File(folder, document.name.replace("/", "_")).apply { writeBytes(bytes) }
+        val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
+        return androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file) to mime
+    }
     Row(
-        Modifier.clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 10.dp, vertical = 8.dp),
+        Modifier.clip(RoundedCornerShape(12.dp)).then(if (made != null && onRemove == null) Modifier.clickable {
+            copy()?.let { (uri, mime) ->
+                runCatching { context.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+            }
+        } else Modifier).background(MaterialTheme.colorScheme.surfaceVariant).padding(horizontal = 10.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp),
     ) {
         Icon(if (document.dataFile != null) Icons.Outlined.TableChart else Icons.Outlined.Description, null, tint = Brand.violet)
@@ -368,6 +382,12 @@ fun DocumentChip(document: DocumentAttachment, onRemove: (() -> Unit)? = null) {
         if (onRemove != null) IconButton(onClick = onRemove, modifier = Modifier.size(24.dp)) {
             Icon(Icons.Outlined.Close, "Remove ${document.name}", Modifier.size(16.dp))
         }
+        if (made != null && onRemove == null) IconButton(onClick = {
+            copy()?.let { (uri, mime) ->
+                val intent = Intent(Intent.ACTION_SEND).setType(mime).putExtra(Intent.EXTRA_STREAM, uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                context.startActivity(Intent.createChooser(intent, null))
+            }
+        }, modifier = Modifier.size(24.dp)) { Icon(Icons.Outlined.Share, "Share ${document.name}", Modifier.size(16.dp)) }
     }
 }
 

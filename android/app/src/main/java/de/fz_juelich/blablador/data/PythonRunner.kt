@@ -13,6 +13,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
@@ -28,24 +29,97 @@ import java.util.concurrent.atomic.AtomicInteger
  * come back as PNG images.
  */
 class PythonRunner(context: Context) {
-    data class Result(val output: String, val value: String?, val error: String?, val images: List<ByteArray>)
+    data class Result(val output: String, val value: String?, val error: String?, val images: List<ByteArray>,
+                      val files: List<Pair<String, ByteArray>> = emptyList())
 
     companion object {
-        const val PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/"
+        /** 0.29: 0.26 and 0.27 hang forever in WebKit on a dashed matplotlib line; kept the same as the Mac and iPhone. */
+        const val PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v0.29.0/full/"
         /** Longest run, including the first download of Pyodide and packages. */
-        const val TIMEOUT_MS = 180_000L
+        const val TIMEOUT_MS = 600_000L
 
-        const val SYSTEM_PROMPT = "You can run Python with run_python for calculations, data analysis and plots; use it instead of computing by hand. Files the user attached are in /data: data files (CSV, Excel, JSON…) as they are, PDFs and other documents as .txt text. Figures you create with matplotlib are shown to the user automatically, so don't save them to files or include image links. There is no internet access from the code except sites that allow it."
+        const val SYSTEM_PROMPT = "You can run Python with run_python for calculations, data analysis and plots; use it instead of computing by hand. Files the user attached are in /data: data files (CSV, Excel, JSON…) as they are, PDFs and other documents as .txt text. Figures you create with matplotlib are shown to the user automatically, so don't save them to files or include image links. Documents you save (PowerPoint, Word, Excel, PDF, CSV…) in the current folder or /out are given to the user as attachments, so say their name rather than a path; files stay in the folder for later runs in this session but variables don't; python-pptx, python-docx, openpyxl and xlsxwriter are installed when imported. There is no internet access from the code except sites that allow it."
 
         private val PAGE = """
 <!doctype html><html><head><meta charset="utf-8">
 <script src="${PYODIDE_URL}pyodide.js"></script>
 </head><body><script>
 let pyodideReady = null;
+const handedBack = {};
+// python-pptx adds a notes master for speaker notes but never lists it in presentation.xml; PowerPoint shrugs,
+// Keynote calls the whole file invalid. Saving adds the missing <p:notesMasterIdLst>.
+const pptxFix = `
+import pptx.presentation
+if not getattr(pptx.presentation.Presentation, "_blablador_fixed", False):
+    from pptx.oxml.ns import qn
+    from lxml import etree
+    _save = pptx.presentation.Presentation.save
+    def _fixed_save(self, file):
+        pres = self.part._element
+        if pres.find(qn("p:notesMasterIdLst")) is None:
+            rid = next((r.rId for r in self.part.rels.values() if r.reltype.endswith("/notesMaster")), None)
+            if rid:
+                lst = etree.Element(qn("p:notesMasterIdLst"))
+                etree.SubElement(lst, qn("p:notesMasterId"), {qn("r:id"): rid})
+                pres.find(qn("p:sldMasterIdLst")).addnext(lst)
+        return _save(self, file)
+    pptx.presentation.Presentation.save = _fixed_save
+    pptx.presentation.Presentation._blablador_fixed = True
+`;
+// Models name cells L, r, N, dx, dt…: Numbers and LibreOffice take them, Microsoft Excel says the workbook is
+// damaged and drops them with every formula using them, because a name may not read as a cell, a column (DX),
+// R1C1 (r, c) or a function (N). Every workbook handed back is fixed in the file itself, whichever library wrote it
+// (openpyxl, xlsxwriter, pandas): names of at most three letters (plus digits) become name_v in workbook.xml and
+// in every formula of the sheets and charts; cell references like L$3 and text in quotes stay. (No backslashes:
+// this text passes through a Swift and a JavaScript string.)
+const xlsxFix = `
+def _blablador_fix_xlsx(path):
+    import zipfile, re, io
+    try:
+        with zipfile.ZipFile(path) as src:
+            parts = {i.filename: src.read(i.filename) for i in src.infolist()}
+            infos = src.infolist()
+        book = parts["xl/workbook.xml"].decode("utf-8")
+        names = re.findall('<definedName[^>]* name="([^"]+)"', book)
+        taken = {n.lower() for n in names}
+        mapping = {}
+        for n in dict.fromkeys(names):
+            if re.fullmatch("[A-Za-z]{1,3}[0-9]*", n) or re.fullmatch("[RrCc][0-9]*([Cc][0-9]*)?", n):
+                new = n + "_v"
+                while new.lower() in taken:
+                    new += "_"
+                taken.add(new.lower())
+                mapping[n] = new
+        if not mapping:
+            return
+        def formula(text):
+            bits = re.split('(&quot;.*?&quot;|"[^"]*")', text)
+            for i in range(0, len(bits), 2):
+                for old, new in mapping.items():
+                    bits[i] = re.sub("(?<![A-Za-z0-9_.!$:'])" + old + "(?![A-Za-z0-9_(!$:])", new, bits[i], flags=re.I)
+            return "".join(bits)
+        def formulas(xml):
+            return re.sub("(<(?:c:)?f(?: [^>]*)?>)([^<]*)(</(?:c:)?f>)", lambda m: m.group(1) + formula(m.group(2)) + m.group(3), xml)
+        book = re.sub('(<definedName[^>]* name=")([^"]+)(")', lambda m: m.group(1) + mapping.get(m.group(2), m.group(2)) + m.group(3), book)
+        book = re.sub("(<definedName[^>]*>)([^<]*)(</definedName>)", lambda m: m.group(1) + formula(m.group(2)) + m.group(3), book)
+        parts["xl/workbook.xml"] = book.encode("utf-8")
+        for name in parts:
+            if re.match("xl/(worksheets|charts)/[^/]+[.]xml$", name):
+                parts[name] = formulas(parts[name].decode("utf-8")).encode("utf-8")
+        out = io.BytesIO()
+        with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+            for i in infos:
+                dst.writestr(i, parts[i.filename])
+        with open(path, "wb") as f:
+            f.write(out.getvalue())
+    except Exception as e:
+        print("Note: could not check the workbook's names:", e)
+`;
 function boot() {
   if (!pyodideReady) {
     pyodideReady = loadPyodide({ indexURL: '${PYODIDE_URL}' }).then(py => {
-      py.runPython("import os; os.environ['MPLBACKEND'] = 'AGG'");
+      py.runPython(xlsxFix);
+      py.runPython("import os, warnings; os.environ['MPLBACKEND'] = 'AGG'; warnings.filterwarnings('ignore', message='The NumPy module was reloaded')");
       return py;
     });
     pyodideReady.catch(() => { pyodideReady = null; });
@@ -62,15 +136,43 @@ async function runPython(code, files) {
   for (const [name, base64] of Object.entries(files || {})) {
     try { py.FS.writeFile('/data/' + name, Uint8Array.from(atob(base64), c => c.charCodeAt(0))); } catch (e) {}
   }
-  let error = null, result = null, images = [];
+  let error = null, result = null, images = [], saved = [];
+  try { py.FS.mkdirTree('/out'); } catch (e) {}
+  // Where models save: the current folder, /out, /tmp, /mnt/data (and one level of folders below them).
+  const listing = () => {
+    const found = {};
+    const walk = (dir, depth) => {
+      let names = [];
+      try { names = py.FS.readdir(dir); } catch (e) { return; }
+      for (const name of names) {
+        if (name === '.' || name === '..') continue;
+        const path = dir.replace(/\/$/, '') + '/' + name;
+        try {
+          const stat = py.FS.stat(path);
+          if (py.FS.isFile(stat.mode)) found[path] = stat.mtime.getTime() + ':' + stat.size;
+          else if (py.FS.isDir(stat.mode) && depth > 0) walk(path, depth - 1);
+        } catch (e) {}
+      }
+    };
+    for (const dir of new Set([py.FS.cwd(), '/out', '/tmp', '/mnt/data'])) walk(dir, 1);
+    return found;
+  };
+  const before = listing();
   const globals = py.toPy({});
   try {
     await py.loadPackagesFromImports(code, { messageCallback: () => {} });
-    // Excel support isn't bundled with Pyodide; it comes from PyPI on first use.
-    if (/read_excel|to_excel|openpyxl|\.xlsx/.test(code)) {
+    // Office formats aren't bundled with Pyodide; they come from PyPI on first use.
+    const wanted = [];
+    if (/read_excel|to_excel|openpyxl|\.xlsx/.test(code)) wanted.push('openpyxl');
+    if (/^\s*(from|import)\s+pptx\b/m.test(code)) wanted.push('python-pptx');
+    if (/^\s*(from|import)\s+docx\b/m.test(code)) wanted.push('python-docx');
+    if (/^\s*(from|import)\s+xlsxwriter\b/m.test(code)) wanted.push('xlsxwriter');
+    if (wanted.length) {
       await py.loadPackage('micropip', { messageCallback: () => {} });
-      await py.pyimport('micropip').install('openpyxl');
+      await py.pyimport('micropip').install(py.toPy(wanted));
     }
+    out = ''; // installing prints "Loading …" lines that aren't the code's output
+    if (wanted.includes('python-pptx')) py.runPython(pptxFix);
     const value = await py.runPythonAsync(code, { globals });
     if (value !== undefined && value !== null) {
       result = String(value);
@@ -97,12 +199,37 @@ _figures
     figures.destroy();
   } catch (e) {}
   globals.destroy();
-  return JSON.stringify({ out, error, result, images });
+  // Files stay for later runs (a model often writes a helper module or figures first); documents that are new or
+  // changed since they were last handed back go to the user. Scratch images and code stay behind.
+  const after = listing();
+  let total = 0;
+  for (let [path, stamp] of Object.entries(after)) {
+    if (before[path] === stamp || handedBack[path] === stamp || saved.length >= 10) continue;
+    if (!/\.(pptx|docx|xlsx|pdf|csv|tsv|zip|svg|ply|stl|obj)$/i.test(path)) continue;
+    // A model checking its work saves tmp.pptx or test.pptx first; those aren't for the user.
+    if (/^(tmp|temp|test|scratch|draft|_)/i.test(path.split('/').pop())) continue;
+    try {
+      if (/\.xlsx$/i.test(path)) {
+        const fix = py.globals.get('_blablador_fix_xlsx');
+        fix(path); fix.destroy();
+        const stat = py.FS.stat(path);
+        stamp = stat.mtime.getTime() + ':' + stat.size;
+      }
+      const bytes = py.FS.readFile(path);
+      if (bytes.length > 50 * 1024 * 1024 || total + bytes.length > 100 * 1024 * 1024) continue;
+      total += bytes.length;
+      let binary = '';
+      for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+      saved.push({ name: path.split('/').pop(), data: btoa(binary) });
+      handedBack[path] = stamp;
+    } catch (e) {}
+  }
+  return JSON.stringify({ out, error, result, images, files: saved });
 }
 function start(id, code, files) {
   runPython(code, files)
     .then(json => Bridge.done(id, json))
-    .catch(e => Bridge.done(id, JSON.stringify({ out: '', error: String(e.message || e), result: null, images: [] })));
+    .catch(e => Bridge.done(id, JSON.stringify({ out: '', error: String(e.message || e), result: null, images: [], files: [] })));
 }
 boot();
 </script></body></html>
@@ -121,8 +248,16 @@ boot();
         fun done(id: Int, json: String) { runs.remove(id)?.complete(json) }
     }
 
-    /** Runs code with the given files placed in /data. */
-    suspend fun run(code: String, files: Map<String, ByteArray> = emptyMap()): Result {
+    /** The chat whose Python session the page holds: each chat gets its own, so files and imports don't leak. */
+    private var session: String? = null
+    private val lock = kotlinx.coroutines.sync.Mutex()
+
+    /** Runs code with the given files placed in /data, in the chat's own session. Cancelling stops the code. */
+    suspend fun run(code: String, files: Map<String, ByteArray> = emptyMap(), session: String? = null): Result = lock.withLock {
+        if (session != this.session) {
+            withContext(Dispatchers.Main) { reset() }
+            this.session = session
+        }
         val id = nextId.getAndIncrement()
         val answer = CompletableDeferred<String>()
         runs[id] = answer
@@ -139,18 +274,30 @@ boot();
         } catch (e: TimeoutCancellationException) {
             runs.remove(id)
             // A runaway loop blocks the page; start over with a fresh one next time.
-            withContext(Dispatchers.Main) { reset() }
-            throw IllegalStateException("The code ran longer than 3 minutes and was stopped.")
+            withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) { reset() }
+            throw IllegalStateException("The code ran too long and was stopped. Try a simpler approach.")
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            // Stop: the page is still busy with the code, so it goes.
+            runs.remove(id)
+            withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) { reset() }
+            throw e
         }
         val result = BlabladorApi.json.parseToJsonElement(json).jsonObject
         val images = (result["images"] as? JsonArray).orEmpty().mapNotNull {
             runCatching { Base64.decode(it.jsonPrimitive.content, Base64.DEFAULT) }.getOrNull()
         }
-        return Result(
+        val saved = (result["files"] as? JsonArray).orEmpty().mapNotNull { file ->
+            runCatching {
+                val o = file.jsonObject
+                o["name"]!!.jsonPrimitive.content to Base64.decode(o["data"]!!.jsonPrimitive.content, Base64.DEFAULT)
+            }.getOrNull()
+        }
+        Result(
             output = result["out"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             value = result["result"]?.jsonPrimitive?.contentOrNull,
             error = result["error"]?.jsonPrimitive?.contentOrNull,
             images = images,
+            files = saved,
         )
     }
 
@@ -189,6 +336,25 @@ object DataFiles {
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", "application/vnd.ms-excel",
         "application/xml", "text/xml", "application/x-yaml", "application/octet-stream",
     )
+
+    /** A file name without emoji or symbols: letters, digits, spaces and -_. kept, the extension lowercased. */
+    fun safeName(name: String): String {
+        val dot = name.lastIndexOf('.')
+        val ext = if (dot > 0) name.substring(dot + 1).filter { it.code < 128 && it.isLetterOrDigit() } else ""
+        val base = if (dot > 0 && ext.isNotEmpty()) name.substring(0, dot) else name
+        val kept = StringBuilder()
+        var i = 0
+        while (i < base.length) {
+            val cp = base.codePointAt(i)
+            val emoji = Character.getType(cp) == Character.OTHER_SYMBOL.toInt() || Character.isSupplementaryCodePoint(cp) && !Character.isLetterOrDigit(cp)
+            kept.append(if ((Character.isLetterOrDigit(cp) && !emoji) || "-_.".indexOf(cp.toChar()) >= 0) String(Character.toChars(cp)) else " ")
+            i += Character.charCount(cp)
+        }
+        var clean = kept.toString().split(" ").filter { it.isNotEmpty() }.joinToString(" ").trim(' ', '.', '_', '-')
+        if (clean.isEmpty()) clean = "file"
+        clean = clean.take(100)
+        return if (ext.isEmpty()) clean else clean + "." + ext.lowercase()
+    }
 
     fun supports(name: String) = name.substringAfterLast('.', "").lowercase() in EXTENSIONS
 
