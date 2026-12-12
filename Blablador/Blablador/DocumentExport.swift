@@ -655,7 +655,10 @@ enum DocumentTools {
         ]
     ]
 
-    static let systemPrompt = "When the user asks for a presentation, slides, a PowerPoint, a Word document or an Excel sheet, make it with save_document in one call (not with Python) and then summarise what is in it; never say a file was made unless the tool succeeded."
+    static let systemPrompt = "save_document makes a plain Word, PowerPoint or Excel file from Markdown; use it when run_python isn't available or failed, or for text-only documents. Never say a file was made unless a tool succeeded."
+
+    /// With Python on: a designed deck with real figures rather than bullet slides.
+    static let pythonPrompt = "For a presentation, build a designed deck with run_python: python-pptx (16:9, a title slide, a consistent colour scheme, one idea per slide, speaker notes) and matplotlib figures inserted from io.BytesIO (plots of the actual functions and solutions, diagrams), all in one script that ends with prs.save(\"<plain name>.pptx\"). Matplotlib's mathtext ($...$) works but full LaTeX does not. Work in at most three to five runs: one for all the figures (saved as PNG files, which stay for the next run), one that builds and saves the whole deck, then fix only what an error message names. Don't test fonts or rendering, measure text or check layout programmatically; size text boxes generously instead. When the file is saved, stop and tell the user what is in it. Same for Word (python-docx) and Excel (openpyxl) files with charts."
 
     /// The file for the arguments, or why there is none.
     static func make(format: String, name: String, markdown: String) -> Result<(name: String, data: Data), DocumentError> {

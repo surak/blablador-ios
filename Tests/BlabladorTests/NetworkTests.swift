@@ -197,6 +197,7 @@ final class PythonTests: XCTestCase {
         buf = io.BytesIO(); fig.savefig(buf, format="png"); plt.close(fig); buf.seek(0)
         s = prs.slides.add_slide(prs.slide_layouts[5])
         s.shapes.add_picture(buf, Inches(1), Inches(1.5), width=Inches(8))
+        s.notes_slide.notes_text_frame.text = "Speaker notes"
         prs.save("parabolic.pptx")
         print(len(prs.slides))
         """)
@@ -205,7 +206,12 @@ final class PythonTests: XCTestCase {
         XCTAssertEqual(deck.files.map(\.name), ["parabolic.pptx"])
         XCTAssertTrue(deck.files.first?.data.starts(with: [0x50, 0x4B]) == true)
         XCTAssertGreaterThan(deck.files.first?.data.count ?? 0, 20_000)
+        // Speaker notes need their master listed in presentation.xml, or Keynote won't open the file.
+        let deckXML = try XCTUnwrap(deck.files.first.flatMap { ZipReader.entries($0.data).first { $0.name == "ppt/presentation.xml" }.flatMap(ZipReader.read) })
+        XCTAssertTrue(String(decoding: deckXML, as: UTF8.self).contains("notesMasterIdLst"))
         // The next run doesn't hand the same file back.
+        let elsewhere = try await PythonRunner.shared.run("import os\nos.makedirs('/mnt/data', exist_ok=True)\nopen('/mnt/data/table.csv', 'w').write('a,b\\n1,2\\n')\nopen('/tmp/tmp_scratch.csv', 'w').write('x')")
+        XCTAssertEqual(elsewhere.files.map(\.name), ["table.csv"])
         let next = try await PythonRunner.shared.run("1")
         XCTAssertTrue(next.files.isEmpty)
 
@@ -238,5 +244,33 @@ final class PythonTests: XCTestCase {
 
         let after = try await PythonRunner.shared.run("2 + 2")
         XCTAssertEqual(after.value, "4")
+    }
+}
+
+/// Which part of the lecture script that hung the Mac app is slow in Pyodide (BLABLADOR_PROBE=path).
+@MainActor
+final class PythonProbeTests: XCTestCase {
+    func testProbeScript() async throws {
+        guard let path = ProcessInfo.processInfo.environment["BLABLADOR_PROBE"] else { throw XCTSkip("probe") }
+        PythonRunner.timeout = .seconds(240)
+        PythonRunner.timeout = .seconds(120)
+        let script = try String(contentsOfFile: path)
+        let header = script.components(separatedBy: "\n").prefix(28).joined(separator: "\n")
+        let base = script.components(separatedBy: "FIG = {")[0]
+        let steps = [
+            ("whole script", script + "\nprs.save('lecture.pptx')\nprint(len(prs.slides), 'slides')"),
+        ] + [String]().map { ($0, script.components(separatedBy: "FIG = {")[0] + "\n_b, _r = \($0)()\nprint(round(_r, 2))") }
+        var lines: [String] = []
+        for (name, code) in steps {
+            let started = Date()
+            do {
+                let r = try await PythonRunner.shared.run(code)
+                lines.append("\(name): \(String(format: "%.1f", Date().timeIntervalSince(started))) s \(r.output.prefix(80)) \(r.error?.suffix(200) ?? "")")
+            } catch {
+                lines.append("\(name): \(error.localizedDescription) after \(String(format: "%.1f", Date().timeIntervalSince(started))) s")
+            }
+        }
+        let result = PythonRunner.Result(output: lines.joined(separator: "\n"))
+        print("PROBE OUT:", result.output, result.error ?? "")
     }
 }

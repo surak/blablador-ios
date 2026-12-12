@@ -184,7 +184,8 @@ final class ChatStore: ObservableObject {
 
     /// Tool rounds per reply; a reply with a plan may take more.
     private static let maxToolRounds = 8
-    private static let maxPlanRounds = 25
+    /// A designed deck with a dozen figures takes 30–40 runs of Python with the fixes; 25 ended it half made.
+    private static let maxPlanRounds = 60
 
     /// Runs the work of a reply for a chat. On iOS it asks for time to finish when the app goes to the background.
     private func start(_ chat: UUID?, _ work: @escaping @MainActor () async -> Void) {
@@ -1145,12 +1146,14 @@ final class ChatStore: ObservableObject {
         }
         do {
             let result = try await PythonRunner.shared.run(code, files: files)
-            let names = result.images.map(ImageStore.save)
+            // A run that failed leaves half-drawn figures; only a successful run's are shown.
+            let names = result.error == nil ? result.images.map(ImageStore.save) : []
             let saved = result.files.map { file in
                 let name = DataFiles.safeName(file.name)
                 return DataFiles.store(file.data, name: name, description: "File made by Python: \(name)")
             }
-            updateMessage(replyID) { $0.images += names; $0.documents += saved }
+            updateMessage(replyID) { $0.images += names }
+            attach(saved, to: replyID)
             var output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             if let value = result.value, !value.isEmpty, value != "None" { output += (output.isEmpty ? "" : "\n") + "Result: " + value }
             if let error = result.error { output += (output.isEmpty ? "" : "\n") + error }
@@ -1164,6 +1167,20 @@ final class ChatStore: ObservableObject {
             finish(.failed, error.localizedDescription)
             return ("Python failed: \(error.localizedDescription)", .failed)
         }
+    }
+
+    /// Puts files on a reply; a corrected version replaces the earlier one of the same name.
+    private func attach(_ documents: [DocumentAttachment], to replyID: UUID) {
+        guard !documents.isEmpty else { return }
+        for document in documents { AppLog.files.info("handed to the user: \(document.name, privacy: .public)") }
+        let names = Set(documents.map(\.name))
+        var replaced: [String] = []
+        updateMessage(replyID) { message in
+            replaced = message.documents.filter { names.contains($0.name) }.compactMap(\.dataFile)
+            message.documents.removeAll { names.contains($0.name) }
+            message.documents += documents
+        }
+        DataFiles.delete(replaced)
     }
 
     /// Runs a tool of a connected MCP server after the user's OK, recording it as a step.
@@ -1282,7 +1299,7 @@ final class ChatStore: ObservableObject {
             system += WebSearch.systemPrompt
         }
         system += " " + DocumentTools.systemPrompt
-        if usePython { system += " " + PythonRunner.systemPrompt }
+        if usePython { system += " " + PythonRunner.systemPrompt + " " + DocumentTools.pythonPrompt }
         if useImages {
             system += " You can create images with generate_image and modify the latest image in the chat with edit_image. Never describe an image as created unless the tool succeeded."
         }
@@ -1706,6 +1723,7 @@ final class ChatStore: ObservableObject {
             let maxRounds = max(workspace == nil ? Self.maxToolRounds : AgentTools.maxRounds, hasPlan ? Self.maxPlanRounds : 0, goalActive ? GoalTools.maxRounds : 0)
             // A spoken conversation can't wait for long research.
             let isFinalRound = round >= (voiceConversation ? min(maxRounds, 3) : maxRounds)
+            AppLog.model.info("round \(round + 1) of \(maxRounds) on \(model, privacy: .public)\(isFinalRound ? " (final: tools off)" : "", privacy: .public)")
             round += 1
             if isFinalRound {
                 // Keep the tools declared (removing them makes DeepSeek print raw tool markup),
@@ -1894,6 +1912,21 @@ final class ChatStore: ObservableObject {
 
     /// Runs one tool call after checking its permission, and returns what goes back to the model.
     private func execute(_ name: String, _ arguments: [String: Any], replyID: UUID, chatID: UUID, workspace: URL?, mcp: [MCPTool], outsideContent: inout Bool) async -> (String, AgentStep.State) {
+        let started = Date()
+        let shown = (try? JSONSerialization.data(withJSONObject: arguments)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+        AppLog.tools.info("\(name, privacy: .public) started, \(shown.count) characters of arguments")
+        AppLog.tools.debug("\(name, privacy: .public) arguments: \(shown.prefix(4000), privacy: .private)")
+        let (output, state) = await executeTool(name, arguments, replyID: replyID, chatID: chatID, workspace: workspace, mcp: mcp, outsideContent: &outsideContent)
+        let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
+        if state == .failed {
+            AppLog.tools.error("\(name, privacy: .public) failed after \(seconds, privacy: .public) s: \(output.suffix(600), privacy: .public)")
+        } else {
+            AppLog.tools.info("\(name, privacy: .public) \(String(describing: state), privacy: .public) after \(seconds, privacy: .public) s, \(output.count) characters back")
+        }
+        return (output, state)
+    }
+
+    private func executeTool(_ name: String, _ arguments: [String: Any], replyID: UUID, chatID: UUID, workspace: URL?, mcp: [MCPTool], outsideContent: inout Bool) async -> (String, AgentStep.State) {
         let query = arguments["query"] as? String ?? ""
         let prompt = arguments["prompt"] as? String ?? ""
         let script = arguments["script"] as? String ?? ""
@@ -2038,14 +2071,7 @@ final class ChatStore: ObservableObject {
             switch DocumentTools.make(format: format, name: arguments["name"] as? String ?? "", markdown: arguments["markdown"] as? String ?? "") {
             case let .success(file):
                 let document = DataFiles.store(file.data, name: file.name, description: "File made for the user: \(file.name)")
-                // A corrected version replaces the earlier one of the same name on this reply.
-                var replaced: [String] = []
-                updateMessage(replyID) { message in
-                    replaced = message.documents.filter { $0.name == file.name }.compactMap(\.dataFile)
-                    message.documents.removeAll { $0.name == file.name }
-                    message.documents.append(document)
-                }
-                DataFiles.delete(replaced)
+                attach([document], to: replyID)
                 return ("\(file.name) is attached to your answer for the user to open or save. Tell them what is in it; don't include a path or link.", .done)
             case let .failure(error):
                 return ("The file was not made: \(error.message)", .failed)

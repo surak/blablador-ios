@@ -8,7 +8,9 @@ import WebKit
 @MainActor
 final class PythonRunner: NSObject, WKNavigationDelegate {
     static let shared = PythonRunner()
-    static let pyodideURL = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/"
+    /// 0.26 and 0.27 hang forever on any dashed or dotted matplotlib line in WebKit (a lecture plot with the exact
+    /// solution dashed spun the Mac at 100% CPU); 0.28.3 and 0.29.0 draw it at once.
+    static let pyodideURL = "https://cdn.jsdelivr.net/pyodide/v0.29.0/full/"
     /// Longest run, including the first download of Pyodide and packages.
     static var timeout: Duration = .seconds(600)
 
@@ -46,7 +48,7 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
         ]
     ]
 
-    static let systemPrompt = "You can run Python with run_python for calculations, data analysis and plots; use it instead of computing by hand. Files the user attached are in /data: data files (CSV, Excel, JSON…) as they are, PDFs and other documents as .txt text. Figures you create with matplotlib are shown to the user automatically, so don't save them to files or include image links. Files you save (CSV, PDF, or a PowerPoint, Word or Excel file only when save_document cannot do it) in the current folder or /out are given to the user as attachments, so say their name rather than a path; python-pptx, python-docx, openpyxl and xlsxwriter are installed when imported. There is no internet access from the code except sites that allow it."
+    static let systemPrompt = "You can run Python with run_python for calculations, data analysis and plots; use it instead of computing by hand. Files the user attached are in /data: data files (CSV, Excel, JSON…) as they are, PDFs and other documents as .txt text. Figures you create with matplotlib are shown to the user automatically, so don't save them to files or include image links. Documents you save (PowerPoint, Word, Excel, PDF, CSV…) in the current folder or /out are given to the user as attachments, so say their name rather than a path; files stay in the folder for later runs in this session but variables don't; python-pptx, python-docx, openpyxl and xlsxwriter are installed when imported. There is no internet access from the code except sites that allow it."
 
     private var webView: WKWebView?
     private var ready = false
@@ -63,6 +65,9 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
         let encoded = files.mapValues { $0.base64EncodedString() }
         runID += 1
         let id = runID
+        let started = Date()
+        AppLog.python.info("run \(id) started: \(code.count) characters, \(files.count) input files, Pyodide process \(self.processIdentifier ?? 0)")
+        AppLog.python.debug("run \(id) code: \(code.prefix(8000), privacy: .private)")
         var stop: (@MainActor () -> Void)?
         return try await withTaskCancellationHandler {
           try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Result, Error>) in
@@ -70,13 +75,21 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
             let finish: @MainActor (Swift.Result<Result, Error>) -> Void = { outcome in
                 guard !settled else { return }
                 settled = true
+                let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
+                switch outcome {
+                case let .success(result):
+                    AppLog.python.info("run \(id) finished in \(seconds, privacy: .public) s: \(result.output.count) characters out, \(result.images.count) figures, files \(result.files.map(\.name).joined(separator: ", "), privacy: .public)")
+                    if let error = result.error { AppLog.python.error("run \(id) raised: \(error.suffix(800), privacy: .public)") }
+                case let .failure(error):
+                    AppLog.python.error("run \(id) ended after \(seconds, privacy: .public) s: \(error.localizedDescription, privacy: .public)")
+                }
                 continuation.resume(with: outcome)
             }
             let timer = Task { @MainActor [weak self] in
                 try? await Task.sleep(for: Self.timeout)
                 guard !Task.isCancelled else { return }
-                if self?.runID == id { self?.kill() }
                 finish(.failure(RunnerError.timedOut))
+                if self?.runID == id { self?.kill() }
             }
             webView.callAsyncJavaScript("return await runPython(code, files);",
                                         arguments: ["code": code, "files": encoded],
@@ -126,6 +139,7 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
     /// Stops a runaway page for good: its JavaScript thread is busy, so neither navigating away nor dropping the
     /// view stops it promptly; the WebContent process has to go.
     private func kill() {
+        AppLog.python.error("killing the Pyodide process \(self.processIdentifier ?? 0)")
         if let webView {
             webView.navigationDelegate = nil
 #if os(macOS)
@@ -201,6 +215,27 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
     <script src="\(pyodideURL)pyodide.js"></script>
     </head><body><script>
     let pyodideReady = null;
+    const handedBack = {};
+    // python-pptx adds a notes master for speaker notes but never lists it in presentation.xml; PowerPoint shrugs,
+    // Keynote calls the whole file invalid. Saving adds the missing <p:notesMasterIdLst>.
+    const pptxFix = `
+    import pptx.presentation
+    if not getattr(pptx.presentation.Presentation, "_blablador_fixed", False):
+        from pptx.oxml.ns import qn
+        from lxml import etree
+        _save = pptx.presentation.Presentation.save
+        def _fixed_save(self, file):
+            pres = self.part._element
+            if pres.find(qn("p:notesMasterIdLst")) is None:
+                rid = next((r.rId for r in self.part.rels.values() if r.reltype.endswith("/notesMaster")), None)
+                if rid:
+                    lst = etree.Element(qn("p:notesMasterIdLst"))
+                    etree.SubElement(lst, qn("p:notesMasterId"), {qn("r:id"): rid})
+                    pres.find(qn("p:sldMasterIdLst")).addnext(lst)
+            return _save(self, file)
+        pptx.presentation.Presentation.save = _fixed_save
+        pptx.presentation.Presentation._blablador_fixed = True
+    `;
     function boot() {
       if (!pyodideReady) {
         pyodideReady = loadPyodide({ indexURL: '\(pyodideURL)' }).then(py => {
@@ -223,19 +258,23 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
       }
       let error = null, result = null, images = [], saved = [];
       try { py.FS.mkdirTree('/out'); } catch (e) {}
+      // Where models save: the current folder, /out, /tmp, /mnt/data (and one level of folders below them).
       const listing = () => {
         const found = {};
-        for (const dir of [py.FS.cwd(), '/out']) {
+        const walk = (dir, depth) => {
           let names = [];
-          try { names = py.FS.readdir(dir); } catch (e) {}
+          try { names = py.FS.readdir(dir); } catch (e) { return; }
           for (const name of names) {
+            if (name === '.' || name === '..') continue;
             const path = dir.replace(/\\/$/, '') + '/' + name;
             try {
               const stat = py.FS.stat(path);
               if (py.FS.isFile(stat.mode)) found[path] = stat.mtime.getTime() + ':' + stat.size;
+              else if (py.FS.isDir(stat.mode) && depth > 0) walk(path, depth - 1);
             } catch (e) {}
           }
-        }
+        };
+        for (const dir of new Set([py.FS.cwd(), '/out', '/tmp', '/mnt/data'])) walk(dir, 1);
         return found;
       };
       const before = listing();
@@ -252,6 +291,8 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
           await py.loadPackage('micropip', { messageCallback: () => {} });
           await py.pyimport('micropip').install(py.toPy(wanted));
         }
+        out = ''; // installing prints "Loading …" lines that aren't the code's output
+        if (wanted.includes('python-pptx')) py.runPython(pptxFix);
         const value = await py.runPythonAsync(code, { globals });
         if (value !== undefined && value !== null) {
           result = String(value);
@@ -278,11 +319,15 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
         figures.destroy();
       } catch (e) {}
       globals.destroy();
+      // Files stay for later runs (a model often writes a helper module or figures first); documents that are new or
+      // changed since they were last handed back go to the user. Scratch images and code stay behind.
       const after = listing();
       let total = 0;
       for (const [path, stamp] of Object.entries(after)) {
-        // Documents only: scratch images and test files a model writes while trying things stay behind.
-        if (before[path] === stamp || saved.length >= 10 || !/\\.(pptx|docx|xlsx|pdf|csv|tsv|json|txt|md|html|zip|svg|ply|stl|obj)$/i.test(path)) { try { py.FS.unlink(path); } catch (e) {} continue; }
+        if (before[path] === stamp || handedBack[path] === stamp || saved.length >= 10) continue;
+        if (!/\\.(pptx|docx|xlsx|pdf|csv|tsv|zip|svg|ply|stl|obj)$/i.test(path)) continue;
+        // A model checking its work saves tmp.pptx or test.pptx first; those aren't for the user.
+        if (/^(tmp|temp|test|scratch|draft|_)/i.test(path.split('/').pop())) continue;
         try {
           const bytes = py.FS.readFile(path);
           if (bytes.length > 50 * 1024 * 1024 || total + bytes.length > 100 * 1024 * 1024) continue;
@@ -290,8 +335,8 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
           let binary = '';
           for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
           saved.push({ name: path.split('/').pop(), data: btoa(binary) });
+          handedBack[path] = stamp;
         } catch (e) {}
-        try { py.FS.unlink(path); } catch (e) {}
       }
       return JSON.stringify({ out, error, result, images, files: saved });
     }

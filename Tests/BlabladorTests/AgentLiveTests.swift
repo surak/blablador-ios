@@ -81,11 +81,10 @@ final class AgentLiveTests: XCTestCase {
         store.apiKey = token
         store.selectedModel = "deepseek-v4.1-flash-at-hzdr"
         store.pythonEnabled = true
-        PythonRunner.timeout = .seconds(120)
         store.newChat()
         store.send("make ppt presentation for school lecture about parabolic equations")
         let chat = try XCTUnwrap(store.currentID)
-        let deadline = Date().addingTimeInterval(900)
+        let deadline = Date().addingTimeInterval(1500)
         while store.isBusy, Date() < deadline { try await Task.sleep(for: .seconds(1)) }
         XCTAssertFalse(store.isBusy, "still working after 15 minutes")
         let conversation = try XCTUnwrap(store.conversations.first { $0.id == chat })
@@ -94,14 +93,60 @@ final class AgentLiveTests: XCTestCase {
         print("TRACE:", reply.trace.map { TraceLine.summary($0) } ?? "none", reply.trace?.calls.map(\.tool) ?? [])
         for step in reply.steps { print("STEP:", step.state, step.state == .failed ? step.detail.replacingOccurrences(of: "\n", with: " ⏎ ") : String(step.detail.suffix(300))) }
         print("FILES:", reply.documents.map(\.name))
+        for step in reply.steps { for line in step.detail.split(separator: "\n") where line.contains(".save(") { print("SAVE:", line) } }
+        XCTAssertFalse(reply.documents.contains { $0.name.lowercased().hasPrefix("tmp") || $0.name.lowercased().hasPrefix("test") })
         let deck = try XCTUnwrap(reply.documents.first { $0.name.lowercased().hasSuffix(".pptx") }, "no .pptx on the reply")
         let data = try XCTUnwrap(deck.dataFile.flatMap(DataFiles.data(for:)))
         XCTAssertTrue(data.starts(with: [0x50, 0x4B]))
+        // A real deck has figures (pictures under ppt/media/), not just bullet slides.
+        XCTAssertTrue(data.range(of: Data("ppt/media/".utf8)) != nil, "the deck has no figures")
+        XCTAssertTrue(reply.trace?.calls.contains { $0.tool == "run_python" } == true)
         if let url = DataFiles.namedCopy(of: deck) {
-            let kept = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(deck.name)
+            let kept = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Desktop/lixo/4/live-" + deck.name)
             try? FileManager.default.removeItem(at: kept)
             try FileManager.default.copyItem(at: url, to: kept)
             print("DECK SAVED:", kept.path)
+        }
+        store.delete(conversation)
+    }
+
+    /// Word and Excel the same way: a real file with figures or a chart on the reply, no scratch files.
+    func testWordReportComesBack() async throws {
+        try await officeFile("write a word document with a two page report on the heat equation for students, with figures", ext: "docx", media: "word/media/")
+    }
+
+    func testExcelWorkbookComesBack() async throws {
+        try await officeFile("make an excel workbook that solves the 1D heat equation with finite differences, with a table of the solution and a chart", ext: "xlsx", media: "xl/")
+    }
+
+    private func officeFile(_ prompt: String, ext: String, media: String) async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["BLABLADOR_NETWORK_TESTS"] == "1", let token = environment["HELMHOLTZ_BLABLADOR_TOKEN"] else { throw XCTSkip("network") }
+        let store = ChatStore()
+        store.apiKey = token
+        store.selectedModel = "deepseek-v4.1-flash-at-hzdr"
+        store.pythonEnabled = true
+        store.newChat()
+        store.send(prompt)
+        let chat = try XCTUnwrap(store.currentID)
+        let deadline = Date().addingTimeInterval(1200)
+        while store.isBusy, Date() < deadline { try await Task.sleep(for: .seconds(1)) }
+        XCTAssertFalse(store.isBusy)
+        let conversation = try XCTUnwrap(store.conversations.first { $0.id == chat })
+        let reply = try XCTUnwrap(conversation.messages.last)
+        print("REPLY:", reply.content.prefix(600))
+        print("TRACE:", reply.trace.map { TraceLine.summary($0) } ?? "none")
+        print("FILES:", reply.documents.map(\.name))
+        let file = try XCTUnwrap(reply.documents.first { $0.name.lowercased().hasSuffix("." + ext) }, "no .\(ext) on the reply")
+        let data = try XCTUnwrap(file.dataFile.flatMap(DataFiles.data(for:)))
+        XCTAssertTrue(data.starts(with: [0x50, 0x4B]))
+        if ext == "docx" { XCTAssertTrue(data.range(of: Data(media.utf8)) != nil, "no figures") }
+        if ext == "xlsx" { XCTAssertTrue(data.range(of: Data("xl/charts/".utf8)) != nil, "no chart") }
+        if let url = DataFiles.namedCopy(of: file) {
+            let kept = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Desktop/lixo/4/live-" + file.name)
+            try? FileManager.default.removeItem(at: kept)
+            try FileManager.default.copyItem(at: url, to: kept)
+            print("FILE SAVED:", kept.path)
         }
         store.delete(conversation)
     }

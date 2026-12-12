@@ -53,6 +53,7 @@
 		9B2A76A6E3E0A1B2000009A2 /* KeyHandoff.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B2000009A1 /* KeyHandoff.swift */; };
 		9B2A76A6E3E0A1B20000048B /* Goals.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B20000048A /* Goals.swift */; };
 		9B2A76A6E3E0A1B2000004C1 /* Aside.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B2000004C2 /* Aside.swift */; };
+		AA10C0DE00000000000001A1 /* AppLog.swift in Sources */ = {isa = PBXBuildFile; fileRef = AA10C0DE00000000000001A2 /* AppLog.swift */; };
 		9B2A76A6E3E0A1B20000049B /* VoiceConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B20000049A /* VoiceConversation.swift */; };
 		9B2A76A6E3E0A1B2000004AB /* AgentChanges.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B2000004AA /* AgentChanges.swift */; };
 		9B2A76A6E3E0A1B20000046B /* GoogleDocs.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9B2A76A6E3E0A1B20000046A /* GoogleDocs.swift */; };
@@ -144,6 +145,7 @@
 		9B2A76A6E3E0A1B2000009A1 /* KeyHandoff.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = KeyHandoff.swift; sourceTree = "<group>"; };
 		9B2A76A6E3E0A1B20000048A /* Goals.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Goals.swift; sourceTree = "<group>"; };
 		9B2A76A6E3E0A1B2000004C2 /* Aside.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Aside.swift; sourceTree = "<group>"; };
+		AA10C0DE00000000000001A2 /* AppLog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppLog.swift; sourceTree = "<group>"; };
 		9B2A76A6E3E0A1B20000049A /* VoiceConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VoiceConversation.swift; sourceTree = "<group>"; };
 		9B2A76A6E3E0A1B2000004AA /* AgentChanges.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AgentChanges.swift; sourceTree = "<group>"; };
 		9B2A76A6E3E0A1B20000046A /* GoogleDocs.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GoogleDocs.swift; sourceTree = "<group>"; };
@@ -236,6 +238,7 @@
 				9B2A76A6E3E0A1B20000048A /* Goals.swift */,
 				9B2A76A6E3E0A1B2000009A1 /* KeyHandoff.swift */,
 				9B2A76A6E3E0A1B2000004C2 /* Aside.swift */,
+				AA10C0DE00000000000001A2 /* AppLog.swift */,
 				9B2A76A6E3E0A1B20000049A /* VoiceConversation.swift */,
 				9B2A76A6E3E0A1B2000004AA /* AgentChanges.swift */,
 				9B2A76A6E3E0A1B20000046A /* GoogleDocs.swift */,
@@ -421,6 +424,7 @@
 				9B2A76A6E3E0A1B20000048B /* Goals.swift in Sources */,
 				9B2A76A6E3E0A1B2000009A2 /* KeyHandoff.swift in Sources */,
 				9B2A76A6E3E0A1B2000004C1 /* Aside.swift in Sources */,
+				AA10C0DE00000000000001A1 /* AppLog.swift in Sources */,
 				9B2A76A6E3E0A1B20000049B /* VoiceConversation.swift in Sources */,
 				9B2A76A6E3E0A1B2000004AB /* AgentChanges.swift in Sources */,
 				9B2A76A6E3E0A1B20000046B /* GoogleDocs.swift in Sources */,
