@@ -183,5 +183,27 @@ final class PythonTests: XCTestCase {
 
         let failing = try await PythonRunner.shared.run("1 / 0")
         XCTAssertTrue(failing.error?.contains("ZeroDivisionError") == true)
+
+        // A runaway loop is stopped at the timeout (it used to keep the reply and a WebContent process going
+        // forever), and Python works again afterwards.
+        let saved = PythonRunner.timeout
+        PythonRunner.timeout = .seconds(5)
+        let started = Date()
+        do {
+            _ = try await PythonRunner.shared.run("while True: pass")
+            XCTFail("an endless loop returned")
+        } catch PythonRunner.RunnerError.timedOut {}
+        XCTAssertLessThan(Date().timeIntervalSince(started), 15)
+        PythonRunner.timeout = saved
+        // Stopping the reply stops long code at once.
+        let long = Task { try await PythonRunner.shared.run("while True: pass") }
+        try await Task.sleep(for: .seconds(2))
+        let stopped = Date()
+        long.cancel()
+        do { _ = try await long.value; XCTFail("cancelled code returned") } catch is CancellationError {}
+        XCTAssertLessThan(Date().timeIntervalSince(stopped), 3)
+
+        let after = try await PythonRunner.shared.run("2 + 2")
+        XCTAssertEqual(after.value, "4")
     }
 }

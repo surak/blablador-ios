@@ -10,7 +10,7 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
     static let shared = PythonRunner()
     static let pyodideURL = "https://cdn.jsdelivr.net/pyodide/v0.26.4/full/"
     /// Longest run, including the first download of Pyodide and packages.
-    static let timeout: Duration = .seconds(180)
+    static var timeout: Duration = .seconds(600)
 
     struct Result {
         var output = ""
@@ -23,7 +23,7 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
         case timedOut, failed(String)
         var errorDescription: String? {
             switch self {
-            case .timedOut: "The code ran longer than 3 minutes and was stopped."
+            case .timedOut: "The code ran longer than 10 minutes and was stopped."
             case let .failed(message): message
             }
         }
@@ -51,38 +51,73 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
     private var readyWaiters: [CheckedContinuation<Void, Error>] = []
 
     /// Runs code with the given files placed in /data.
+    ///
+    /// The timeout must not wait for the code: a task group waits for every child before it returns, and
+    /// `callAsyncJavaScript` never returns while Python spins, so a runaway loop used to hold the reply open
+    /// forever and keep the web view (and its WebContent process, at 100% CPU) alive. Instead the run and the
+    /// timer race for one continuation, and on timeout the page's process is killed.
     func run(_ code: String, files: [String: Data] = [:]) async throws -> Result {
-        try await withThrowingTaskGroup(of: Result.self) { group in
-            group.addTask { try await self.execute(code, files: files) }
-            group.addTask {
-                try await Task.sleep(for: Self.timeout)
-                throw RunnerError.timedOut
+        let webView = try await loadedWebView()
+        let encoded = files.mapValues { $0.base64EncodedString() }
+        runID += 1
+        let id = runID
+        var stop: (@MainActor () -> Void)?
+        return try await withTaskCancellationHandler {
+          try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Result, Error>) in
+            var settled = false
+            let finish: @MainActor (Swift.Result<Result, Error>) -> Void = { outcome in
+                guard !settled else { return }
+                settled = true
+                continuation.resume(with: outcome)
             }
-            defer { group.cancelAll() }
-            do {
-                return try await group.next()!
-            } catch RunnerError.timedOut {
-                // A runaway loop blocks the page; start over with a fresh one next time.
-                reset()
-                throw RunnerError.timedOut
+            let timer = Task { @MainActor [weak self] in
+                try? await Task.sleep(for: Self.timeout)
+                guard !Task.isCancelled else { return }
+                if self?.runID == id { self?.kill() }
+                finish(.failure(RunnerError.timedOut))
             }
+            webView.callAsyncJavaScript("return await runPython(code, files);",
+                                        arguments: ["code": code, "files": encoded],
+                                        in: nil, in: .page) { outcome in
+                timer.cancel()
+                finish(outcome.flatMap(Self.parse))
+            }
+            // Stopping the reply stops the code too, however long it was allowed to run.
+            stop = { [weak self] in
+                timer.cancel()
+                if self?.runID == id { self?.kill() }
+                finish(.failure(CancellationError()))
+            }
+            if Task.isCancelled { stop?() }
+          }
+        } onCancel: {
+            Task { @MainActor in stop?() }
         }
     }
 
-    private func execute(_ code: String, files: [String: Data]) async throws -> Result {
-        let webView = try await loadedWebView()
-        let encoded = files.mapValues { $0.base64EncodedString() }
-        let raw = try await webView.callAsyncJavaScript("return await runPython(code, files);",
-                                                        arguments: ["code": code, "files": encoded], contentWorld: .page)
+    private nonisolated static func parse(_ raw: Any?) -> Swift.Result<Result, Error> {
         guard let json = raw as? String, let object = try? JSONSerialization.jsonObject(with: Data(json.utf8)) as? [String: Any] else {
-            throw RunnerError.failed("Python returned no result.")
+            return .failure(RunnerError.failed("Python returned no result."))
         }
         var result = Result()
         result.output = object["out"] as? String ?? ""
         result.value = object["result"] as? String
         result.error = object["error"] as? String
         result.images = (object["images"] as? [String] ?? []).compactMap { Data(base64Encoded: $0) }
-        return result
+        return .success(result)
+    }
+
+    private var runID = 0
+
+    /// Stops a runaway page for good: its JavaScript thread is busy, so neither navigating away nor dropping the
+    /// view stops it promptly; the WebContent process has to go.
+    private func kill() {
+        if let webView {
+            webView.navigationDelegate = nil
+            let selector = NSSelectorFromString("_killWebContentProcess")
+            if webView.responds(to: selector) { webView.perform(selector) }
+        }
+        reset()
     }
 
     private func loadedWebView() async throws -> WKWebView {
@@ -103,6 +138,13 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
 #endif
             self.webView = webView
             webView.loadHTMLString(Self.page, baseURL: URL(string: "https://blablador.local/"))
+            Task { @MainActor [weak self, weak webView] in
+                try? await Task.sleep(for: Self.timeout)
+                guard let self, let webView, self.webView === webView, !self.ready else { return }
+                self.kill()
+                self.readyWaiters.forEach { $0.resume(throwing: RunnerError.timedOut) }
+                self.readyWaiters = []
+            }
         }
         try await withCheckedThrowingContinuation { readyWaiters.append($0) }
         guard let webView else { throw RunnerError.failed("Python could not start.") }
@@ -130,7 +172,9 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
         readyWaiters = []
     }
 
-    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) { reset() }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        fail(RunnerError.failed("Python stopped unexpectedly."))
+    }
 
     private static let page = """
     <!doctype html><html><head><meta charset="utf-8">
