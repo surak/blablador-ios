@@ -1146,11 +1146,16 @@ final class ChatStore: ObservableObject {
         do {
             let result = try await PythonRunner.shared.run(code, files: files)
             let names = result.images.map(ImageStore.save)
-            updateMessage(replyID) { $0.images += names }
+            let saved = result.files.map { file in
+                let name = DataFiles.safeName(file.name)
+                return DataFiles.store(file.data, name: name, description: "File made by Python: \(name)")
+            }
+            updateMessage(replyID) { $0.images += names; $0.documents += saved }
             var output = result.output.trimmingCharacters(in: .whitespacesAndNewlines)
             if let value = result.value, !value.isEmpty, value != "None" { output += (output.isEmpty ? "" : "\n") + "Result: " + value }
             if let error = result.error { output += (output.isEmpty ? "" : "\n") + error }
             if !names.isEmpty { output += "\n[\(names.count) figure(s) shown to the user]" }
+            if !saved.isEmpty { output += "\n[File(s) given to the user as attachments: \(saved.map(\.name).joined(separator: ", "))]" }
             output = output.trimmingCharacters(in: .whitespacesAndNewlines)
             let state: AgentStep.State = result.error == nil ? .done : .failed
             finish(state, output.isEmpty ? "(No output)" : output)
@@ -1276,6 +1281,7 @@ final class ChatStore: ObservableObject {
         if useWeb {
             system += WebSearch.systemPrompt
         }
+        system += " " + DocumentTools.systemPrompt
         if usePython { system += " " + PythonRunner.systemPrompt }
         if useImages {
             system += " You can create images with generate_image and modify the latest image in the chat with edit_image. Never describe an image as created unless the tool succeeded."
@@ -1343,6 +1349,7 @@ final class ChatStore: ObservableObject {
         if memory.enabled, !conversation.isEphemeral { tools += [MemoryTools.remember, MemoryTools.forget] }
         // A disappearing chat can't quote other chats, so it doesn't search them.
         tools += conversation.isEphemeral ? [SkillTools.suggest, PlanTools.tool, TaskScheduler.tool] : [ChatSearch.tool, SkillTools.suggest, PlanTools.tool, TaskScheduler.tool]
+        tools.append(DocumentTools.tool)
         if usePython { tools.append(PythonRunner.tool) }
         if useDevice { tools += DeviceTools.definitions }
         if useSystem { tools += SystemActions.definitions }
@@ -2025,6 +2032,23 @@ final class ChatStore: ObservableObject {
                     : "\(images.count) pictures are shown to the user: " + images.map(\.title).joined(separator: "; ") + ". Don't include image links in your answer.", .done)
             } catch {
                 return ("Image search failed: \(error.localizedDescription)", .failed)
+            }
+        } else if name == "save_document" {
+            let format = arguments["format"] as? String ?? "pptx"
+            switch DocumentTools.make(format: format, name: arguments["name"] as? String ?? "", markdown: arguments["markdown"] as? String ?? "") {
+            case let .success(file):
+                let document = DataFiles.store(file.data, name: file.name, description: "File made for the user: \(file.name)")
+                // A corrected version replaces the earlier one of the same name on this reply.
+                var replaced: [String] = []
+                updateMessage(replyID) { message in
+                    replaced = message.documents.filter { $0.name == file.name }.compactMap(\.dataFile)
+                    message.documents.removeAll { $0.name == file.name }
+                    message.documents.append(document)
+                }
+                DataFiles.delete(replaced)
+                return ("\(file.name) is attached to your answer for the user to open or save. Tell them what is in it; don't include a path or link.", .done)
+            case let .failure(error):
+                return ("The file was not made: \(error.message)", .failed)
             }
         } else if name == "run_python", let code = arguments["code"] as? String, !code.isEmpty {
             outsideContent = true

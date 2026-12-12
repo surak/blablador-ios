@@ -286,7 +286,7 @@ enum EncryptedStorage {
         try? FileManager.default.removeItem(at: decryptedDirectory)
     }
 
-    private static var decryptedDirectory: URL {
+    static var decryptedDirectory: URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent("Decrypted", isDirectory: true)
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url

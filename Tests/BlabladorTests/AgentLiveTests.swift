@@ -72,4 +72,37 @@ final class AgentLiveTests: XCTestCase {
         XCTAssertFalse(reply.content.contains("CHECKED"))
         store.delete(conversation)
     }
+
+    /// The request that once spun forever on the Mac: the deck has to come back as a .pptx on the reply.
+    func testLecturePresentationComesBackAsPowerPoint() async throws {
+        let environment = ProcessInfo.processInfo.environment
+        guard environment["BLABLADOR_NETWORK_TESTS"] == "1", let token = environment["HELMHOLTZ_BLABLADOR_TOKEN"] else { throw XCTSkip("network") }
+        let store = ChatStore()
+        store.apiKey = token
+        store.selectedModel = "deepseek-v4.1-flash-at-hzdr"
+        store.pythonEnabled = true
+        PythonRunner.timeout = .seconds(120)
+        store.newChat()
+        store.send("make ppt presentation for school lecture about parabolic equations")
+        let chat = try XCTUnwrap(store.currentID)
+        let deadline = Date().addingTimeInterval(900)
+        while store.isBusy, Date() < deadline { try await Task.sleep(for: .seconds(1)) }
+        XCTAssertFalse(store.isBusy, "still working after 15 minutes")
+        let conversation = try XCTUnwrap(store.conversations.first { $0.id == chat })
+        let reply = try XCTUnwrap(conversation.messages.last)
+        print("REPLY:", reply.content.prefix(800))
+        print("TRACE:", reply.trace.map { TraceLine.summary($0) } ?? "none", reply.trace?.calls.map(\.tool) ?? [])
+        for step in reply.steps { print("STEP:", step.state, step.state == .failed ? step.detail.replacingOccurrences(of: "\n", with: " ⏎ ") : String(step.detail.suffix(300))) }
+        print("FILES:", reply.documents.map(\.name))
+        let deck = try XCTUnwrap(reply.documents.first { $0.name.lowercased().hasSuffix(".pptx") }, "no .pptx on the reply")
+        let data = try XCTUnwrap(deck.dataFile.flatMap(DataFiles.data(for:)))
+        XCTAssertTrue(data.starts(with: [0x50, 0x4B]))
+        if let url = DataFiles.namedCopy(of: deck) {
+            let kept = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent(deck.name)
+            try? FileManager.default.removeItem(at: kept)
+            try FileManager.default.copyItem(at: url, to: kept)
+            print("DECK SAVED:", kept.path)
+        }
+        store.delete(conversation)
+    }
 }

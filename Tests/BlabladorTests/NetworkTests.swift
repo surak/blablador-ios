@@ -181,6 +181,34 @@ final class PythonTests: XCTestCase {
         """)
         XCTAssertEqual(excel.output.trimmingCharacters(in: .whitespacesAndNewlines), "3", excel.error ?? "")
 
+        // A lecture deck: python-pptx comes from PyPI on first use, a figure goes in, the saved file comes back.
+        let deck = try await PythonRunner.shared.run("""
+        import io
+        import numpy as np
+        import matplotlib.pyplot as plt
+        from pptx import Presentation
+        from pptx.util import Inches
+        prs = Presentation()
+        s = prs.slides.add_slide(prs.slide_layouts[0])
+        s.shapes.title.text = "Parabolic equations"
+        fig, ax = plt.subplots()
+        x = np.linspace(0, 1, 100)
+        ax.plot(x, np.exp(-np.pi**2 * 0.1) * np.sin(np.pi * x))
+        buf = io.BytesIO(); fig.savefig(buf, format="png"); plt.close(fig); buf.seek(0)
+        s = prs.slides.add_slide(prs.slide_layouts[5])
+        s.shapes.add_picture(buf, Inches(1), Inches(1.5), width=Inches(8))
+        prs.save("parabolic.pptx")
+        print(len(prs.slides))
+        """)
+        XCTAssertNil(deck.error)
+        XCTAssertEqual(deck.output.trimmingCharacters(in: .whitespacesAndNewlines), "2")
+        XCTAssertEqual(deck.files.map(\.name), ["parabolic.pptx"])
+        XCTAssertTrue(deck.files.first?.data.starts(with: [0x50, 0x4B]) == true)
+        XCTAssertGreaterThan(deck.files.first?.data.count ?? 0, 20_000)
+        // The next run doesn't hand the same file back.
+        let next = try await PythonRunner.shared.run("1")
+        XCTAssertTrue(next.files.isEmpty)
+
         let failing = try await PythonRunner.shared.run("1 / 0")
         XCTAssertTrue(failing.error?.contains("ZeroDivisionError") == true)
 
@@ -189,11 +217,16 @@ final class PythonTests: XCTestCase {
         let saved = PythonRunner.timeout
         PythonRunner.timeout = .seconds(5)
         let started = Date()
+        _ = try await PythonRunner.shared.run("1")
+        let pid = PythonRunner.shared.processIdentifier
+        print("PID", pid as Any)
         do {
             _ = try await PythonRunner.shared.run("while True: pass")
             XCTFail("an endless loop returned")
         } catch PythonRunner.RunnerError.timedOut {}
         XCTAssertLessThan(Date().timeIntervalSince(started), 15)
+        try await Task.sleep(for: .seconds(1))
+        if let pid, pid > 0 { XCTAssertNotEqual(kill(pid, 0), 0, "the runaway WebContent process \(pid) is still alive") }
         PythonRunner.timeout = saved
         // Stopping the reply stops long code at once.
         let long = Task { try await PythonRunner.shared.run("while True: pass") }

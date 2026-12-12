@@ -188,4 +188,20 @@ final class VersionTests: XCTestCase {
         conversation.messages = edit([message(.user, "old"), message(.assistant, "old reply")], at: 0, to: "new", reply: "new reply")
         XCTAssertEqual(Set(conversation.allMessages.map(\.content)), ["old", "old reply", "new", "new reply"])
     }
+
+    func testFileNamesFromPythonHaveNoEmoji() {
+        XCTAssertEqual(DataFiles.safeName("📊 Parabolic Equations 🔥 Lecture.pptx"), "Parabolic Equations Lecture.pptx")
+        XCTAssertEqual(DataFiles.safeName("Wärmeleitung_v2.PPTX"), "Wärmeleitung_v2.pptx")
+        XCTAssertEqual(DataFiles.safeName("../../etc/passwd"), "etc passwd")
+        XCTAssertEqual(DataFiles.safeName("🎓.docx"), "file.docx")
+    }
+
+    func testSaveDocumentMakesOfficeFiles() throws {
+        let deck = try DocumentTools.make(format: "pptx", name: "📊 Parabolic equations", markdown: "# Heat equation\n- ∂u/∂t = α ∂²u/∂x²\n# Summary\n- Diffusion smooths").get()
+        XCTAssertEqual(deck.name, "Parabolic equations.pptx")
+        XCTAssertTrue(deck.data.starts(with: [0x50, 0x4B]))
+        XCTAssertEqual(try DocumentTools.make(format: "word", name: "", markdown: "# Notes\nText").get().name.hasSuffix(".docx"), true)
+        XCTAssertThrowsError(try DocumentTools.make(format: "xlsx", name: "x", markdown: "no table").get())
+        XCTAssertThrowsError(try DocumentTools.make(format: "pptx", name: "x", markdown: "  ").get())
+    }
 }

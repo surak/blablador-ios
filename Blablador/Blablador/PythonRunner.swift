@@ -17,13 +17,15 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
         var value: String?
         var error: String?
         var images: [Data] = []
+        /// Files the code saved (a .pptx, .docx, .xlsx, .csv…), by name, for the user.
+        var files: [(name: String, data: Data)] = []
     }
 
     enum RunnerError: LocalizedError {
         case timedOut, failed(String)
         var errorDescription: String? {
             switch self {
-            case .timedOut: "The code ran longer than 10 minutes and was stopped."
+            case .timedOut: "The code ran too long and was stopped. Try a simpler approach."
             case let .failed(message): message
             }
         }
@@ -44,7 +46,7 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
         ]
     ]
 
-    static let systemPrompt = "You can run Python with run_python for calculations, data analysis and plots; use it instead of computing by hand. Files the user attached are in /data: data files (CSV, Excel, JSON…) as they are, PDFs and other documents as .txt text. Figures you create with matplotlib are shown to the user automatically, so don't save them to files or include image links. There is no internet access from the code except sites that allow it."
+    static let systemPrompt = "You can run Python with run_python for calculations, data analysis and plots; use it instead of computing by hand. Files the user attached are in /data: data files (CSV, Excel, JSON…) as they are, PDFs and other documents as .txt text. Figures you create with matplotlib are shown to the user automatically, so don't save them to files or include image links. Files you save (CSV, PDF, or a PowerPoint, Word or Excel file only when save_document cannot do it) in the current folder or /out are given to the user as attachments, so say their name rather than a path; python-pptx, python-docx, openpyxl and xlsxwriter are installed when imported. There is no internet access from the code except sites that allow it."
 
     private var webView: WKWebView?
     private var ready = false
@@ -104,18 +106,36 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
         result.value = object["result"] as? String
         result.error = object["error"] as? String
         result.images = (object["images"] as? [String] ?? []).compactMap { Data(base64Encoded: $0) }
+        for file in object["files"] as? [[String: String]] ?? [] {
+            if let name = file["name"], let data = file["data"].flatMap({ Data(base64Encoded: $0) }) { result.files.append((name, data)) }
+        }
         return .success(result)
     }
 
     private var runID = 0
+
+    /// The WebContent process running Python now, for tests.
+    var processIdentifier: Int32? {
+        guard let webView else { return nil }
+        let selector = NSSelectorFromString("_webProcessIdentifier")
+        guard webView.responds(to: selector) else { return nil }
+        typealias Getter = @convention(c) (AnyObject, Selector) -> Int32
+        return unsafeBitCast(webView.method(for: selector), to: Getter.self)(webView, selector)
+    }
 
     /// Stops a runaway page for good: its JavaScript thread is busy, so neither navigating away nor dropping the
     /// view stops it promptly; the WebContent process has to go.
     private func kill() {
         if let webView {
             webView.navigationDelegate = nil
-            let selector = NSSelectorFromString("_killWebContentProcess")
+#if os(macOS)
+            // WebKit's own _killWebContentProcess leaves a busy process running (tested on macOS 27), and dropping
+            // the view doesn't end it either; the app isn't sandboxed, so it ends the process itself.
+            if let pid = processIdentifier, pid > 0 { Darwin.kill(pid, SIGKILL) }
+#else
+            let selector = NSSelectorFromString("_killWebContentProcessAndResetState")
             if webView.responds(to: selector) { webView.perform(selector) }
+#endif
         }
         reset()
     }
@@ -201,14 +221,36 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
       for (const [name, base64] of Object.entries(files || {})) {
         try { py.FS.writeFile('/data/' + name, Uint8Array.from(atob(base64), c => c.charCodeAt(0))); } catch (e) {}
       }
-      let error = null, result = null, images = [];
+      let error = null, result = null, images = [], saved = [];
+      try { py.FS.mkdirTree('/out'); } catch (e) {}
+      const listing = () => {
+        const found = {};
+        for (const dir of [py.FS.cwd(), '/out']) {
+          let names = [];
+          try { names = py.FS.readdir(dir); } catch (e) {}
+          for (const name of names) {
+            const path = dir.replace(/\\/$/, '') + '/' + name;
+            try {
+              const stat = py.FS.stat(path);
+              if (py.FS.isFile(stat.mode)) found[path] = stat.mtime.getTime() + ':' + stat.size;
+            } catch (e) {}
+          }
+        }
+        return found;
+      };
+      const before = listing();
       const globals = py.toPy({});
       try {
         await py.loadPackagesFromImports(code, { messageCallback: () => {} });
-        // Excel support isn't bundled with Pyodide; it comes from PyPI on first use.
-        if (/read_excel|to_excel|openpyxl|\\.xlsx/.test(code)) {
+        // Office formats aren't bundled with Pyodide; they come from PyPI on first use.
+        const wanted = [];
+        if (/read_excel|to_excel|openpyxl|\\.xlsx/.test(code)) wanted.push('openpyxl');
+        if (/^\\s*(from|import)\\s+pptx\\b/m.test(code)) wanted.push('python-pptx');
+        if (/^\\s*(from|import)\\s+docx\\b/m.test(code)) wanted.push('python-docx');
+        if (/^\\s*(from|import)\\s+xlsxwriter\\b/m.test(code)) wanted.push('xlsxwriter');
+        if (wanted.length) {
           await py.loadPackage('micropip', { messageCallback: () => {} });
-          await py.pyimport('micropip').install('openpyxl');
+          await py.pyimport('micropip').install(py.toPy(wanted));
         }
         const value = await py.runPythonAsync(code, { globals });
         if (value !== undefined && value !== null) {
@@ -236,7 +278,22 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
         figures.destroy();
       } catch (e) {}
       globals.destroy();
-      return JSON.stringify({ out, error, result, images });
+      const after = listing();
+      let total = 0;
+      for (const [path, stamp] of Object.entries(after)) {
+        // Documents only: scratch images and test files a model writes while trying things stay behind.
+        if (before[path] === stamp || saved.length >= 10 || !/\\.(pptx|docx|xlsx|pdf|csv|tsv|json|txt|md|html|zip|svg|ply|stl|obj)$/i.test(path)) { try { py.FS.unlink(path); } catch (e) {} continue; }
+        try {
+          const bytes = py.FS.readFile(path);
+          if (bytes.length > 50 * 1024 * 1024 || total + bytes.length > 100 * 1024 * 1024) continue;
+          total += bytes.length;
+          let binary = '';
+          for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+          saved.push({ name: path.split('/').pop(), data: btoa(binary) });
+        } catch (e) {}
+        try { py.FS.unlink(path); } catch (e) {}
+      }
+      return JSON.stringify({ out, error, result, images, files: saved });
     }
     boot();
     </script></body></html>
@@ -288,6 +345,35 @@ enum DataFiles {
         let stored = UUID().uuidString + (ext.isEmpty ? "" : "." + ext)
         EncryptedStorage.write(data, to: directory.appendingPathComponent(stored))
         return DocumentAttachment(name: name, text: description, pageCount: 0, dataFile: stored)
+    }
+
+    /// A plain file name for something a model named: no emoji, symbols or path characters (models like to put
+    /// 📊 in a deck's name, which then trips up file systems, mail and Windows), spaces collapsed, extension kept.
+    static func safeName(_ name: String) -> String {
+        let ext = (name as NSString).pathExtension.filter { $0.isASCII && ($0.isLetter || $0.isNumber) }
+        let base = (name as NSString).deletingPathExtension
+        let kept = base.unicodeScalars.map { scalar -> Character in
+            let c = Character(scalar)
+            return (CharacterSet.letters.contains(scalar) || CharacterSet.decimalDigits.contains(scalar)) && !scalar.properties.isEmojiPresentation
+                || "-_.".contains(c) ? c : " "
+        }
+        var clean = String(kept).split(separator: " ").joined(separator: " ").trimmingCharacters(in: CharacterSet(charactersIn: " ._-"))
+        if clean.isEmpty { clean = "file" }
+        clean = String(clean.prefix(100))
+        return ext.isEmpty ? clean : clean + "." + ext.lowercased()
+    }
+
+    /// A decrypted copy under the file's own name (not its stored UUID), for opening and sharing; cleared at launch
+    /// with the other decrypted copies.
+    static func namedCopy(of document: DocumentAttachment) -> URL? {
+        guard let stored = document.dataFile else { return nil }
+        let folder = EncryptedStorage.decryptedDirectory.appendingPathComponent((stored as NSString).deletingPathExtension, isDirectory: true)
+        let copy = folder.appendingPathComponent(document.name.replacingOccurrences(of: "/", with: "_"))
+        if FileManager.default.fileExists(atPath: copy.path) { return copy }
+        guard let data = data(for: stored) else { return nil }
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard (try? data.write(to: copy, options: .atomic)) != nil else { return nil }
+        return copy
     }
 
     static func data(for stored: String) -> Data? {

@@ -1713,6 +1713,17 @@ struct DocumentChip: View {
                     .foregroundStyle(.secondary)
             }
             .frame(maxWidth: 180, alignment: .leading)
+            if onRemove == nil, let url = DataFiles.namedCopy(of: document) {
+#if os(macOS)
+                Button { NSWorkspace.shared.open(url) } label: { Image(systemName: "arrow.up.forward.app") }
+                    .buttonStyle(.plain)
+                    .help("Open \(document.name)")
+                    .accessibilityLabel("Open \(document.name)")
+#endif
+                ShareLink(item: url) { Image(systemName: "square.and.arrow.up") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Share or save \(document.name)")
+            }
             if let onRemove {
                 Button(action: onRemove) {
                     Image(systemName: "xmark.circle.fill")

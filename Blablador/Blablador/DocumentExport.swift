@@ -633,3 +633,61 @@ final class OpenInPresenter: NSObject, UIDocumentInteractionControllerDelegate {
     }
 }
 #endif
+
+/// `save_document`: the model writes Markdown and the app turns it into a Word, PowerPoint or Excel file on the reply,
+/// with the same writers as the doc button. Asked for "a ppt presentation", models used to spend every tool round
+/// fighting python-pptx and matplotlib in Pyodide and never produced the file.
+enum DocumentTools {
+    static let tool: [String: Any] = [
+        "type": "function",
+        "function": [
+            "name": "save_document",
+            "description": "Create a file for the user from Markdown: a PowerPoint presentation (pptx: every # or ## heading starts a slide, its bullet points and short paragraphs are the slide's text, at most 7 per slide), a Word document (docx: headings, paragraphs, lists, tables) or an Excel workbook (xlsx: one sheet per Markdown table). The file is attached to your answer.",
+            "parameters": [
+                "type": "object",
+                "properties": [
+                    "format": ["type": "string", "enum": ["pptx", "docx", "xlsx"], "description": "pptx for slides or a presentation, docx for a document, xlsx for a spreadsheet."],
+                    "name": ["type": "string", "description": "File name without extension, plain words, no emoji."],
+                    "markdown": ["type": "string", "description": "The whole content in Markdown. Write formulas as plain text with Unicode (∂u/∂t = α ∂²u/∂x²), not LaTeX."]
+                ],
+                "required": ["format", "name", "markdown"]
+            ]
+        ]
+    ]
+
+    static let systemPrompt = "When the user asks for a presentation, slides, a PowerPoint, a Word document or an Excel sheet, make it with save_document in one call (not with Python) and then summarise what is in it; never say a file was made unless the tool succeeded."
+
+    /// The file for the arguments, or why there is none.
+    static func make(format: String, name: String, markdown: String) -> Result<(name: String, data: Data), DocumentError> {
+        let text = markdown.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return .failure(.empty) }
+        let data: Data
+        switch format.lowercased() {
+        case "pptx", "ppt", "powerpoint":
+            guard !DocumentExport.slides(text).isEmpty else { return .failure(.empty) }
+            data = DocumentExport.pptx(markdown: text)
+        case "docx", "doc", "word":
+            data = DocumentExport.docx(markdown: text)
+        case "xlsx", "xls", "excel":
+            guard let sheet = DocumentExport.xlsx(markdown: text) else { return .failure(.noTable) }
+            data = sheet
+        default:
+            return .failure(.format(format))
+        }
+        let ext = ["ppt": "pptx", "powerpoint": "pptx", "doc": "docx", "word": "docx", "xls": "xlsx", "excel": "xlsx"][format.lowercased()] ?? format.lowercased()
+        var base = (name as NSString).pathExtension.lowercased() == ext ? (name as NSString).deletingPathExtension : name
+        if base.trimmingCharacters(in: .whitespaces).isEmpty { base = DocumentExport.fileName(for: text) }
+        return .success((DataFiles.safeName(base + "." + ext), data))
+    }
+
+    enum DocumentError: Error, Equatable {
+        case empty, noTable, format(String)
+        var message: String {
+            switch self {
+            case .empty: "The Markdown has no content for the file."
+            case .noTable: "An Excel file needs at least one Markdown table."
+            case let .format(format): "Unknown format \(format); use pptx, docx or xlsx."
+            }
+        }
+    }
+}
