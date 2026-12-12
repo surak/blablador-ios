@@ -60,11 +60,22 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
     /// `callAsyncJavaScript` never returns while Python spins, so a runaway loop used to hold the reply open
     /// forever and keep the web view (and its WebContent process, at 100% CPU) alive. Instead the run and the
     /// timer race for one continuation, and on timeout the page's process is killed.
-    func run(_ code: String, files: [String: Data] = [:]) async throws -> Result {
+    func run(_ code: String, files: [String: Data] = [:], session: UUID? = nil) async throws -> Result {
+        // Each chat gets a Python of its own: modules a model patched or broke in one chat (numpy, once) and the
+        // files it wrote must not turn up in another.
+        // A run of another chat finishes first rather than being killed by the switch.
+        while inFlight, let session, session != self.session { try await Task.sleep(for: .milliseconds(200)) }
+        if let session, session != self.session {
+            if webView != nil { AppLog.python.info("new chat: starting a fresh Python") }
+            kill()
+            self.session = session
+        }
         let webView = try await loadedWebView()
         let encoded = files.mapValues { $0.base64EncodedString() }
         runID += 1
         let id = runID
+        inFlight = true
+        defer { inFlight = false }
         let started = Date()
         AppLog.python.info("run \(id) started: \(code.count) characters, \(files.count) input files, Pyodide process \(self.processIdentifier ?? 0)")
         AppLog.python.debug("run \(id) code: \(code.prefix(8000), privacy: .private)")
@@ -126,6 +137,8 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
     }
 
     private var runID = 0
+    private var session: UUID?
+    private var inFlight = false
 
     /// The WebContent process running Python now, for tests.
     var processIdentifier: Int32? {
@@ -236,10 +249,60 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
         pptx.presentation.Presentation.save = _fixed_save
         pptx.presentation.Presentation._blablador_fixed = True
     `;
+    // Models name cells L, r, N, dx, dt…: Numbers and LibreOffice take them, Microsoft Excel says the workbook is
+    // damaged and drops them with every formula using them, because a name may not read as a cell, a column (DX),
+    // R1C1 (r, c) or a function (N). Every workbook handed back is fixed in the file itself, whichever library wrote it
+    // (openpyxl, xlsxwriter, pandas): names of at most three letters (plus digits) become name_v in workbook.xml and
+    // in every formula of the sheets and charts; cell references like L$3 and text in quotes stay. (No backslashes:
+    // this text passes through a Swift and a JavaScript string.)
+    const xlsxFix = `
+    def _blablador_fix_xlsx(path):
+        import zipfile, re, io
+        try:
+            with zipfile.ZipFile(path) as src:
+                parts = {i.filename: src.read(i.filename) for i in src.infolist()}
+                infos = src.infolist()
+            book = parts["xl/workbook.xml"].decode("utf-8")
+            names = re.findall('<definedName[^>]* name="([^"]+)"', book)
+            taken = {n.lower() for n in names}
+            mapping = {}
+            for n in dict.fromkeys(names):
+                if re.fullmatch("[A-Za-z]{1,3}[0-9]*", n) or re.fullmatch("[RrCc][0-9]*([Cc][0-9]*)?", n):
+                    new = n + "_v"
+                    while new.lower() in taken:
+                        new += "_"
+                    taken.add(new.lower())
+                    mapping[n] = new
+            if not mapping:
+                return
+            def formula(text):
+                bits = re.split('(&quot;.*?&quot;|"[^"]*")', text)
+                for i in range(0, len(bits), 2):
+                    for old, new in mapping.items():
+                        bits[i] = re.sub("(?<![A-Za-z0-9_.!$:'])" + old + "(?![A-Za-z0-9_(!$:])", new, bits[i], flags=re.I)
+                return "".join(bits)
+            def formulas(xml):
+                return re.sub("(<(?:c:)?f(?: [^>]*)?>)([^<]*)(</(?:c:)?f>)", lambda m: m.group(1) + formula(m.group(2)) + m.group(3), xml)
+            book = re.sub('(<definedName[^>]* name=")([^"]+)(")', lambda m: m.group(1) + mapping.get(m.group(2), m.group(2)) + m.group(3), book)
+            book = re.sub("(<definedName[^>]*>)([^<]*)(</definedName>)", lambda m: m.group(1) + formula(m.group(2)) + m.group(3), book)
+            parts["xl/workbook.xml"] = book.encode("utf-8")
+            for name in parts:
+                if re.match("xl/(worksheets|charts)/[^/]+[.]xml$", name):
+                    parts[name] = formulas(parts[name].decode("utf-8")).encode("utf-8")
+            out = io.BytesIO()
+            with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as dst:
+                for i in infos:
+                    dst.writestr(i, parts[i.filename])
+            with open(path, "wb") as f:
+                f.write(out.getvalue())
+        except Exception as e:
+            print("Note: could not check the workbook's names:", e)
+    `;
     function boot() {
       if (!pyodideReady) {
         pyodideReady = loadPyodide({ indexURL: '\(pyodideURL)' }).then(py => {
-          py.runPython("import os; os.environ['MPLBACKEND'] = 'AGG'");
+          py.runPython(xlsxFix);
+          py.runPython("import os, warnings; os.environ['MPLBACKEND'] = 'AGG'; warnings.filterwarnings('ignore', message='The NumPy module was reloaded')");
           return py;
         });
         pyodideReady.catch(() => { pyodideReady = null; });
@@ -323,12 +386,18 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
       // changed since they were last handed back go to the user. Scratch images and code stay behind.
       const after = listing();
       let total = 0;
-      for (const [path, stamp] of Object.entries(after)) {
+      for (let [path, stamp] of Object.entries(after)) {
         if (before[path] === stamp || handedBack[path] === stamp || saved.length >= 10) continue;
         if (!/\\.(pptx|docx|xlsx|pdf|csv|tsv|zip|svg|ply|stl|obj)$/i.test(path)) continue;
         // A model checking its work saves tmp.pptx or test.pptx first; those aren't for the user.
         if (/^(tmp|temp|test|scratch|draft|_)/i.test(path.split('/').pop())) continue;
         try {
+          if (/\\.xlsx$/i.test(path)) {
+            const fix = py.globals.get('_blablador_fix_xlsx');
+            fix(path); fix.destroy();
+            const stat = py.FS.stat(path);
+            stamp = stat.mtime.getTime() + ':' + stat.size;
+          }
           const bytes = py.FS.readFile(path);
           if (bytes.length > 50 * 1024 * 1024 || total + bytes.length > 100 * 1024 * 1024) continue;
           total += bytes.length;

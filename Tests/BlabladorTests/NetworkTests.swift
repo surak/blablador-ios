@@ -181,6 +181,38 @@ final class PythonTests: XCTestCase {
         """)
         XCTAssertEqual(excel.output.trimmingCharacters(in: .whitespacesAndNewlines), "3", excel.error ?? "")
 
+        // Names Excel throws away (with every formula using them) are renamed in the file handed back, whichever
+        // library wrote it; cell references and quoted text stay.
+        for writer in ["openpyxl", "xlsxwriter"] {
+            let code = writer == "openpyxl" ? """
+            from openpyxl import Workbook
+            from openpyxl.workbook.defined_name import DefinedName
+            wb = Workbook(); ws = wb.active; ws.title = "Model"
+            ws["C1"] = 2; ws["C2"] = 3
+            wb.defined_names["dx"] = DefinedName("dx", attr_text="Model!$C$1")
+            wb.defined_names["L"] = DefinedName("L", attr_text="Model!$C$2")
+            wb.defined_names["alpha"] = DefinedName("alpha", attr_text="Model!$C$2")
+            ws["D1"] = '=dx*L+alpha+L$3+SUM(C1:C2)+IF(L>0,"dx",0)'
+            wb.save("/out/names_\(writer).xlsx")
+            """ : """
+            import xlsxwriter
+            wb = xlsxwriter.Workbook("/out/names_\(writer).xlsx"); ws = wb.add_worksheet("Model")
+            ws.write("C1", 2); ws.write("C2", 3)
+            wb.define_name("dx", "=Model!$C$1"); wb.define_name("L", "=Model!$C$2"); wb.define_name("alpha", "=Model!$C$2")
+            ws.write_formula("D1", '=dx*L+alpha+L$3+SUM(C1:C2)+IF(L>0,"dx",0)')
+            wb.close()
+            """
+            let made = try await PythonRunner.shared.run(code)
+            XCTAssertEqual(made.files.map(\.name), ["names_\(writer).xlsx"], made.error ?? made.output)
+            let names = try await PythonRunner.shared.run("""
+            from openpyxl import load_workbook
+            w = load_workbook("/out/names_\(writer).xlsx")
+            print(sorted(w.defined_names.keys()), w["Model"]["D1"].value)
+            """)
+            XCTAssertEqual(names.output.trimmingCharacters(in: .whitespacesAndNewlines),
+                           #"['L_v', 'alpha', 'dx_v'] =dx_v*L_v+alpha+L$3+SUM(C1:C2)+IF(L_v>0,"dx",0)"#, "\(writer): \(names.error ?? "")")
+        }
+
         // A lecture deck: python-pptx comes from PyPI on first use, a figure goes in, the saved file comes back.
         let deck = try await PythonRunner.shared.run("""
         import io

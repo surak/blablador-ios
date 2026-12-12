@@ -1123,7 +1123,7 @@ final class ChatStore: ObservableObject {
     }
 
     /// Runs Python with Pyodide, recording it as a step; figures are added to the reply as images.
-    private func runPython(_ code: String, replyID: UUID) async -> (String, AgentStep.State) {
+    private func runPython(_ code: String, replyID: UUID, chatID: UUID) async -> (String, AgentStep.State) {
         var step = AgentStep(tool: "python", title: "Ran Python", detail: code)
         updateMessage(replyID) { $0.steps.append(step) }
         updateMessage(replyID) { $0.status = "Running Python…" }
@@ -1145,7 +1145,7 @@ final class ChatStore: ObservableObject {
             }
         }
         do {
-            let result = try await PythonRunner.shared.run(code, files: files)
+            let result = try await PythonRunner.shared.run(code, files: files, session: chatID)
             // A run that failed leaves half-drawn figures; only a successful run's are shown.
             let names = result.error == nil ? result.images.map(ImageStore.save) : []
             let saved = result.files.map { file in
@@ -2078,7 +2078,7 @@ final class ChatStore: ObservableObject {
             }
         } else if name == "run_python", let code = arguments["code"] as? String, !code.isEmpty {
             outsideContent = true
-            return await runPython(code, replyID: replyID)
+            return await runPython(code, replyID: replyID, chatID: chatID)
         } else if let tool = mcp.first(where: { $0.qualifiedName == name }) {
             outsideContent = true
             return await runMCPTool(tool, arguments, replyID: replyID, chatID: chatID)
