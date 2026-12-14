@@ -38,6 +38,41 @@ pub(crate) fn git_branch(cwd: &Path) -> Option<String> {
     head.trim().strip_prefix("ref: refs/heads/").map(String::from).or_else(|| Some(format!("detached at {}", util::clip(head.trim(), 12))))
 }
 
+/// An open pull request: its number, shown as PR#n in the status line, and the page a click opens.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Pr {
+    pub number: u64,
+    pub url: String,
+}
+
+/// The open pull request of the Git repository holding `cwd`: the one for the current branch if it has
+/// one, else the first open one. Uses `gh` (the GitHub CLI) with the user's own sign-in, so private
+/// repositories work; without `gh`, outside a GitHub repository, or offline there is none.
+pub fn open_pr(cwd: &Path) -> Option<Pr> {
+    let root = crate::config::project_root(cwd);
+    if !root.join(".git").exists() {
+        return None;
+    }
+    let mut cmd = std::process::Command::new("gh");
+    cmd.current_dir(&root).args(["pr", "list", "--state", "open", "--limit", "50", "--json", "number,url,headRefName"]);
+    let done = util::run(cmd, b"", std::time::Duration::from_secs(10), &std::sync::atomic::AtomicBool::new(false)).ok()?;
+    if done.code != Some(0) {
+        return None;
+    }
+    parse_prs(&String::from_utf8_lossy(&done.stdout), git_branch(cwd).as_deref())
+}
+
+/// Picks the open pull request to show from `gh pr list`'s JSON: the one whose head is `branch` if
+/// there is one, else the first in the list.
+fn parse_prs(json: &str, branch: Option<&str>) -> Option<Pr> {
+    let list: Vec<serde_json::Value> = serde_json::from_str(json).ok()?;
+    let to_pr = |v: &serde_json::Value| {
+        Some(Pr { number: v.get("number")?.as_u64()?, url: v.get("url")?.as_str()?.to_string() })
+    };
+    let on_branch = branch.and_then(|b| list.iter().find(|v| v.get("headRefName").and_then(|h| h.as_str()) == Some(b)));
+    on_branch.and_then(to_pr).or_else(|| list.first().and_then(to_pr))
+}
+
 /// Attaches files mentioned as `@path` (inside the working directory) to the message.
 pub fn expand_mentions(cwd: &Path, text: &str) -> String {
     let mut attached = String::new();
@@ -93,6 +128,20 @@ impl Plugin for Context {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picks_the_branch_pr_else_the_first_open_one() {
+        let json = r#"[
+            {"number": 19, "url": "https://github.com/surak/blablador-ios/pull/19", "headRefName": "ci/rust-ubuntu-deps"},
+            {"number": 39, "url": "https://github.com/surak/blablador-ios/pull/39", "headRefName": "status-pr"}
+        ]"#;
+        let p = parse_prs(json, Some("status-pr")).unwrap();
+        assert_eq!((p.number, p.url.as_str()), (39, "https://github.com/surak/blablador-ios/pull/39"));
+        let first = parse_prs(json, Some("main")).unwrap();
+        assert_eq!(first.number, 19, "no PR on this branch: the first open one");
+        assert!(parse_prs("[]", Some("main")).is_none());
+        assert!(parse_prs("not json", Some("main")).is_none());
+    }
 
     #[test]
     fn finds_instructions_and_mentions() {

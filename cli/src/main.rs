@@ -743,6 +743,7 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
     screen.welcome(lines);
     replay(&mut screen, &agent);
     screen.set_info(&agent.model, agent.effort.as_deref(), &cwd);
+    screen.watch_pr(agent.session.cwd.clone());
     let mut commands: Vec<(String, String)> = CHAT_HELP
         .lines()
         .filter_map(|l| l.strip_prefix('/'))

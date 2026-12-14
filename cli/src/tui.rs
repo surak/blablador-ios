@@ -107,6 +107,8 @@ const VERBS: &[&str] = &[
 ];
 const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const ACCENT: Color = Color::Rgb(0xf2, 0xb1, 0x34);
+/// A link on the status line, underlined and clickable.
+const LINK: Color = Color::Rgb(0x61, 0xaf, 0xef);
 /// Lines of a tool's output shown before it is opened.
 const PREVIEW: usize = 3;
 
@@ -208,6 +210,8 @@ struct Hits {
     rows: Vec<(usize, usize)>,
     total: usize,
     top: usize,
+    /// The PR# link on the status line, when there is an open pull request.
+    pr: Option<Rect>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -216,6 +220,7 @@ struct Point {
     col: usize,
 }
 
+#[derive(Clone)]
 struct Info {
     model: String,
     effort: String,
@@ -226,7 +231,11 @@ struct Info {
     speed: Option<String>,
     /// How congested the model looked at its last answer: the coloured dot beside its name.
     congestion: Option<crate::speed::Congestion>,
+    /// The open pull request of this repository, shown on the status line.
+    pr: Option<Pr>,
 }
+
+use crate::plugins::context::Pr;
 
 impl Info {
     fn switch_model(&mut self, model: &str) {
@@ -367,7 +376,7 @@ impl State {
             chord_x: false,
             toast: None,
             quit_armed: None,
-            info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0, speed: None, congestion: None },
+            info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0, speed: None, congestion: None, pr: None },
             voice: None,
             hits: Hits::default(),
             stop: false,
@@ -482,7 +491,7 @@ impl Screen {
             chord_x: false,
             toast: None,
             quit_armed: None,
-            info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0, speed: None, congestion: None },
+            info: Info { model: String::new(), effort: String::new(), cwd: String::new(), input_tokens: 0, output_tokens: 0, speed: None, congestion: None, pr: None },
             voice: None,
             hits: Hits::default(),
             stop: false,
@@ -506,6 +515,32 @@ impl Screen {
     /// The header: the logo, the version, the model and the folder, and lines under it.
     pub fn welcome(&self, lines: Vec<String>) {
         self.with(|s| s.push(Item::new(Kind::Welcome, lines.join("\n"))));
+    }
+
+    /// Shows the folder's open pull request on the status line, if it has one, and keeps it up to date:
+    /// read in the background every so often, so `gh` never stalls typing or drawing.
+    pub fn watch_pr(&self, cwd: PathBuf) {
+        let state = self.state.clone();
+        std::thread::spawn(move || loop {
+            let pr = crate::plugins::context::open_pr(&cwd);
+            {
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                if s.stop {
+                    return;
+                }
+                if s.info.pr != pr {
+                    s.info.pr = pr;
+                    s.dirty = true;
+                }
+            }
+            for _ in 0..PR_REFRESH.as_millis().div_ceil(250) {
+                std::thread::sleep(Duration::from_millis(250));
+                let s = state.lock().unwrap_or_else(|e| e.into_inner());
+                if s.stop {
+                    return;
+                }
+            }
+        });
     }
 
     pub fn set_info(&self, model: &str, effort: Option<&str>, cwd: &str) {
@@ -1431,24 +1466,12 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
     }
     y += input_rows + 2;
 
-    // The status line.
-    let text = status(&s.info);
-    let line = match (s.info.congestion, text.strip_prefix(&format!("  {}", s.info.model))) {
-        (Some(c), Some(rest)) => {
-            let colour = match c {
-                crate::speed::Congestion::Clear => Color::Green,
-                crate::speed::Congestion::Busy => Color::Yellow,
-                crate::speed::Congestion::Congested => Color::Red,
-            };
-            Line::from(vec![
-                Span::styled(format!("  {}", s.info.model), dim),
-                Span::styled(" ●", Style::default().fg(colour)),
-                Span::styled(rest.to_string(), dim),
-            ])
-        }
-        _ => Line::from(Span::styled(text, dim)),
-    };
-    frame.render_widget(Paragraph::new(line), Rect { x: 0, y, width: area.width, height: 1 });
+    // The status line. The PR# link at its end is underlined, and a click opens the pull request.
+    let (spans, at) = status_line(&s.info, area.width);
+    if let Some((x, w)) = at {
+        hits.pr = Some(Rect { x, y, width: w, height: 1 });
+    }
+    frame.render_widget(Paragraph::new(Line::from(spans)), Rect { x: 0, y, width: area.width, height: 1 });
 
     // / suggestions, over the conversation just above the input.
     let suggestions = s.suggestions();
@@ -1555,7 +1578,55 @@ fn status(info: &Info) -> String {
     if let Some(audit) = audit_line() {
         parts.push(audit);
     }
+    if let Some(pr) = &info.pr {
+        parts.push(pr_label(pr));
+    }
     format!("  {}", parts.join(" · "))
+}
+
+/// What a pull request looks like on the status line: `PR#39`.
+fn pr_label(pr: &Pr) -> String {
+    format!("PR#{}", pr.number)
+}
+
+/// The spans of the status line, and where the PR# link sits (x, width) when the folder has an open pull
+/// request and the link fits in `width`. The link is underlined; a click opens it.
+fn status_line(info: &Info, width: u16) -> (Vec<Span<'static>>, Option<(u16, u16)>) {
+    let dim = Style::default().fg(Color::DarkGray);
+    let text = status(info);
+    let link = info.pr.as_ref().map(pr_label);
+    let (head, tail) = match &link {
+        Some(label) => match text.strip_suffix(label.as_str()) {
+            Some(prefix) => (prefix.to_string(), Some(label.clone())),
+            None => (text, None),
+        },
+        None => (text, None),
+    };
+    let mut spans = match (info.congestion, head.strip_prefix(&format!("  {}", info.model))) {
+        (Some(c), Some(rest)) => {
+            let colour = match c {
+                crate::speed::Congestion::Clear => Color::Green,
+                crate::speed::Congestion::Busy => Color::Yellow,
+                crate::speed::Congestion::Congested => Color::Red,
+            };
+            vec![
+                Span::styled(format!("  {}", info.model), dim),
+                Span::styled(" ●", Style::default().fg(colour)),
+                Span::styled(rest.to_string(), dim),
+            ]
+        }
+        _ => vec![Span::styled(head.clone(), dim)],
+    };
+    let mut at = None;
+    if let Some(label) = tail {
+        let x = head.width() as u16;
+        let w = label.width() as u16;
+        if x + w <= width {
+            at = Some((x, w));
+        }
+        spans.push(Span::styled(label, Style::default().fg(LINK).add_modifier(Modifier::UNDERLINED)));
+    }
+    (spans, at)
 }
 
 /// A running audit's progress, read at most once a second: the status line is drawn far more often.
@@ -2201,6 +2272,16 @@ fn bar_to(s: &mut State, y: u16) {
     }
 }
 
+/// A click on the PR# link: the page to open and the number it shows, if that is what was clicked.
+fn pr_click(s: &State, x: u16, y: u16) -> Option<(String, u64)> {
+    let rect = s.hits.pr?;
+    if !inside(rect, x, y) {
+        return None;
+    }
+    let pr = s.info.pr.as_ref()?;
+    Some((pr.url.clone(), pr.number))
+}
+
 fn mouse(s: &mut State, m: MouseEvent, lines: &Sender<Option<String>>) {
     let (x, y) = (m.column, m.row);
     if let (Some(p), Some(rect)) = (s.picker.as_mut(), s.hits.picker) {
@@ -2231,6 +2312,14 @@ fn mouse(s: &mut State, m: MouseEvent, lines: &Sender<Option<String>>) {
         MouseEventKind::Down(MouseButton::Left) => {
             if let Some(&(_, a)) = s.hits.buttons.iter().find(|(r, _)| inside(*r, x, y)) {
                 answer(s, a);
+                return;
+            }
+            if let Some((url, number)) = pr_click(s, x, y) {
+                s.toast(format!("Opening PR#{number} in your browser."));
+                // In the background: launching the browser must not hold up drawing.
+                std::thread::spawn(move || {
+                    crate::util::open_url(&url);
+                });
                 return;
             }
             if let Some(&(_, n)) = s.hits.suggestions.iter().find(|(r, _)| inside(*r, x, y)) {
@@ -2326,6 +2415,8 @@ fn mouse(s: &mut State, m: MouseEvent, lines: &Sender<Option<String>>) {
 
 /// How often the whole screen is drawn afresh, whatever happened (see `repaint`).
 const REPAINT_EVERY: Duration = Duration::from_secs(20);
+/// How often the open pull request of the folder is looked up again.
+const PR_REFRESH: Duration = Duration::from_secs(15);
 
 /// The screen's thread: draws and handles keys and the mouse until the main thread closes it.
 fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<AtomicBool>) {
@@ -2521,6 +2612,7 @@ mod tests {
             output_tokens,
             speed: None,
             congestion: None,
+            pr: None,
         };
         let fresh = status(&info(0, 0));
         assert!(fresh.contains("0 tokens in · 0 out"), "{fresh}");
@@ -2533,6 +2625,46 @@ mod tests {
         assert!(timed.contains("0.8 s to first word · 52 tok/s · ~/code"), "{timed}");
         // The hint that used to sit on the right is gone.
         assert!(!used.contains("wheel") && !used.contains("drag") && !used.contains("click"), "{used}");
+    }
+
+    #[test]
+    fn the_status_line_shows_an_open_pr_as_an_underlined_link() {
+        let base = Info {
+            model: "m".into(),
+            effort: "medium".into(),
+            cwd: "~/code".into(),
+            input_tokens: 10,
+            output_tokens: 2,
+            speed: None,
+            congestion: None,
+            pr: Some(Pr { number: 39, url: "https://github.com/surak/blablador-ios/pull/39".into() }),
+        };
+        let text = status(&base);
+        assert!(text.ends_with(" · PR#39"), "{text}");
+        let (spans, at) = status_line(&base, 200);
+        let last = spans.last().unwrap();
+        assert_eq!(last.content, "PR#39");
+        assert_eq!(last.style.fg, Some(LINK));
+        assert!(last.style.add_modifier.contains(Modifier::UNDERLINED));
+        // Where the link is drawn, a click opens its page; elsewhere on the line it does not.
+        let (x, w) = at.unwrap();
+        assert_eq!(x as usize, spans[..spans.len() - 1].iter().map(|s| s.content.width()).sum::<usize>());
+        assert_eq!(w, 5);
+        let mut s = State::empty();
+        s.info = base.clone();
+        s.hits.pr = Some(Rect { x, y: 7, width: w, height: 1 });
+        assert_eq!(pr_click(&s, x, 7), Some((base.pr.as_ref().unwrap().url.clone(), 39)));
+        assert_eq!(pr_click(&s, x + w - 1, 7).map(|(_, n)| n), Some(39), "inclusive of the last character");
+        assert!(pr_click(&s, x + w, 7).is_none());
+        assert!(pr_click(&s, x, 6).is_none());
+        s.info.pr = None;
+        assert!(pr_click(&s, x, 7).is_none(), "no PR, nothing to open");
+        // A narrow terminal: the link still fits, or it is not clickable.
+        let (_, narrow) = status_line(&base, 3);
+        assert!(narrow.is_none());
+        // Without a PR there is no link and nothing underlined.
+        let (spans, at) = status_line(&Info { pr: None, ..base }, 200);
+        assert!(at.is_none() && spans.iter().all(|s| !s.style.add_modifier.contains(Modifier::UNDERLINED)));
     }
 
     #[test]

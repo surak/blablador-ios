@@ -38,7 +38,10 @@ In one-shot mode only the answer goes to stdout; tool lines and questions go to 
 | Jump to the start or end of the line | Ctrl-A or Ctrl-E |
 
 The status line shows the model, effort, folder, input tokens for the last request and output tokens
-for the session. The commercial cost estimate is a comparison, not a bill.
+for the session. The commercial cost estimate is a comparison, not a bill. When the folder's Git
+repository (on GitHub, with `gh` installed and signed in) has an open pull request, the status line ends
+with `PR#39` underlined: clicking it opens the pull request in the browser. It shows the pull request
+for the current branch, or the first open one when the branch has none.
 
 ## Inside a chat
 
