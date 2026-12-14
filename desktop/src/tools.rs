@@ -277,6 +277,10 @@ pub async fn run_command(command: &str, folder: &Path) -> Result<String> {
         p
     };
     process.current_dir(folder).stdin(std::process::Stdio::null()).kill_on_drop(true);
+    // The key and bot tokens never reach a command the model runs.
+    for name in SECRET_ENV {
+        process.env_remove(name);
+    }
     let output = tokio::time::timeout(Duration::from_secs(120), process.output())
         .await
         .map_err(|_| anyhow!("The command didn't finish within two minutes and was stopped."))??;
@@ -291,9 +295,21 @@ pub async fn run_command(command: &str, folder: &Path) -> Result<String> {
     Ok(format!("Exit status: {}\n{}", output.status.code().map_or("killed".into(), |c| c.to_string()), text.trim()))
 }
 
+/// Variables a child process never sees: kept in step with `cli/src/util.rs`.
+pub const SECRET_ENV: &[&str] = &["BLABLADOR_API_KEY", "BLA_TELEGRAM_TOKEN", "BLA_TELEGRAM_NEW_TOKEN"];
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn commands_do_not_see_the_secrets() {
+        std::env::set_var("BLABLADOR_API_KEY", "k");
+        std::env::set_var("BLA_TELEGRAM_TOKEN", "t");
+        // sh reads `${VAR}`; the variables are absent, so the command echoes their brackets empty (or on cmd, the text).
+        let out = run_command(r#"echo "a[${BLABLADOR_API_KEY}]b[${BLA_TELEGRAM_TOKEN}]c""#, &std::env::temp_dir()).await.unwrap();
+        assert!(out.contains("a[]b[]c") || out.contains("a[${BLABLADOR_API_KEY}]b"), "{out}");
+    }
 
     #[test]
     fn refuses_local_addresses() {

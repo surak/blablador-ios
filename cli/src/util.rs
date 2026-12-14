@@ -8,8 +8,9 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// Variables a child process never sees: the API key stays with bla.
-pub const SECRET_ENV: &[&str] = &["BLABLADOR_API_KEY"];
+/// Variables a child process never sees: the API key and the Telegram bot tokens stay with bla. The bridge itself
+/// removes them again where it runs, so its own agent still reaches the bot.
+pub const SECRET_ENV: &[&str] = &["BLABLADOR_API_KEY", "BLA_TELEGRAM_TOKEN", "BLA_TELEGRAM_NEW_TOKEN"];
 
 pub fn home() -> PathBuf {
     directories::BaseDirs::new().map(|d| d.home_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from("."))
