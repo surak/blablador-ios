@@ -310,7 +310,8 @@ mod tests {
         // Guides and manuals sit outside the project too, and are read.
         assert_eq!(p.decide(read.as_ref(), &json!({"path": "/usr/share/doc/guide.txt"}), &cwd), Decision::Allow);
         // Credentials ask wherever they are, deny rules first.
-        for secrets in ["/Users/x/.ssh/id_ed25519", "~/.aws/credentials", "/tmp/server.pem", "/Users/x/.netrc", "deploy/server.key"] {
+        for secrets in ["/Users/x/.ssh/id_ed25519", "~/.aws/credentials", "/tmp/server.pem", "/Users/x/.netrc", "deploy/server.key",
+                        "~/.bla/.apikey", "~/.bla/telegram.json", "~/.bla/mcp.json", "~/.zsh_history"] {
             assert!(matches!(p.decide(read.as_ref(), &json!({"path": secrets}), &cwd), Decision::Ask(_)), "{secrets}");
         }
         // Windows: backslashes, %APPDATA%, and the key folder itself rather than a file in it.
@@ -323,6 +324,18 @@ mod tests {
             r"C:\Users\x\_netrc",
         ] {
             assert!(matches!(open_read(&cwd, secrets), Decision::Ask(_)), "{secrets}");
+        }
+        // A symlink with a harmless name pointing at a key file is still a secret.
+        #[cfg(unix)]
+        {
+            let dir = std::env::temp_dir().join(format!("bla-link-{}", util::random_hex(6)));
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("id_ed25519"), "k").unwrap();
+            std::os::unix::fs::symlink(dir.join("id_ed25519"), dir.join("notes.txt")).unwrap();
+            let link = dir.join("notes.txt");
+            let link = link.to_str().unwrap();
+            assert!(matches!(open_read(&std::env::temp_dir(), link), Decision::Ask(_)), "{link}");
+            let _ = std::fs::remove_dir_all(&dir);
         }
         // An ordinary folder in a Windows path is not a secret.
         for plain in [r"C:\project\src\main.rs", r"C:\project\.github\ci.yml"] {

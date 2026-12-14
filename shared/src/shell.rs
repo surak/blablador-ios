@@ -452,22 +452,32 @@ pub fn secret(path: &Path) -> bool {
     const NAMES: &[&str] = &[
         "credentials", "credentials.json", ".netrc", "_netrc", ".pgpass", ".htpasswd", ".npmrc", ".pypirc", ".dockercfg", "id_rsa", "id_dsa", "id_ecdsa", "id_ed25519",
         "ntuser.dat",
+        // The product's own secrets: bla's API key, Telegram bridge and MCP config, the desktop's keychain fallback.
+        ".apikey", "telegram.json", "mcp.json", ".apikey", ".storagekey",
+        // Shell history, which holds every key typed on a command line.
+        ".bash_history", ".zsh_history", ".zsh_sessions", ".history", ".fish_history", "consolehost_history.txt",
     ];
-    // Windows writes `\` and both it and macOS compare names without case, so the path is judged in one shape:
-    // forward slashes, lowercase. A folder counts at either end of it, so `~/.ssh` itself asks as well as the key.
-    // The name comes from that string too, not from `Path::file_name`, which doesn't split `\` on macOS and Linux.
-    let shown = path.to_string_lossy().replace('\\', "/").to_lowercase();
-    let name = shown.rsplit('/').next().unwrap_or_default();
-    let env = (name == ".env" || name.starts_with(".env.")) && !name.ends_with(".example") && !name.ends_with(".sample") && !name.ends_with(".template");
-    FOLDERS.iter().any(|f| {
-        let f = f.to_lowercase();
-        shown.ends_with(&f) || shown.contains(&format!("/{f}/"))
-    }) || env
-        || NAMES.contains(&name)
-        || name.ends_with(".pem")
-        || name.ends_with(".p12")
-        || name.ends_with(".key")
-        || name.ends_with(".pfx")
+    // A symlink with a harmless name pointing at a key file still reads the key: judge where the link leads too.
+    fn looks_secret(path: &Path, folders: &[&str], names: &[&str]) -> bool {
+        // Windows writes `\` and both it and macOS compare names without case, so the path is judged in one shape:
+        // forward slashes, lowercase. A folder counts at either end of it, so `~/.ssh` itself asks as well as the key.
+        // The name comes from that string too, not from `Path::file_name`, which doesn't split `\` on macOS and Linux.
+        let shown = path.to_string_lossy().replace('\\', "/").to_lowercase();
+        let name = shown.rsplit('/').next().unwrap_or_default();
+        let env = (name == ".env" || name.starts_with(".env.")) && !name.ends_with(".example") && !name.ends_with(".sample") && !name.ends_with(".template");
+        folders.iter().any(|f| {
+            let f = f.to_lowercase();
+            shown.ends_with(&f) || shown.contains(&format!("/{f}/"))
+        }) || env
+            || names.contains(&name)
+            || name.ends_with(".pem")
+            || name.ends_with(".p12")
+            || name.ends_with(".key")
+            || name.ends_with(".pfx")
+    }
+    looks_secret(path, FOLDERS, NAMES)
+        || std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+            && std::fs::canonicalize(path).is_ok_and(|real| looks_secret(&real, FOLDERS, NAMES))
 }
 
 /// A path under a temporary folder (`/tmp`, `$TMPDIR`, `/var/folders/…`): a scratch file, which nothing loses by
@@ -621,6 +631,27 @@ mod tests {
         assert!(!looks_only("cargo build", &here, false));
         assert!(!dangerous("cargo build", &here));
         assert!(dangerous("rm -rf target", &here));
+    }
+
+    #[test]
+    fn product_secrets_and_symlinks_ask() {
+        let here = std::env::temp_dir();
+        for s in ["/Users/x/.bla/.apikey", "/Users/x/.bla/telegram.json", "/Users/x/.bla/mcp.json",
+                  "/Users/x/Library/Application Support/Blablador/.apiKey", "/Users/x/Library/Application Support/Blablador/.storageKey",
+                  "/Users/x/.zsh_history", "/Users/x/.bash_history", "C:\\Users\\x\\AppData\\Roaming\\Microsoft\\Windows\\PowerShell\\PSReadLine\\ConsoleHost_history.txt"] {
+            assert!(secret(Path::new(s)), "{s}");
+        }
+        assert!(!secret(&here.join("notes.md")));
+        let dir = here.join(format!("bla-secret-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("id_ed25519");
+        std::fs::write(&key, "k").unwrap();
+        let link = dir.join("notes.txt");
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&key, &link).unwrap();
+        #[cfg(unix)]
+        assert!(secret(&link));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
