@@ -182,17 +182,22 @@ jobs:
             if ($app.pendingApplicationSubmission) {
               Invoke-RestMethod -Method Delete -Headers $h "$api/submissions/$($app.pendingApplicationSubmission.id)" | Out-Null
             }
-            $sub = Invoke-RestMethod -Method Post -Headers $h "$api/submissions"
+            $sub = Invoke-RestMethod -Method Post -Headers $h -ContentType "application/json" "$api/submissions"
+            Write-Host "Store stage: created submission $($sub.id)"
             foreach ($p in $sub.applicationPackages) { $p.fileStatus = "PendingDelete" }
             $sub.applicationPackages = @($sub.applicationPackages) + @(
               [pscustomobject]@{ fileName = $windows; fileStatus = "PendingUpload" },
               [pscustomobject]@{ fileName = $env:STORE; fileStatus = "PendingUpload" })
             $sub.allowTargetFutureDeviceFamilies = [pscustomobject]@{ Desktop = $true; Mobile = $false; Holographic = $false; Xbox = $true; Team = $false }
             $body = $sub | ConvertTo-Json -Depth 30
-            Invoke-RestMethod -Method Put -Headers $h -ContentType "application/json; charset=utf-8" "$api/submissions/$($sub.id)" -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
+            # The Store API's media type check takes bare application/json, not "; charset=utf-8".
+            Invoke-RestMethod -Method Put -Headers $h -ContentType "application/json" "$api/submissions/$($sub.id)" -Body ([Text.Encoding]::UTF8.GetBytes($body)) | Out-Null
+            Write-Host "Store stage: updated submission $($sub.id)"
             Compress-Archive -Path $windows, $env:STORE -DestinationPath packages.zip -Force
             Invoke-RestMethod -Method Put -Uri $sub.fileUploadUrl -InFile packages.zip -Headers @{ "x-ms-blob-type" = "BlockBlob" } | Out-Null
-            Invoke-RestMethod -Method Post -Headers $h "$api/submissions/$($sub.id)/commit" | Out-Null
+            Write-Host "Store stage: uploaded packages"
+            Invoke-RestMethod -Method Post -Headers $h -ContentType "application/json" "$api/submissions/$($sub.id)/commit" | Out-Null
+            Write-Host "Store stage: committed"
             do {
               Start-Sleep 30
               $status = Invoke-RestMethod -Headers $h "$api/submissions/$($sub.id)/status"
