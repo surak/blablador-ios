@@ -72,8 +72,11 @@ class BlabladorApi(private val apiKey: String) {
         /** Blablador's quick model for small jobs: chat titles, picking out memories. */
         const val FAST_MODEL = "alias-fast"
 
+        /** Whether the endpoint is Blablador itself; only Blablador keys may go to its Token Generator and Codebase. */
+        fun isBlabladorEndpoint(url: String = endpoint): Boolean = url.trim().trimEnd('/') == DEFAULT_ENDPOINT
+
         /** The model for small jobs: alias-fast on Blablador, the chat's own model on other endpoints. */
-        fun helperModel(chatModel: String) = if (endpoint.trim().trimEnd('/') == DEFAULT_ENDPOINT) FAST_MODEL else chatModel
+        fun helperModel(chatModel: String) = if (isBlabladorEndpoint()) FAST_MODEL else chatModel
         const val IMAGE_EDIT_MODEL = "alias-image"
         const val DEFAULT_IMAGE_MODEL = "alias-flux2"
         const val OCR_MODEL = "alias-ocr"

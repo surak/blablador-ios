@@ -336,7 +336,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     /** The greeting name is looked up again when the app comes back, in case the first try had no network. */
     fun refreshName() {
-        if (userName.isNotEmpty() || apiKey.isEmpty()) return
+        if (userName.isNotEmpty() || apiKey.isEmpty() || !BlabladorApi.isBlabladorEndpoint(endpoint)) return
         viewModelScope.launch {
             runCatching { api.userName() }.onSuccess { found ->
                 val name = found.trim()
@@ -356,7 +356,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 .onFailure { modelsError = it.message }
             // The name comes from the Blablador Token Generator (Codebase for older keys); only Blablador keys belong
             // there. A lookup that fails (offline, the service away, a key not accepted yet) keeps the last name found instead of blanking it.
-            if (endpoint == BlabladorApi.DEFAULT_ENDPOINT) runCatching { api.userName() }.onSuccess {
+            if (BlabladorApi.isBlabladorEndpoint(endpoint)) runCatching { api.userName() }.onSuccess {
                 val found = it.trim()
                 if (found.isNotEmpty()) {
                     userName = found
