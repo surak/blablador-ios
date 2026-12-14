@@ -188,6 +188,9 @@ jobs:
             $sub.applicationPackages = @($sub.applicationPackages) + @(
               [pscustomobject]@{ fileName = $windows; fileStatus = "PendingUpload" },
               [pscustomobject]@{ fileName = $env:STORE; fileStatus = "PendingUpload" })
+            # Only Desktop and Xbox have a package. "Let Microsoft decide" would turn on future device
+            # families such as Andromeda, which has no package and makes the Store reject the packages.
+            $sub.allowMicrosoftDecideAppAvailabilityToFutureDeviceFamilies = $false
             $sub.allowTargetFutureDeviceFamilies = [pscustomobject]@{ Desktop = $true; Mobile = $false; Holographic = $false; Xbox = $true; Team = $false }
             $body = $sub | ConvertTo-Json -Depth 30
             # The Store API's media type check takes bare application/json, not "; charset=utf-8".
