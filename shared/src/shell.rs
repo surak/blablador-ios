@@ -89,7 +89,7 @@ const FIND_RISKY: &[&str] = &["-exec", "-execdir", "-ok", "-okdir", "-delete", "
 const STREAM_WRITES: &[&str] = &["-i", "--in-place", "-s", "--separate"];
 
 /// Commands that can't be undone by `/undo`: they delete, overwrite or change the machine. In default mode these ask.
-const DANGEROUS: &[&str] = &[
+pub const DANGEROUS: &[&str] = &[
     "rm", "rmdir", "unlink", "shred", "srm", "truncate", "dd", "mkfs", "mkswap", "fdisk", "diskutil", "sudo", "doas", "su", "chown", "chmod", "chgrp",
     "kill", "pkill", "killall", "shutdown", "reboot", "halt", "poweroff", "launchctl", "systemctl", "mv", "mount", "umount", "crontab", "dropdb",
     // The same work under Windows' names, which the cmd shell gives the model in place of the Unix ones.

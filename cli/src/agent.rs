@@ -368,6 +368,8 @@ impl Agent {
             }
             // A pipe into a shell or code assembled at runtime: only this exact line.
             Kind::Exec => vec![format!("{}:{}", tool.name(), subject.trim())],
+            // A read that asked (a credential file, a rule) is remembered for that file only, not every read.
+            Kind::Read if !subject.is_empty() => vec![format!("{}:{}", tool.name(), subject.trim())],
             Kind::Write if !subject.is_empty() => {
                 let path = crate::util::resolve(cwd, &subject);
                 let place = if crate::util::inside(cwd, &path) { cwd.to_path_buf() } else { path.parent().map(|p| p.to_path_buf()).unwrap_or_default() };
@@ -540,7 +542,7 @@ const EXACT_ONLY: &[&str] = &[
     "nc", "eval", "exec", "sh", "bash", "zsh", "shutdown", "reboot", "launchctl", "systemctl", "docker", "kubectl", "mv", "truncate", "shred",
     "python", "python3", "node", "ruby", "perl", "php", "deno", "bun", "npx", "uvx", "pipx", "osascript",
 ];
-const GIT_EXACT_ONLY: &[&str] = &["push", "reset", "clean", "rebase", "checkout", "restore", "branch", "tag", "filter-branch", "gc", "update-ref", "config"];
+const GIT_EXACT_ONLY: &[&str] = &["push", "reset", "clean", "rebase", "checkout", "restore", "branch", "tag", "filter-branch", "gc", "update-ref", "config", "remote"];
 
 /// A simple command without the redirections that only silence it or merge its errors (`2>&1`, `2>/dev/null`),
 /// which change nothing about what it does.
@@ -590,7 +592,10 @@ pub fn command_prefix(command: &str) -> String {
     let Some(&first) = words.first() else { return String::new() };
     let program = first.rsplit('/').next().unwrap_or(first);
     let second = words.get(1).copied();
-    if EXACT_ONLY.contains(&program) || (program == "git" && second.is_some_and(|s| GIT_EXACT_ONLY.contains(&s))) {
+    if EXACT_ONLY.contains(&program)
+        || blablador_models::shell::DANGEROUS.contains(&program)
+        || (program == "git" && second.is_some_and(|s| GIT_EXACT_ONLY.contains(&s)))
+    {
         return command.trim().to_string();
     }
     match second {
@@ -627,6 +632,20 @@ mod always_tests {
         for exact in ["rm -rf build", "rm -f *.png", "rm -f ../other/x", "rm -f /etc/hosts", "mv ~/Desktop/x notes.txt"] {
             assert_eq!(keys(exact, true), vec![format!("bash:{exact}")], "{exact}");
         }
+    }
+
+    #[test]
+    fn reads_and_dangerous_programs_stay_exact() {
+        let read = crate::plugins::core_tools::CoreTools::new().tools().into_iter().find(|t| t.name() == "read").unwrap();
+        let a = super::Agent::always_keys(read.as_ref(), &json!({"path": "~/.ssh/id_ed25519"}), std::path::Path::new("/work/app"), true);
+        let b = super::Agent::always_keys(read.as_ref(), &json!({"path": "src/main.rs"}), std::path::Path::new("/work/app"), true);
+        assert_eq!(a, vec!["read:~/.ssh/id_ed25519".to_string()]);
+        assert_ne!(a, b);
+        // Every irreversible program is remembered by its exact command: `crontab -l` does not cover a new crontab.
+        assert_eq!(keys("crontab -l", true), vec!["bash:crontab -l".to_string()]);
+        assert_ne!(keys("crontab -l", true), keys("crontab job.txt", true));
+        // git remote prints URLs, but setting a URL stays exact too.
+        assert_eq!(super::command_prefix("git remote -v"), "git remote -v");
     }
 
     #[test]
