@@ -41,14 +41,23 @@ fn secret_file(name: &str) -> PathBuf {
     data_dir().join(format!(".{name}"))
 }
 
+/// Creates the file owner-only when it is made, so a secret is never readable by others, even briefly.
 fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
-    std::fs::write(path, contents)?;
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut f = options.open(path)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
     }
-    Ok(())
+    f.write_all(contents)
 }
 
 fn read_secret(name: &str) -> Option<String> {
@@ -154,6 +163,22 @@ mod tests {
         super::write_json(&file, &vec!["hello"]);
         assert!(!std::fs::read(&file).unwrap().windows(5).any(|w| w == b"hello"));
         assert_eq!(super::read_json::<Vec<String>>(&file).unwrap(), vec!["hello"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secret_files_are_owner_only_from_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("blablador-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(".apiKey");
+        super::write_private(&file, b"k").unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        // A file that already existed with wider permissions is narrowed too.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::write_private(&file, b"k2").unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(dir);
     }
 }

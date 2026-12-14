@@ -80,6 +80,7 @@ pub fn delete() {
 }
 
 /// Writes a file only the owner can read, created that way so it is never readable by others, even briefly.
+/// An existing file is narrowed before anything is written, since `mode` only applies when the file is created.
 pub fn write_private(path: &std::path::Path, contents: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();

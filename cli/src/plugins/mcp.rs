@@ -369,7 +369,8 @@ fn edit_config(file: &Path, change: impl FnOnce(&mut serde_json::Map<String, Val
     if let Some(dir) = file.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(file, serde_json::to_string_pretty(&root).unwrap()).map_err(|e| format!("{}: {e}", file.display()))?;
+    // mcp.json can hold tokens for a server, so it is created owner-only.
+    crate::secret::write_private(file, serde_json::to_string_pretty(&root).unwrap().as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
     Ok(message)
 }
 
@@ -604,6 +605,22 @@ for line in sys.stdin:
             remove_server(&file, "safari").unwrap();
         }
         assert_eq!(read_config(&file).unwrap().len(), 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn written_config_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bla-mcpp-{}", util::random_hex(8)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("mcp.json");
+        edit_config(&file, |servers| {
+            servers.insert("s".into(), serde_json::json!({"url": "https://h", "headers": {"Authorization": "Bearer t"}}));
+            Ok("ok".into())
+        })
+        .unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
         let _ = std::fs::remove_dir_all(dir);
     }
 

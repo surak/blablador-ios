@@ -296,13 +296,7 @@ fn write_private(path: &PathBuf, text: &str) -> Result<(), String> {
     if let Some(dir) = path.parent() {
         let _ = std::fs::create_dir_all(dir);
     }
-    std::fs::write(path, text).map_err(|e| format!("{}: {e}", path.display()))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
-    }
-    Ok(())
+    crate::secret::write_private(path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// Comments out Hermes's TELEGRAM_* lines and restarts its gateway, so its other platforms keep running.
@@ -321,7 +315,7 @@ pub(crate) fn uncomment(env: &str) -> String {
 fn hand_over_from_hermes_quietly() -> Result<(), String> {
     let path = hermes_env();
     let env = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let _ = std::fs::write(path.with_extension("env.before-bla"), &env);
+    write_private(&path.with_extension("env.before-bla"), &env)?;
     write_private(&path, &comment_out(&env))?;
     restart_hermes();
     Ok(())
@@ -330,7 +324,7 @@ fn hand_over_from_hermes_quietly() -> Result<(), String> {
 fn hand_over_from_hermes() -> Result<(), String> {
     let path = hermes_env();
     let env = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let _ = std::fs::write(path.with_extension("env.before-bla"), &env);
+    write_private(&path.with_extension("env.before-bla"), &env)?;
     write_private(&path, &comment_out(&env))?;
     restart_hermes();
     println!("Hermes let go of Telegram (its other platforms keep running).");
@@ -344,6 +338,8 @@ fn give_back_to_hermes() -> Result<(), String> {
         return Err("Hermes's Telegram lines were not taken over by bla; nothing to give back.".into());
     }
     write_private(&path, &uncomment(&env))?;
+    // The copy kept while bla held the bot holds the token; Hermes has its file back now, so it goes.
+    let _ = std::fs::remove_file(path.with_extension("env.before-bla"));
     restart_hermes();
     println!("Telegram is Hermes's again, and bla's service is off.");
     Ok(())
@@ -513,6 +509,21 @@ mod tests {
         assert!(hermes_telegram(&off).is_none(), "Hermes must not see the token any more");
         assert!(off.contains("OPENAI_KEY=x\n"));
         assert_eq!(uncomment(&off), format!("{env}\n"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn secrets_are_owner_only_from_creation() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bla-tg-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("telegram.json");
+        write_private(&file, "{}").unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&file, "{}").unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
