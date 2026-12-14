@@ -56,6 +56,11 @@ pub trait Tool: Send + Sync {
     fn summary(&self, args: &Value) -> String {
         self.subject(args).unwrap_or_default()
     }
+    /// A tool whose read-only or harmless nature is only a claim from outside (an MCP server's hint): it asks the
+    /// first time in default mode unless an allow rule covers it, and "always" remembers it per tool.
+    fn asks_first(&self) -> bool {
+        false
+    }
     fn run(&self, args: &Value, ctx: &ToolCtx) -> ToolOutput;
 }
 

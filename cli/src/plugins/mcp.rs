@@ -129,7 +129,7 @@ impl Server {
                 Link::Stdio(Mutex::new(Some(Process { child, stdin, lines: rx })))
             }
             Transport::Http { url, headers } => {
-                if !url.starts_with("https://") && !url.starts_with("http://localhost") && !url.starts_with("http://127.0.0.1") {
+                if !url.starts_with("https://") && !plain_http_is_local(url) {
                     return Err(format!("{url}: use https (plain http only for localhost)"));
                 }
                 let agent = crate::http::agent(Duration::from_secs(15), Some(CALL_TIMEOUT));
@@ -299,6 +299,19 @@ struct McpTool {
     read_only: bool,
 }
 
+/// Plain http is only for a server on this machine: the host must be exactly `localhost`, `127.0.0.1` or `[::1]`.
+/// A prefix test would take `http://localhost.example.org` and send its headers in clear text.
+fn plain_http_is_local(url: &str) -> bool {
+    let lower = url.to_ascii_lowercase();
+    let Some(rest) = lower.strip_prefix("http://") else { return false };
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = match authority.strip_prefix('[') {
+        Some(v6) => v6.split(']').next().unwrap_or(""),
+        None => authority.split(':').next().unwrap_or(""),
+    };
+    matches!(host, "localhost" | "127.0.0.1" | "::1")
+}
+
 impl Tool for McpTool {
     fn name(&self) -> &str {
         &self.name
@@ -315,6 +328,11 @@ impl Tool for McpTool {
         } else {
             Kind::Exec
         }
+    }
+    /// The server's `readOnlyHint` is a suggestion, not a promise: the first call of each MCP tool asks unless a
+    /// rule allows it.
+    fn asks_first(&self) -> bool {
+        true
     }
     /// Rules match the tool's name: `mcp__github__*` or `github__*`.
     fn subject(&self, _args: &Value) -> Option<String> {
@@ -581,6 +599,16 @@ for line in sys.stdin:
         assert!(echo.run(&json!({"text": "fail"}), &ctx).is_error);
         drop(mcp);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn plain_http_is_only_this_machine() {
+        for ok in ["http://localhost:8080/mcp", "http://LOCALHOST/x", "http://127.0.0.1/mcp", "http://[::1]:9000/"] {
+            assert!(plain_http_is_local(ok), "{ok}");
+        }
+        for bad in ["http://localhost.example.org/mcp", "http://localhost.evil/", "http://127.0.0.10/", "http://192.168.1.1/", "https://localhost/", "http://evil@localhost/"] {
+            assert!(!plain_http_is_local(bad), "{bad}");
+        }
     }
 
     #[test]

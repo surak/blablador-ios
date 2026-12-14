@@ -150,7 +150,11 @@ impl Permissions {
         let mode = self.mode();
         match (mode, kind) {
             (Mode::Yolo, _) | (_, Kind::Internal) => Decision::Allow,
+            // An outside claim of "only reads" (an MCP hint) is a suggestion: plan mode stays read-only, and
+            // otherwise it asks until allowed by a rule or answered with "always".
+            (Mode::Plan, _) if tool.asks_first() => Decision::Deny("plan mode is read-only; the tool is only claimed to read".into()),
             (_, Kind::Read) => match s {
+                _ if tool.asks_first() => Decision::Ask(String::new()),
                 // Looking at the user's own files is not a change, wherever they are: /tmp frames, a log in ~/Library,
                 // a document on the Desktop. Secrets still ask, and plan mode stays read-only.
                 Some(p) if p.starts_with('-') => Decision::Ask("it reads a program's flow of text".into()),
@@ -166,6 +170,7 @@ impl Permissions {
             },
             // Default mode lets a command run unless it can't be undone; careful mode asks unless it only looks.
             (Mode::Default, Kind::Exec) => match s {
+                Some(_) if tool.asks_first() => Decision::Ask(String::new()),
                 Some(c) if dangerous(c, cwd) => Decision::Ask(String::new()),
                 _ => Decision::Allow,
             },
@@ -264,6 +269,31 @@ mod tests {
     /// Reading a path with no rules at all: the answer comes from the secret check alone.
     fn open_read(cwd: &Path, path: &str) -> Decision {
         Permissions::new(Mode::Default, &[], &[], &[], false).decide(tool("read").as_ref(), &json!({"path": path}), cwd)
+    }
+
+    struct OutsideTool;
+    impl Tool for OutsideTool {
+        fn name(&self) -> &str { "server__do" }
+        fn description(&self) -> &str { "" }
+        fn parameters(&self) -> Value { json!({}) }
+        fn kind(&self, _args: &Value) -> Kind { Kind::Read }
+        fn subject(&self, _args: &Value) -> Option<String> { Some("server__do".into()) }
+        fn asks_first(&self) -> bool { true }
+        fn run(&self, _args: &Value, _ctx: &crate::plugin::ToolCtx) -> crate::plugin::ToolOutput { crate::plugin::ToolOutput::ok("") }
+    }
+
+    #[test]
+    fn an_outside_read_hint_asks_until_allowed() {
+        let cwd = std::env::temp_dir();
+        let open = Permissions::new(Mode::Default, &[], &[], &[], false);
+        assert!(matches!(open.decide(&OutsideTool, &json!({}), &cwd), Decision::Ask(_)));
+        // An allow rule covers it; plan mode still refuses it; yolo skips the question.
+        let allowed = Permissions::new(Mode::Default, &["server__do".into()], &[], &[], false);
+        assert_eq!(allowed.decide(&OutsideTool, &json!({}), &cwd), Decision::Allow);
+        let plan = Permissions::new(Mode::Plan, &[], &[], &[], false);
+        assert!(matches!(plan.decide(&OutsideTool, &json!({}), &cwd), Decision::Deny(_)));
+        let yolo = Permissions::new(Mode::Yolo, &[], &[], &[], false);
+        assert_eq!(yolo.decide(&OutsideTool, &json!({}), &cwd), Decision::Allow);
     }
 
     #[test]
