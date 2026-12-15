@@ -76,9 +76,13 @@ pub fn load(o: Options) -> (Vec<Arc<dyn Plugin>>, Vec<String>) {
     if on("blablador") {
         plugins.push(Arc::new(blablador::Blablador::new(&s.endpoint, o.api_key.clone(), &o.model)));
     }
+    // Held by the agents plugin too, so a child started while the parent is in plan mode is in plan mode as well.
+    let mut permissions = None;
     if on("permissions") {
         let p = &s.permissions;
-        plugins.push(Arc::new(permissions::Permissions::new(o.mode, &p.allow, &p.ask, &p.deny, s.project_trusted)));
+        let perms = Arc::new(permissions::Permissions::new(o.mode, &p.allow, &p.ask, &p.deny, s.project_trusted));
+        permissions = Some(perms.clone());
+        plugins.push(perms);
     }
     if on("core-tools") {
         plugins.push(Arc::new(core_tools::CoreTools::new()));
@@ -113,7 +117,7 @@ pub fn load(o: Options) -> (Vec<Arc<dyn Plugin>>, Vec<String>) {
         plugins.push(Arc::new(hermes::Hermes));
     }
     if on("agents") {
-        plugins.push(Arc::new(agents::Agents::new(&o.model)));
+        plugins.push(Arc::new(agents::Agents::new(&o.model, permissions.clone())));
     }
     if on("swarm") {
         plugins.push(Arc::new(swarm::Swarm::new(&o.model)));

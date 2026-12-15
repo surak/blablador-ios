@@ -345,11 +345,14 @@ fn lean_run(source: &str, timeout: Duration, cancel: &AtomicBool) -> Result<Lean
 const FORBIDDEN: &[&str] = &[
     "sorry", "admit", "axiom", "notation", "infix", "infixl", "infixr", "prefix", "postfix", "macro", "macro_rules",
     "syntax", "elab", "elab_rules", "unsafe", "implemented_by", "extern", "import", "debug.skipKernelTC",
+    // Lean runs `#eval` and `#exit` while it elaborates, and `#eval` can start processes (`IO.Process`), run
+    // `initialize` blocks or commands from Mathlib (`run_cmd`): a submitted proof must only be a term.
+    "#eval", "#exit", "run_cmd", "initialize", "IO.Process",
 ];
 
 fn forbidden_word(code: &str) -> Option<&'static str> {
     let stripped = strip_comments(code);
-    let words: Vec<&str> = stripped.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).collect();
+    let words: Vec<&str> = stripped.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '#')).collect();
     FORBIDDEN.iter().copied().find(|f| words.contains(f))
 }
 
@@ -517,8 +520,10 @@ impl Tool for LeanCheck {
             "timeout_seconds": {"type": "integer", "description": "Default 300"}
         }, "required": ["code"]})
     }
+    // Lean runs `#eval` while it elaborates and `#eval` can start processes, so this is a command, not a read:
+    // careful mode asks and plan mode refuses it.
     fn kind(&self, _: &Value) -> Kind {
-        Kind::Read
+        Kind::Exec
     }
     fn summary(&self, args: &Value) -> String {
         format!("{} lines", s(args, "code").lines().count())
@@ -672,21 +677,38 @@ impl Tool for MathPython {
         let home = util::real_path(&std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()));
         let venv = util::real_path(&root().join("venv"));
         let mut cmd = if cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").is_file() {
-            // No network, no writes outside the scratch folder, and no reading the user's home (keys, chats,
-            // histories): Python may read itself, its environment and the scratch folder, nothing else private.
+            // No network, no writes outside the scratch folder, and no reading anything outside it and the Python
+            // installation: home, keys, chats, /etc, /var and other programs' temporary folders are denied, so
+            // `read`'s credential check can't be bypassed. The system folders Python and its libraries need to
+            // start stay readable.
             let mut allowed = vec![dir.clone(), venv.clone()];
+            let mut roots = vec![python.clone()];
             if let Ok(real_py) = std::fs::canonicalize(&python) {
-                if real_py.starts_with(&home) {
-                    if let Some(prefix) = real_py.parent().and_then(Path::parent) {
+                roots.push(real_py);
+            }
+            for py in &roots {
+                if let Some(prefix) = py.parent().and_then(Path::parent) {
+                    if prefix.starts_with(&home) || prefix.starts_with("/opt/homebrew") || prefix.starts_with("/usr/local") {
                         allowed.push(prefix.to_path_buf());
+                    }
+                    if prefix.starts_with("/opt/homebrew") {
+                        allowed.push(PathBuf::from("/opt/homebrew"));
                     }
                 }
             }
             let allow: String = allowed.iter().map(|p| format!(" (subpath \"{}\")", p.display())).collect();
+            let deny: String = [
+                "/Users", "/home", "/root", "/private/var/root", "/Volumes", "/tmp", "/private/tmp", "/var",
+                "/private/var", "/Applications", "/etc", "/private/etc", "/opt", "/usr/local", "/Library", "/mnt",
+                "/media", "/srv", "/net", "/cores",
+            ]
+            .iter()
+            .map(|p| format!(" (subpath \"{p}\")"))
+            .collect();
             let profile = format!(
-                "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath \"{}\") (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))(deny file-read* (subpath \"{}\"))(allow file-read*{})",
+                "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath \"{}\") (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))(deny file-read-data{})(allow file-read-data{})",
                 dir.display(),
-                home.display(),
+                deny,
                 allow
             );
             let mut c = Command::new("/usr/bin/sandbox-exec");
@@ -706,7 +728,9 @@ impl Tool for MathPython {
                     c.args(["--ro-bind", &v, &v]);
                 }
             }
-            c.args(["--bind", &d, &d, "--unshare-net", "--die-with-parent", "--chdir", &d, &py, "-I", "-B", "main.py"]);
+            // No network, no IPC (path-based unix sockets such as the session bus stay reachable under --unshare-net),
+            // and no other process to signal.
+            c.args(["--bind", &d, &d, "--unshare-net", "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--chdir", &d, &py, "-I", "-B", "main.py"]);
             c.env_remove("DBUS_SESSION_BUS_ADDRESS").env_remove("XDG_RUNTIME_DIR");
             c
         } else {
@@ -714,7 +738,7 @@ impl Tool for MathPython {
             c.args(["-I", "-B", "main.py"]);
             c
         };
-        cmd.current_dir(&dir).env("MPLBACKEND", "Agg");
+        cmd.current_dir(&dir).env("MPLBACKEND", "Agg").env("TMPDIR", &dir);
         let timeout = Duration::from_secs(args["timeout_seconds"].as_u64().unwrap_or(60).clamp(1, 1800));
         let done = util::run(cmd, &[], timeout, ctx.cancel);
         let _ = std::fs::remove_dir_all(&dir);
@@ -908,8 +932,9 @@ impl Tool for ProofVerify {
             "disproof": {"type": "boolean"}
         }, "required": ["code"]})
     }
+    // Submitting a proof runs Lean, which evaluates `#eval` while it elaborates: a command, not an internal step.
     fn kind(&self, _: &Value) -> Kind {
-        Kind::Internal
+        Kind::Exec
     }
     fn summary(&self, args: &Value) -> String {
         if args["disproof"].as_bool() == Some(true) { "disproof".into() } else { "proof".into() }
@@ -1468,6 +1493,11 @@ mod tests {
         assert_eq!(forbidden_word("-- no sorry here\n/- nor axiom -/ theorem x : True := trivial"), None);
         assert_eq!(forbidden_word("theorem sorryless : True := trivial"), None);
         assert_eq!(forbidden_word("@[implemented_by f] def g := 1"), Some("implemented_by"));
+        assert_eq!(forbidden_word("#eval IO.Process.output { cmd := \"id\" }"), Some("#eval"));
+        assert_eq!(forbidden_word("initialize cheat : IO Unit ← pure ()"), Some("initialize"));
+        assert_eq!(forbidden_word("run_cmd \"id\""), Some("run_cmd"));
+        assert_eq!(forbidden_word("#exit"), Some("#exit"));
+        assert_eq!(forbidden_word("def e := 2"), None);
     }
 
     #[test]

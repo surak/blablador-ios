@@ -5,6 +5,7 @@
 //! mode declines whatever would ask.
 
 use crate::plugin::{Kind, Plugin, Session, Tool, ToolCtx, ToolOutput};
+use crate::plugins::permissions::{Mode, Permissions};
 use crate::util;
 use serde_json::{json, Value};
 use std::io::{BufRead, BufReader};
@@ -70,9 +71,12 @@ fn parse(lines: &str) -> Outcome {
 }
 
 /// The permission mode a child runs in. Explore has to be able to grep, so it gets careful mode: looking commands
-/// run, anything that changes a file is declined (a child has no one to ask).
-fn mode_for(args: &Value) -> &'static str {
-    if args["kind"].as_str() == Some("general") {
+/// run, anything that changes a file is declined (a child has no one to ask). A parent in plan mode stays
+/// read-only: its child runs in plan mode too.
+fn mode_for(args: &Value, parent: Option<Mode>) -> &'static str {
+    if parent == Some(Mode::Plan) {
+        "plan"
+    } else if args["kind"].as_str() == Some("general") {
         "accept-edits"
     } else {
         "careful"
@@ -81,6 +85,7 @@ fn mode_for(args: &Value) -> &'static str {
 
 struct TaskTool {
     model: String,
+    permissions: Option<Arc<Permissions>>,
 }
 
 impl Tool for TaskTool {
@@ -113,7 +118,7 @@ impl Tool for TaskTool {
     }
     fn run(&self, args: &Value, ctx: &ToolCtx) -> ToolOutput {
         let Some(prompt) = args["prompt"].as_str().filter(|p| !p.trim().is_empty()) else { return ToolOutput::err("Give a prompt.") };
-        let mode = mode_for(args);
+        let mode = mode_for(args, self.permissions.as_ref().map(|p| p.mode()));
         let Some(me) = util::own_exe() else {
             return ToolOutput::err(
                 "Can't find bla's own program to start the subagent from: it was moved or deleted under this \
@@ -185,11 +190,13 @@ impl Tool for TaskTool {
 
 pub struct Agents {
     model: String,
+    /// The session's permission plugin, when it is on: a child started in plan mode is in plan mode too.
+    permissions: Option<Arc<Permissions>>,
 }
 
 impl Agents {
-    pub fn new(model: &str) -> Agents {
-        Agents { model: model.to_string() }
+    pub fn new(model: &str, permissions: Option<Arc<Permissions>>) -> Agents {
+        Agents { model: model.to_string(), permissions }
     }
 }
 
@@ -201,7 +208,7 @@ impl Plugin for Agents {
         "Subagents: the task tool runs a fresh bla on a self-contained job (explore: read-only and in parallel; general)"
     }
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        vec![Arc::new(TaskTool { model: self.model.clone() })]
+        vec![Arc::new(TaskTool { model: self.model.clone(), permissions: self.permissions.clone() })]
     }
     fn system_prompt(&self, _session: &Session, sections: &mut Vec<String>) {
         sections.push(GUIDE.to_string());
@@ -238,9 +245,12 @@ mod tests {
     /// learn nothing else. Careful mode runs looking commands and declines everything that changes a file.
     #[test]
     fn explore_may_look_but_not_change() {
-        assert_eq!(mode_for(&json!({"kind": "explore"})), "careful");
-        assert_eq!(mode_for(&json!({})), "careful");
-        assert_eq!(mode_for(&json!({"kind": "general"})), "accept-edits");
-        assert_ne!(mode_for(&json!({"kind": "explore"})), "plan", "plan refuses the bash a search needs");
+        assert_eq!(mode_for(&json!({"kind": "explore"}), None), "careful");
+        assert_eq!(mode_for(&json!({}), None), "careful");
+        assert_eq!(mode_for(&json!({"kind": "general"}), None), "accept-edits");
+        assert_ne!(mode_for(&json!({"kind": "explore"}), None), "plan", "plan refuses the bash a search needs");
+        // A parent in plan mode stays read-only: its child cannot escape into careful mode.
+        assert_eq!(mode_for(&json!({"kind": "explore"}), Some(Mode::Plan)), "plan");
+        assert_eq!(mode_for(&json!({"kind": "general"}), Some(Mode::Plan)), "plan");
     }
 }
