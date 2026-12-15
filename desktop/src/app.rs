@@ -205,6 +205,11 @@ impl App {
             spoken_next: false,
         };
         media::clear_decrypted();
+        // Files no chat names any more are leftovers of a disappearing chat or of a quit between saving a file
+        // and saving its chat: removed at start so nothing stays unaccounted for.
+        let named: std::collections::HashSet<String> = app.chats.iter().flat_map(|c| c.media()).collect();
+        media::sweep(&named);
+        crate::knowledge::sweep(&app.bases);
         app.current = app.chats.first().map(|c| c.id);
         app.load_models();
         app
@@ -970,10 +975,28 @@ impl App {
     }
 
     /// "Forget everything": the chats go and so does the memory, so in the end nothing of the user stays on
-    /// the device — neither what they said in a chat nor what was learned about them from it.
+    /// the device — neither what they said in a chat nor what was learned about them from it. Knowledge bases,
+    /// custom instructions, molecular results, room scans, plain copies and the bla sessions of the chats go
+    /// too; the API key and settings stay.
     fn forget_everything(&mut self) {
+        let sessions: Vec<String> = self.chats.iter().filter_map(|c| c.bla_session.clone()).collect();
         self.delete_all_chats();
         self.memory.lock().unwrap().delete_all();
+        self.settings.instructions.clear();
+        self.settings.save();
+        crate::knowledge::delete_all();
+        self.bases.clear();
+        self.proteins.forget_all();
+        let _ = std::fs::remove_dir_all(storage::path("rooms"));
+        let _ = std::fs::remove_dir_all(crate::proof::work_dir());
+        media::clear_decrypted();
+        let sessions_dir = crate::audit::bla_home().join("sessions");
+        for id in sessions {
+            if id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
+                let _ = std::fs::remove_file(sessions_dir.join(format!("{id}.jsonl")));
+                let _ = std::fs::remove_file(sessions_dir.join(format!("{id}.name")));
+            }
+        }
     }
 
     fn regenerate(&mut self) {
@@ -2059,7 +2082,7 @@ impl App {
                 self.confirm_delete_all = true;
             }
             if self.confirm_forget_everything {
-                ui.label("Delete every chat and every memory? What Blablador learned about you and the memories you added go too, so it starts over knowing nothing about you. This can't be undone.");
+                ui.label("Delete every chat, every memory, every knowledge base, custom instructions, molecular results and room scans? Your API key and settings stay. This can't be undone.");
                 ui.horizontal(|ui| {
                     if ui.button("Forget everything").clicked() {
                         self.forget_everything();
@@ -2069,7 +2092,7 @@ impl App {
                         self.confirm_forget_everything = false;
                     }
                 });
-            } else if ui.button("Forget everything…").on_hover_text("Deletes every chat and every memory").clicked() {
+            } else if ui.button("Forget everything…").on_hover_text("Deletes every chat, memory, knowledge base, custom instruction, molecular result and room scan").clicked() {
                 self.confirm_forget_everything = true;
             }
             ui.separator();

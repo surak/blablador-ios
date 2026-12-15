@@ -245,7 +245,24 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         tasks.scheduleAlarm()
         refresh()
         EncryptedStorage.removeDecryptedCopies(application)
-        viewModelScope.launch(Dispatchers.IO) { EncryptedStorage.encryptOldFiles(application) }
+        viewModelScope.launch(Dispatchers.IO) {
+            EncryptedStorage.encryptOldFiles(application)
+            sweepOrphans()
+        }
+    }
+
+    /** Removes files no chat, job or base names any more: a disappearing chat's media after the process was killed. */
+    private fun sweepOrphans() {
+        val messages = conversations.flatMap { it.allMessages }
+        EncryptedStorage.sweep(getApplication<Application>(), java.io.File(getApplication<Application>().filesDir, "images"), messages.flatMap { it.images }.toSet())
+        EncryptedStorage.sweep(getApplication<Application>(), java.io.File(getApplication<Application>().filesDir, "audio"), messages.flatMap { it.audio }.toSet())
+        EncryptedStorage.sweep(getApplication<Application>(), java.io.File(getApplication<Application>().filesDir, "videos"), messages.flatMap { it.videos }.toSet())
+        EncryptedStorage.sweep(getApplication<Application>(), java.io.File(getApplication<Application>().filesDir, "datafiles"), messages.flatMap { it.documents }.mapNotNull { it.dataFile }.toSet())
+        EncryptedStorage.sweep(getApplication<Application>(), java.io.File(getApplication<Application>().filesDir, "molecular"), proteins.jobs.map { it.fileName }.toSet() + "molecular.json")
+        val knowledgeDir = java.io.File(getApplication<Application>().filesDir, "knowledge")
+        knowledgeDir.listFiles()?.filter { it.isDirectory }?.forEach { dir ->
+            if (knowledge.bases.none { it.id == dir.name }) dir.deleteRecursively()
+        }
     }
 
     // MARK: Settings
@@ -531,6 +548,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     fun forgetEverything() {
         deleteAll()
         memory.deleteAll()
+        EncryptedStorage.removeDecryptedCopies(getApplication())
     }
 
     // MARK: Attachments

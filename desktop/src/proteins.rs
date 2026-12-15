@@ -289,6 +289,16 @@ impl Default for Proteins {
 }
 
 impl Proteins {
+    /// "Forget everything": the jobs and the result archives they kept go together.
+    pub fn forget_all(&mut self) {
+        let mut shared = self.shared.lock().unwrap();
+        shared.jobs.clear();
+        shared.save();
+        drop(shared);
+        let _ = std::fs::remove_dir_all(folder());
+        self.viewer = None;
+    }
+
     /// Called every frame, whether the window is open or not: a result left undownloaded is a result lost.
     pub fn update(&mut self, ctx: &egui::Context, runtime: &tokio::runtime::Runtime, api: &Api) {
         if self.shared.lock().unwrap().jobs.iter().any(needs_work) {

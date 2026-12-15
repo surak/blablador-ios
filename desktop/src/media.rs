@@ -339,6 +339,18 @@ fn unix_uid() -> u32 {
     }
 }
 
+/// Deletes saved files no chat names any more — a disappearing chat's media after the app quit, or a crash
+/// between saving a file and saving the chat.
+pub fn sweep(keep: &std::collections::HashSet<String>) {
+    let Ok(entries) = std::fs::read_dir(folder()) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !keep.contains(&name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 /// Removes the folder of plain copies and everything in it.
 pub fn clear_decrypted() {
     let _ = std::fs::remove_dir_all(decrypted_folder());
@@ -417,6 +429,26 @@ mod tests {
         assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
         clear_decrypted();
         assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        match previous {
+            Some(value) => std::env::set_var("BLABLADOR_DATA_DIR", value),
+            None => std::env::remove_var("BLABLADOR_DATA_DIR"),
+        }
+    }
+
+    #[test]
+    fn a_sweep_removes_only_files_no_chat_names() {
+        let _env = crate::storage::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("blablador-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let previous = std::env::var("BLABLADOR_DATA_DIR").ok();
+        std::env::set_var("BLABLADOR_DATA_DIR", &dir);
+        let kept = save(b"kept", "jpg");
+        let orphan = save(b"orphan", "jpg");
+        let keep = std::collections::HashSet::from([kept.clone()]);
+        sweep(&keep);
+        assert!(load(&kept).is_some());
+        assert!(load(&orphan).is_none());
         let _ = std::fs::remove_dir_all(&dir);
         match previous {
             Some(value) => std::env::set_var("BLABLADOR_DATA_DIR", value),

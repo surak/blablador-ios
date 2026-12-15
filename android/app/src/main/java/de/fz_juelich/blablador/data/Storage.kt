@@ -157,6 +157,11 @@ object EncryptedStorage {
      * Removes every plain copy the app keeps for other apps to read: decrypted media, exports, camera pictures,
      * shares and voice samples in the cache. Called when the app starts and when it leaves the screen.
      */
+    /** Deletes files in [directory] that no chat, job or base names any more: leftovers of a disappearing chat after the process was killed. */
+    fun sweep(context: Context, directory: File, keep: Set<String>) {
+        directory.listFiles()?.forEach { if (it.isFile && it.name !in keep) it.delete() }
+    }
+
     fun removeDecryptedCopies(context: Context) {
         for (name in listOf("decrypted", "exports", "camera", "shared", "legacy")) File(context.cacheDir, name).deleteRecursively()
         context.cacheDir?.listFiles()?.filter { it.name.startsWith("talk-") || it.name == "voice-sample.wav" || it.name == "voice-download" }?.forEach { it.delete() }

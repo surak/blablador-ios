@@ -75,6 +75,23 @@ pub fn delete_base(id: Uuid) {
     let _ = std::fs::remove_file(store_path(id));
 }
 
+/// Deletes every base: the list and each base's passages and vectors.
+pub fn delete_all() {
+    let _ = std::fs::remove_dir_all(root());
+}
+
+/// Deletes store files of bases that are no longer in the list.
+pub fn sweep(bases: &[KnowledgeBase]) {
+    let keep: std::collections::HashSet<String> = bases.iter().map(|b| format!("{}.json", b.id)).collect();
+    let Ok(entries) = std::fs::read_dir(root()) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        if name.ends_with(".json") && name != "bases.json" && !keep.contains(&name) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
 pub fn remove_document(base: Uuid, document: Uuid) {
     let store = load_store(base);
     let mut kept = Store { dimension: store.dimension, ..Default::default() };

@@ -246,7 +246,7 @@ struct SettingsView: View {
                 } header: {
                     Text("Chats and memory")
                 } footer: {
-                    Text("Delete all chats removes every chat and what went with them — photos, documents, audio, videos — and forgets the history: earlier chats can't be searched any more. Memory is kept. Forget everything does that and also deletes every memory in Settings → Memory, so the assistant starts over knowing nothing about you. Neither can be undone.")
+                    Text("Delete all chats removes every chat and what went with them — photos, documents, audio, videos — and forgets the history: earlier chats can't be searched any more. Memory is kept. Forget everything does that and also deletes every memory in Settings → Memory, so the assistant starts over knowing nothing about you. Knowledge bases, skills, scheduled tasks, MCP servers and custom instructions are kept. Neither can be undone.")
                 }
 
                 TelegramSection()

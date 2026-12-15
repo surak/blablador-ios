@@ -202,7 +202,7 @@ fun SettingsScreen(vm: ChatViewModel, onOpenKnowledge: () -> Unit, onOpenVoices:
             TextButton(onClick = { confirmForgetAll = true }) { Text("Forget everything", color = MaterialTheme.colorScheme.error) }
             Text("Delete all chats removes every chat and what went with them — photos, documents, audio, videos — " +
                 "and forgets the history, so earlier chats can't be searched any more. Memory is kept. " +
-                "Forget everything does that and also forgets every memory, so the assistant starts over knowing nothing about you.",
+                "Forget everything does that and also forgets every memory, so the assistant starts over knowing nothing about you. Knowledge bases, skills, scheduled tasks, MCP servers, custom instructions and settings are kept.",
                 style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
             val context = LocalContext.current

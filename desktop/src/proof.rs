@@ -81,7 +81,7 @@ pub fn title(request: &str) -> String {
 }
 
 /// Where bla works: its own folder, so a chat's files never land in the user's.
-fn work_dir() -> PathBuf {
+pub(crate) fn work_dir() -> PathBuf {
     crate::audit::bla_home().join("proof").join("work")
 }
 
