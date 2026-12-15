@@ -211,14 +211,22 @@ enum EncryptedStorage {
         return nil
     }
 
-    /// Reads and decrypts any file; `isPlain` recognises unencrypted files from older versions, which are converted.
+    /// Set once the old plain files have been encrypted on first launch. After that a plain file where an encrypted
+    /// one is expected is not read: whoever can write to the app's folder could otherwise replace the data this way.
+    nonisolated(unsafe) static var migrationDoneKey = "storageMigrationDone"
+
+    /// Whether plain files from versions before 3.0 may still be read and converted.
+    static var acceptsPlainFiles: Bool { !UserDefaults.standard.bool(forKey: migrationDoneKey) }
+
+    /// Reads and decrypts any file; `isPlain` recognises unencrypted files from older versions, which are converted
+    /// while the migration is still open. Once it is done, a plain file is treated like an unreadable one.
     static func readFile(_ url: URL, isPlain: (Data) -> Bool) -> Data? {
         guard let stored = try? Data(contentsOf: url) else { return nil }
         if let key = key(create: false), let box = try? AES.GCM.SealedBox(combined: stored),
            let data = try? AES.GCM.open(box, using: key) {
             return data
         }
-        guard keychainAvailable, isPlain(stored) else { return nil }
+        guard keychainAvailable, acceptsPlainFiles, isPlain(stored) else { return nil }
         write(stored, to: url)
         return stored
     }
@@ -263,6 +271,8 @@ enum EncryptedStorage {
             if let floats = try? Data(contentsOf: vectors) { write(floats, to: vectors) }
             write(data, to: chunks)
         }
+        // Only now, when everything old has been converted, plain files stop being accepted.
+        UserDefaults.standard.set(true, forKey: migrationDoneKey)
     }
 
     // MARK: - Decrypted copies

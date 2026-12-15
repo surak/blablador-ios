@@ -38,6 +38,16 @@ final class StorageTests: XCTestCase {
         XCTAssertEqual(EncryptedStorage.read(file), plain)
     }
 
+    func testPlainFileIsRefusedOnceTheMigrationIsDone() throws {
+        UserDefaults.standard.set(true, forKey: EncryptedStorage.migrationDoneKey)
+        defer { UserDefaults.standard.removeObject(forKey: EncryptedStorage.migrationDoneKey) }
+        let file = folder.appendingPathComponent("replaced.json")
+        try Data(#"{"replaced":true}"#.utf8).write(to: file)
+        XCTAssertNil(EncryptedStorage.read(file), "a plain file must not replace an encrypted one")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path + ".unreadable"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
     func testUnreadableFileIsMovedAsideNotOverwritten() throws {
         let file = folder.appendingPathComponent("broken.json")
         try Data([1, 2, 3, 4, 5]).write(to: file)
