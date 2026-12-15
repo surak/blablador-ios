@@ -389,7 +389,7 @@ fn install_service_saying(say: bool) -> Result<(), String> {
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0"><dict>
   <key>Label</key><string>{LABEL}</string>
-  <key>ProgramArguments</key><array><string>{}</string><string>serve</string><string>--telegram</string></array>
+  <key>ProgramArguments</key><array><string>{}</string><string>serve</string><string>--telegram</string><string>--mode</string><string>careful</string></array>
   <key>WorkingDirectory</key><string>{}</string>
   <key>RunAtLoad</key><true/>
   <key>KeepAlive</key><true/>
@@ -405,7 +405,7 @@ fn install_service_saying(say: bool) -> Result<(), String> {
         )
     } else if cfg!(unix) {
         format!(
-            "[Unit]\nDescription=bla on Telegram\nAfter=network-online.target\n\n[Service]\nExecStart={} serve --telegram\nWorkingDirectory={}\nRestart=always\nRestartSec=30\nNice=10\nIOSchedulingClass=idle\n\n[Install]\nWantedBy=default.target\n",
+            "[Unit]\nDescription=bla on Telegram\nAfter=network-online.target\n\n[Service]\nExecStart={} serve --telegram --mode careful\nWorkingDirectory={}\nRestart=always\nRestartSec=30\nNice=10\nIOSchedulingClass=idle\n\n[Install]\nWantedBy=default.target\n",
             bla.display(), home.display()
         )
     } else {
@@ -419,7 +419,7 @@ fn install_service_saying(say: bool) -> Result<(), String> {
 /// Windows: a hidden PowerShell start in the user's Startup folder, and started now.
 fn windows_startup(bla: &std::path::Path, say: bool) -> Result<(), String> {
     let line = format!(
-        "powershell -WindowStyle Hidden -Command \"Start-Process -WindowStyle Hidden -FilePath '{}' -ArgumentList 'serve','--telegram' -WorkingDirectory '{}'\"\r\n",
+        "powershell -WindowStyle Hidden -Command \"Start-Process -WindowStyle Hidden -FilePath '{}' -ArgumentList 'serve','--telegram','--mode','careful' -WorkingDirectory '{}'\"\r\n",
         bla.display(),
         util::home().display()
     );

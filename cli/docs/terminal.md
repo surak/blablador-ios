@@ -105,6 +105,12 @@ export BLA_TELEGRAM_TOKEN=123456:AA…          # from @BotFather
 bla serve --telegram --telegram-allow 4242    # your chat id
 ```
 
+The service `bla telegram` installs runs `bla serve --telegram --mode careful`: every command that
+does more than look asks in the chat first. Group chats are refused unless `--telegram-groups` (or
+`"groups": true` in `~/.bla/telegram.json`) says otherwise, because everyone in a group can then give
+orders and answer approvals. An `always` answered in the chat lasts for that run only; it is never
+saved to the project's approvals.
+
 The token and the allowed chats can live in `~/.bla/telegram.json` instead:
 
 ```json

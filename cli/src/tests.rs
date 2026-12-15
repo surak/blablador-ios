@@ -404,6 +404,7 @@ fn serve_once(agent: &mut Agent, base: &str, allowed: Vec<i64>, calls: &Arc<Mute
     let options = crate::telegram::Options {
         token: "test-token".into(),
         allowed,
+        groups: false,
         speak: false,
         language: None,
         endpoint: "http://127.0.0.1:1/v1".into(),
@@ -443,6 +444,22 @@ fn telegram_refuses_a_stranger() {
     let sent: Vec<&Value> = calls.iter().filter(|(m, _)| m == "sendMessage").map(|(_, b)| b).collect();
     assert_eq!(sent.len(), 1, "sent: {sent:?}");
     assert!(sent[0].get("text").and_then(|t| t.as_str()).unwrap_or_default().contains("not yours"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A group chat is refused unless groups were asked for: everyone in it could give orders.
+#[test]
+fn telegram_refuses_a_group_chat() {
+    let dir = temp();
+    let (address, asked) = fake_server(vec![vec![text("should never run")]]);
+    let mut agent = agent(&address, &dir, permissions::Mode::Default);
+    let (base, calls) = fake_telegram(json!({"chat": {"id": 4242, "type": "supergroup"}, "from": {"username": "surak"}, "text": "delete everything"}));
+    serve_once(&mut agent, &base, vec![4242], &calls);
+    assert!(asked.lock().unwrap().is_empty(), "the model was asked anyway");
+    let calls = calls.lock().unwrap();
+    let sent: Vec<&Value> = calls.iter().filter(|(m, _)| m == "sendMessage").map(|(_, b)| b).collect();
+    assert_eq!(sent.len(), 1, "sent: {sent:?}");
+    assert!(sent[0].get("text").and_then(|t| t.as_str()).unwrap_or_default().contains("group"));
     let _ = std::fs::remove_dir_all(dir);
 }
 

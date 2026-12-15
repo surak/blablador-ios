@@ -40,6 +40,9 @@ pub struct Options {
     pub token: String,
     /// The only chats whose messages are run. Nothing works without at least one.
     pub allowed: Vec<i64>,
+    /// Allow chats that are not private (groups and channels). Off unless asked: everyone in a group
+    /// can then give orders and answer approvals.
+    pub groups: bool,
     /// Answer with a voice note as well as the text.
     pub speak: bool,
     /// What language to expect in voice notes; Whisper guesses without it.
@@ -61,6 +64,8 @@ Send a voice note and it listens.\n\n\
 /help — this";
 
 pub fn serve(agent: &mut Agent, options: Options) -> Result<(), String> {
+    // What is approved in the chat is for this run only, never saved to the project's approvals.
+    agent.persist_approvals = false;
     let bot = Bot::new(&options.token, &options.api);
     let me = bot.call("getMe", &json!({}))?;
     let name = me.get("username").and_then(|u| u.as_str()).unwrap_or("the bot").to_string();
@@ -90,6 +95,13 @@ pub fn serve(agent: &mut Agent, options: Options) -> Result<(), String> {
             let who = message.pointer("/from/username").and_then(|u| u.as_str()).unwrap_or("someone");
             println!("Refused a message from {who} (chat {chat}). Add --telegram-allow {chat} to let them in.");
             let _ = mail.bot.send(chat, "This bla is not yours to talk to.");
+            continue;
+        }
+        // A group chat is everyone in it: only allowed when asked for with --telegram-groups.
+        if !options.groups && is_group(message) {
+            let kind = message.pointer("/chat/type").and_then(|t| t.as_str()).unwrap_or("group");
+            println!("Refused a message from {kind} chat {chat}. Start it with --telegram-groups to allow groups.");
+            let _ = mail.bot.send(chat, "This bla does not take orders in group chats.");
             continue;
         }
 
@@ -142,6 +154,11 @@ pub fn serve(agent: &mut Agent, options: Options) -> Result<(), String> {
         sessions.insert(chat, done);
     }
     Ok(())
+}
+
+/// Whether a message comes from a group, supergroup or channel rather than a private chat.
+fn is_group(message: &Value) -> bool {
+    matches!(message.pointer("/chat/type").and_then(|t| t.as_str()), Some("group" | "supergroup" | "channel"))
 }
 
 /// The words of a message: what was typed, or what a voice note or an audio file says.

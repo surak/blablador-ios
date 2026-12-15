@@ -46,7 +46,7 @@ const USAGE: &str = "Usage: bla [options] [question…]
        bla login | logout | sessions | plugins | trust | update | swarm [ID]
        bla audit [PATH] [options]   a security audit by several models (bla audit --help)
        bla telegram [setup|--from-hermes|status|start|stop|off|give-back]
-       bla serve --telegram [--telegram-allow ID]…
+       bla serve --telegram [--telegram-allow ID]… [--telegram-groups]
 
 Asks Blablador and lets it work in the current folder: read, edit and write files and run commands,
 asking before it changes anything. Text piped in is added to the question:
@@ -71,6 +71,7 @@ Options:
       --telegram        (with serve) answer on Telegram, with the bot token in
                         BLA_TELEGRAM_TOKEN or ~/.bla/telegram.json
       --telegram-allow ID  a chat that may talk to it (repeatable, and required)
+      --telegram-groups    also allow group chats (off: everyone there could give orders)
       --speak           (with serve) read the answers aloud as voice notes
       --quiet           no update of bla at the start of a chat
   -l, --models          list the models
@@ -98,6 +99,7 @@ struct Args {
     list_models: bool,
     telegram: bool,
     telegram_allow: Vec<i64>,
+    telegram_groups: bool,
     speak: bool,
     quiet: bool,
     words: Vec<String>,
@@ -139,6 +141,7 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
                 let id = value(&mut it, &arg)?;
                 a.telegram_allow.push(id.parse().map_err(|_| format!("--telegram-allow wants a chat id, not {id}"))?);
             }
+            "--telegram-groups" => a.telegram_groups = true,
             "--speak" => a.speak = true,
             "--quiet" => a.quiet = true,
             "-h" | "--help" => return Err(USAGE.into()),
@@ -316,6 +319,8 @@ fn main() {
     }
     let mode = match args.mode.as_deref().or(settings.permissions.mode.as_deref()) {
         Some(m) => Mode::parse(m).unwrap_or_else(|| fail("Modes: default, careful, plan, yolo")),
+        // Serving on Telegram is reachable from a phone: careful unless set otherwise.
+        None if args.telegram => Mode::Careful,
         None => Mode::Default,
     };
     let mut disabled = args.disabled.clone();
@@ -661,6 +666,7 @@ fn serve(agent: &mut Agent, settings: &Settings, args: &Args) -> Result<(), Stri
     if let Some(list) = saved.get("allow").and_then(|a| a.as_array()) {
         allowed.extend(list.iter().filter_map(|c| c.as_i64()));
     }
+    let groups = args.telegram_groups || saved.get("groups").and_then(|g| g.as_bool()).unwrap_or(false);
     allowed.sort_unstable();
     allowed.dedup();
     let key = secret::api_key().ok_or("No API key. Run `bla login`.")?;
@@ -669,6 +675,7 @@ fn serve(agent: &mut Agent, settings: &Settings, args: &Args) -> Result<(), Stri
         telegram::Options {
             token,
             allowed,
+            groups,
             speak: args.speak,
             language: None,
             endpoint: settings.endpoint.clone(),

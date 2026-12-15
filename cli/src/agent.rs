@@ -25,6 +25,8 @@ pub struct Agent {
     pub interactive: bool,
     /// Approve everything that would ask (--yes).
     pub yes: bool,
+    /// Whether "always" is saved for the project. Off for the Telegram bridge: answers there are for the session only.
+    pub persist_approvals: bool,
     pub cancel: Arc<AtomicBool>,
     /// Extra instructions from -s.
     pub instructions: Option<String>,
@@ -92,6 +94,7 @@ impl Agent {
             goal_max_steps: 1000,
             interactive: false,
             yes: false,
+            persist_approvals: true,
             cancel: Arc::new(AtomicBool::new(false)),
             instructions: None,
             spoken: false,
@@ -448,7 +451,9 @@ impl Agent {
                             Approval::Once => true,
                             Approval::Always => {
                                 self.always.extend(keys);
-                                self.save_always();
+                                if self.persist_approvals {
+                                    self.save_always();
+                                }
                                 true
                             }
                             Approval::No => {
