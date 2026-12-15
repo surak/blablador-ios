@@ -17,7 +17,7 @@ ctrlc = "3"
 rpassword = "7"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 unicode-width = "0.2"
-aes-gcm = "0.10"
+aes-gcm = "0.11"
 rand = "0.8"
 base64 = "0.22"
 cpal = "0.18"
