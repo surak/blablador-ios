@@ -218,8 +218,8 @@ fn run_limited(mut command: Command, bytes: &[u8], timeout: Duration) -> Result<
             Ok(None) if std::time::Instant::now() >= deadline => {
                 let _ = child.kill();
                 let _ = child.wait();
-                let _ = writer.join();
-                let _ = reader.join();
+                // The writer and reader threads see the closed pipes and end on their own; a grandchild that
+                // still holds them must not keep bla waiting.
                 return Err(format!("pdftotext took longer than {} s and was stopped.", timeout.as_secs()));
             }
             Ok(None) => std::thread::sleep(Duration::from_millis(10)),
@@ -784,7 +784,7 @@ mod tests {
     #[test]
     fn a_pdf_parser_that_hangs_is_stopped() {
         let mut hang = Command::new("sh");
-        hang.args(["-c", "sleep 30"]);
+        hang.args(["-c", "exec sleep 30"]);
         let started = std::time::Instant::now();
         let refused = run_limited(hang, b"", Duration::from_millis(200)).unwrap_err();
         assert!(refused.contains("took longer than"), "{refused}");
