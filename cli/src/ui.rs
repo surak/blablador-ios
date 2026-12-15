@@ -34,6 +34,11 @@ pub trait Ui {
     }
 }
 
+/// Text safe to print on one line of the terminal: no escape codes, no control characters, no line breaks.
+fn one_line(text: &str) -> String {
+    crate::tui::clean(text).split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 pub struct Terminal {
     /// In a chat everything goes to stdout; in one-shot mode only the answer does, the rest to stderr.
     pub chat: bool,
@@ -136,10 +141,13 @@ impl Ui for Terminal {
 
     fn approve(&mut self, name: &str, summary: &str, reason: &str) -> Approval {
         self.close_line();
+        // The command comes from the model: escape sequences must not hide or change what is approved,
+        // and a line break in it must not look like a line of this prompt.
+        let (summary, reason) = (one_line(summary), one_line(reason));
         let s = Style::stderr();
         eprintln!("{} {} {}", s.yellow("?"), s.bold(name), summary);
         if !reason.is_empty() {
-            eprintln!("  {}", s.dim(reason));
+            eprintln!("  {}", s.dim(&reason));
         }
         eprint!("  Allow? [y]es  [a]lways here  [n]o › ");
         let _ = std::io::stderr().flush();
