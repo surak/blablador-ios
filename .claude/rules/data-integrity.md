@@ -3,7 +3,7 @@ paths:
   - "Blablador/Blablador/{Key*,Chat*,Agent*,Memory,Recall,Permissions,MCP,WebSearch,ShareInbox,TelegramSetup}.swift"
   - "Tests/BlabladorTests/**/*.swift"
   - "android/app/src/**/{ChatViewModel,Storage,Memory,Recall,Permissions,WebPage,Mcp,Key*,TelegramScreen}.kt"
-  - "desktop/src/{storage,model,chat,app,handoff,tools,telegram}.rs"
+  - "desktop/src/{storage,model,chat,app,handoff,tools,telegram,mcp}.rs"
   - "cli/src/{secret,config,session,handoff,telegram*,app_chats}.rs"
   - "cli/src/plugins/**/*.rs"
   - "shared/src/{handoff,shell}.rs"

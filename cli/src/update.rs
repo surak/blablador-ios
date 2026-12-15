@@ -101,7 +101,8 @@ fn remembered() -> Option<(u64, String)> {
 fn read_state(file: &std::path::Path) -> Option<(u64, String)> {
     let text = std::fs::read_to_string(file).ok()?;
     let (when, tag) = text.split_once(' ')?;
-    Some((when.trim().parse().ok()?, tag.trim().to_string()))
+    // The same form check a fresh answer gets: only a plain version ever goes into a download address.
+    Some((when.trim().parse().ok()?, parse_version(tag.trim())?))
 }
 
 fn remember(tag: &str) {
@@ -715,6 +716,11 @@ mod tests {
         // Nonsense on disk must not be read as an old version.
         std::fs::write(&file, "nonsense\n").unwrap();
         assert_eq!(read_state(&file), None);
+        // Nor may a tag with anything but a version in it reach the download address.
+        std::fs::write(&file, "1700000000 ../../evil\n").unwrap();
+        assert_eq!(read_state(&file), None);
+        std::fs::write(&file, "1700000000 v3.12.2\n").unwrap();
+        assert_eq!(read_state(&file), Some((1700000000, "3.12.2".into())));
         let _ = std::fs::remove_file(&file);
     }
 }
