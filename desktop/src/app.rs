@@ -2,7 +2,7 @@
 //! Settings, Knowledge and Memory windows.
 
 use crate::api::Api;
-use crate::chat::{self, Approval, Event, Events, Turn};
+use crate::chat::{self, Approval, Ask, Event, Events, Turn};
 use crate::effort;
 use crate::knowledge::{self, KnowledgeBase};
 use crate::markdown;
@@ -20,8 +20,7 @@ use uuid::Uuid;
 
 struct PendingApproval {
     chat: Uuid,
-    command: String,
-    folder: String,
+    ask: Ask,
     reply: Option<oneshot::Sender<Approval>>,
 }
 
@@ -79,6 +78,9 @@ pub struct App {
     key_events: Option<std::sync::mpsc::Receiver<crate::handoff::Event>>,
     show_memory: bool,
     show_knowledge: bool,
+    /// MCP servers, and the window that manages them.
+    mcp: crate::mcp::Library,
+    mcp_window: crate::mcp::Window,
     /// Telegram in Settings: bla answering in a Telegram chat.
     telegram: crate::telegram::Telegram,
     /// A newer release, shown at the top with its tagline.
@@ -171,6 +173,8 @@ impl App {
             aside_questions: Arc::new(Mutex::new(HashMap::new())),
             show_memory: false,
             show_knowledge: false,
+            mcp: crate::mcp::Library::load(cc.egui_ctx.clone()),
+            mcp_window: Default::default(),
             mapper: Default::default(),
             notice: None,
             pending_command: None,
@@ -382,6 +386,10 @@ impl App {
             }
             Command::Settings | Command::Telegram => {
                 self.show_settings = true;
+                None
+            }
+            Command::Connect => {
+                self.mcp_window.open = true;
                 None
             }
             Command::Room => {
@@ -598,7 +606,7 @@ impl App {
                     }
                     self.save_chats();
                 }
-                Event::Approval { chat, command, folder, reply } => self.approvals.push(PendingApproval { chat, command, folder, reply: Some(reply) }),
+                Event::Approval { chat, ask, reply } => self.approvals.push(PendingApproval { chat, ask, reply: Some(reply) }),
                 Event::Title { chat, title } => {
                     if let Some(c) = self.chat_mut(chat) {
                         c.title = title;
@@ -947,6 +955,7 @@ impl App {
             knowledge,
             memory: self.memory.clone(),
             commands_allowed: self.allowed_chats.contains(&id),
+            mcp: self.mcp.clone(),
             needs_title,
             ephemeral,
             memory_locked,
@@ -1327,7 +1336,7 @@ impl App {
             self.new_disappearing_chat();
         }
         ui.add_space(6.0);
-        let bottom = 5.0 * 26.0 + 12.0;
+        let bottom = 6.0 * 26.0 + 12.0;
         egui::ScrollArea::vertical().max_height(ui.available_height() - bottom).auto_shrink([false, false]).show(ui, |ui| {
             let mut delete = None;
             let mut pick = None;
@@ -1370,7 +1379,7 @@ impl App {
         });
         ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
             ui.add_space(6.0);
-            for (label, flag) in [("Settings", &mut self.show_settings), ("Memory", &mut self.show_memory), ("Knowledge", &mut self.show_knowledge), ("3D room", &mut self.mapper.open), ("Proteins…", &mut self.proteins.open)] {
+            for (label, flag) in [("Settings", &mut self.show_settings), ("Memory", &mut self.show_memory), ("Knowledge", &mut self.show_knowledge), ("Connected tools", &mut self.mcp_window.open), ("3D room", &mut self.mapper.open), ("Proteins…", &mut self.proteins.open)] {
                 if ui.add_sized([ui.available_width(), 24.0], egui::Button::new(label).selected(*flag)).clicked() {
                     *flag = !*flag;
                 }
@@ -2286,23 +2295,46 @@ impl App {
     }
 
     fn approval_window(&mut self, ctx: &egui::Context) {
+        // Another chat's question may have been answered for this server meanwhile.
+        let library = self.mcp.clone();
+        self.approvals.retain_mut(|a| match &a.ask {
+            Ask::Server { id, .. } if library.is_allowed(*id) => {
+                if let Some(reply) = a.reply.take() {
+                    let _ = reply.send(Approval::Allow);
+                }
+                false
+            }
+            _ => true,
+        });
         let Some(pending) = self.approvals.first_mut() else { return };
         let mut answer = None;
         let title = self.chats.iter().find(|c| c.id == pending.chat).map(|c| c.title.clone()).unwrap_or_default();
-        egui::Window::new("Run this command?").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
-            ui.label(format!("Blablador wants to run a command for “{title}” in {}:", pending.folder));
+        let heading = match &pending.ask {
+            Ask::Command { .. } => "Run this command?".to_string(),
+            Ask::Server { name, .. } => format!("Allow MCP calls to {name}?"),
+        };
+        egui::Window::new(heading).id(egui::Id::new("approval")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            let (text, detail, choices): (String, &str, &[(&str, Approval)]) = match &pending.ask {
+                Ask::Command { command, folder } => (
+                    format!("Blablador wants to run a command for “{title}” in {folder}:"),
+                    command,
+                    &[("Allow", Approval::Allow), ("Allow for this chat", Approval::AllowForChat), ("Don't allow", Approval::Deny)],
+                ),
+                Ask::Server { name, tool, arguments, .. } => (
+                    format!("For “{title}”, Blablador wants to use {tool}. Allowing covers every tool of {name}, in every chat."),
+                    arguments,
+                    &[("For this session", Approval::AllowForSession), ("Always", Approval::AllowAlways), ("Don't allow", Approval::Deny)],
+                ),
+            };
+            ui.label(text);
             egui::Frame::group(ui.style()).show(ui, |ui| {
-                ui.add(egui::Label::new(RichText::new(&pending.command).monospace()).wrap());
+                egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| ui.add(egui::Label::new(RichText::new(detail).monospace()).wrap()));
             });
             ui.horizontal(|ui| {
-                if ui.button("Allow").clicked() {
-                    answer = Some(Approval::Allow);
-                }
-                if ui.button("Allow for this chat").clicked() {
-                    answer = Some(Approval::AllowForChat);
-                }
-                if ui.button("Don't allow").clicked() {
-                    answer = Some(Approval::Deny);
+                for (label, choice) in choices {
+                    if ui.button(*label).clicked() {
+                        answer = Some(*choice);
+                    }
                 }
             });
         });
@@ -2629,6 +2661,7 @@ impl eframe::App for App {
         self.settings_window(ctx);
         self.memory_window(ctx);
         self.knowledge_window(ctx);
+        self.mcp_window.show(ctx, &self.mcp, self.runtime.handle());
         let api = self.api();
         self.mapper.window(ctx, &self.runtime, api.clone());
         for (question, answer) in self.mapper.take_notes() {
