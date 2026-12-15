@@ -945,8 +945,8 @@ final class VoiceConversation: ObservableObject {
     // MARK: - Audio
 
     nonisolated static func decode(_ data: Data, to format: AVAudioFormat) throws -> [AVAudioPCMBuffer] {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".mp3")
-        try data.write(to: url)
+        let url = EncryptedStorage.privateTemporary.appendingPathComponent(UUID().uuidString + ".mp3")
+        try EncryptedStorage.writePrivate(data, to: url)
         defer { try? FileManager.default.removeItem(at: url) }
         let file = try AVAudioFile(forReading: url)
         guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(file.length)) else { return [] }

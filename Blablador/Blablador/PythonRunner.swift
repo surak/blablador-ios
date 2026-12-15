@@ -485,8 +485,7 @@ enum DataFiles {
         let copy = folder.appendingPathComponent(document.name.replacingOccurrences(of: "/", with: "_"))
         if FileManager.default.fileExists(atPath: copy.path) { return copy }
         guard let data = data(for: stored) else { return nil }
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard (try? data.write(to: copy, options: .atomic)) != nil else { return nil }
+        guard (try? EncryptedStorage.writePrivate(data, to: copy)) != nil else { return nil }
         return copy
     }
 

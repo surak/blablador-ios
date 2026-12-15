@@ -361,7 +361,7 @@ fun DocumentChip(document: DocumentAttachment, onRemove: (() -> Unit)? = null, m
     fun copy(): Pair<Uri, String>? {
         val bytes = made?.invoke() ?: return null
         val folder = File(File(context.cacheDir, "exports"), document.id).apply { mkdirs() }
-        val file = File(folder, document.name.replace("/", "_")).apply { writeBytes(bytes) }
+        val file = de.fz_juelich.blablador.data.EncryptedStorage.writePrivate(File(folder, document.name.replace("/", "_")), bytes)
         val mime = android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(file.extension.lowercase()) ?: "application/octet-stream"
         return androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file) to mime
     }
@@ -684,8 +684,8 @@ private fun DocumentButton(markdown: String, tint: androidx.compose.ui.graphics.
     /** Writes the file to the cache and lets the user pick an app to open it. */
     fun openIn(ext: String, mime: String, type: String, make: () -> ByteArray?) {
         val data = make() ?: return
-        val file = java.io.File(java.io.File(context.cacheDir, "exports").apply { mkdirs() }, "$name.$ext")
-        file.writeBytes(data)
+        val file = de.fz_juelich.blablador.data.EncryptedStorage.writePrivate(
+            java.io.File(java.io.File(context.cacheDir, "exports").apply { mkdirs() }, "$name.$ext"), data)
         val uri = androidx.core.content.FileProvider.getUriForFile(context, context.packageName + ".files", file)
         val view = Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         if (view.resolveActivity(context.packageManager) == null &&

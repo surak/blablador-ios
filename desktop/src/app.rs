@@ -2412,6 +2412,12 @@ fn assistant_message(ui: &mut egui::Ui, message: &Message, cache: &mut CommonMar
 }
 
 impl eframe::App for App {
+    /// Closing the app: no plain copies stay behind in the temp folder.
+    fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        media::clear_decrypted();
+    }
+
+
     /// ⌘V carrying a picture, or files copied in Finder, never reaches `update`: `egui-winit` turns ⌘V into the
     /// clipboard's *text* and, when there is none, returns without pushing any event at all — not even the keypress.
     /// So the keystroke is caught here, from the raw input, and the attachment made on the next frame.

@@ -591,10 +591,9 @@ extension DocumentExport {
     /// "Open in" list of apps (Word, Google Docs, Pages, Files…) on iPhone and iPad.
     @MainActor
     static func open(_ file: OfficeFile, name: String) {
-        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Exports", isDirectory: true)
-        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let folder = EncryptedStorage.privateTemporary.appendingPathComponent("Exports", isDirectory: true)
         let url = folder.appendingPathComponent(name).appendingPathExtension(file.kind.rawValue)
-        guard (try? file.data.write(to: url)) != nil else { return }
+        guard (try? EncryptedStorage.writePrivate(file.data, to: url)) != nil else { return }
 #if os(macOS)
         NSWorkspace.shared.open(url)
 #else
@@ -622,6 +621,20 @@ final class OpenInPresenter: NSObject, UIDocumentInteractionControllerDelegate {
         if !controller.presentPreview(animated: true) {
             controller.presentOptionsMenu(from: anchor, in: top.view, animated: true)
         }
+    }
+
+    /// The plain copy is deleted as soon as its preview or share sheet closes.
+    nonisolated func documentInteractionControllerDidEndPreview(_ controller: UIDocumentInteractionController) {
+        MainActor.assumeIsolated { cleanup(controller) }
+    }
+
+    nonisolated func documentInteractionControllerDidDismissOptionsMenu(_ controller: UIDocumentInteractionController) {
+        MainActor.assumeIsolated { cleanup(controller) }
+    }
+
+    @MainActor private func cleanup(_ controller: UIDocumentInteractionController) {
+        if let url = controller.url { try? FileManager.default.removeItem(at: url) }
+        if self.controller === controller { self.controller = nil }
     }
 
     nonisolated func documentInteractionControllerViewControllerForPreview(_ controller: UIDocumentInteractionController) -> UIViewController {

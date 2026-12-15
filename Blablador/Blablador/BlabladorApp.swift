@@ -60,6 +60,9 @@ private struct ShareInboxPickup: ViewModifier {
                 if phase == .active {
                     SiriCommandCenter.shared.takeInbox()
                     TaskScheduler.shared.check()
+                } else if phase == .background {
+                    // Leaving the app: no plain copies stay behind in the temp folder.
+                    EncryptedStorage.removeDecryptedCopies()
                 }
             }
     }
@@ -172,6 +175,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             guard flags == .command, event.charactersIgnoringModifiers == "c" else { return event }
             return NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil) ? nil : event
         }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        EncryptedStorage.removeDecryptedCopies()
     }
 }
 #endif

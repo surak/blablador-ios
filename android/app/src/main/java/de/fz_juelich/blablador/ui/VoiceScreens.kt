@@ -346,8 +346,9 @@ fun AddVoiceScreen(vm: ChatViewModel, onClose: () -> Unit) {
             sample?.let { data ->
                 Section("Transcript", footer = "Transcribed with Whisper. Fix any mistakes; an exact transcript gives a better clone.") {
                     TextButton(onClick = {
-                        val file = File(context.cacheDir, "voice-sample.wav").apply { writeBytes(data) }
-                        vm.playback.play(file)
+                        val file = de.fz_juelich.blablador.data.EncryptedStorage.writePrivate(
+                            File(File(context.cacheDir, "voice").apply { mkdirs() }, "voice-sample.wav"), data)
+                        vm.playback.play(file, delete = true)
                     }) { Icon(Icons.Outlined.PlayCircle, null); Spacer(Modifier.width(6.dp)); Text("Play sample") }
                     OutlinedTextField(transcript, { transcript = it }, Modifier.fillMaxWidth(),
                         placeholder = { Text("What is said in the sample") }, minLines = 2, maxLines = 8)

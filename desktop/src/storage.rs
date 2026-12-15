@@ -42,7 +42,8 @@ fn secret_file(name: &str) -> PathBuf {
 }
 
 /// Creates the file owner-only when it is made, so a secret is never readable by others, even briefly.
-fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+pub fn write_private(path: &Path, contents: &[u8]) -> std::io::Result<()> {
+
     use std::io::Write;
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create(true).truncate(true);
@@ -151,10 +152,15 @@ pub fn read_json<T: DeserializeOwned>(path: &Path) -> Option<T> {
     serde_json::from_slice(&read(path)?).ok()
 }
 
+/// Tests that change BLABLADOR_DATA_DIR hold this so they don't run over each other.
+#[cfg(test)]
+pub(crate) static ENV_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     #[test]
     fn round_trip() {
+        let _env = super::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let dir = std::env::temp_dir().join(format!("blablador-test-{}", uuid::Uuid::new_v4()));
         std::env::set_var("BLABLADOR_DATA_DIR", &dir);
         std::env::set_var("BLABLADOR_NO_KEYRING", "1");

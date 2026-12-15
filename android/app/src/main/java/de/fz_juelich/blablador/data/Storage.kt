@@ -130,11 +130,7 @@ object EncryptedStorage {
      */
     fun decryptedCopy(context: Context, file: File): File {
         val copy = File(decryptedDirectory(context), file.name)
-        if (!copy.exists()) readBytes(context, file, ::isMedia)?.let { data ->
-            val temp = File(copy.parentFile, copy.name + ".tmp")
-            temp.writeBytes(data)
-            temp.renameTo(copy)
-        }
+        if (!copy.exists()) readBytes(context, file, ::isMedia)?.let { data -> writePrivate(copy, data) }
         return copy
     }
 
@@ -143,9 +139,33 @@ object EncryptedStorage {
         File(decryptedDirectory(context), file.name).delete()
     }
 
-    fun removeDecryptedCopies(context: Context) { File(context.cacheDir, "decrypted").deleteRecursively() }
+    /**
+     * Writes a plain copy owner-only, so another app on a shared device cannot read it, and creates its folder
+     * private. Returns the file for chaining.
+     */
+    fun writePrivate(file: File, data: ByteArray): File {
+        file.parentFile?.let { folder ->
+            folder.mkdirs()
+            runCatching { java.nio.file.Files.setPosixFilePermissions(folder.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")) }
+        }
+        file.outputStream().use { it.write(data) }
+        runCatching { java.nio.file.Files.setPosixFilePermissions(file.toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rw-------")) }
+        return file
+    }
 
-    private fun decryptedDirectory(context: Context) = File(context.cacheDir, "decrypted").apply { mkdirs() }
+    /**
+     * Removes every plain copy the app keeps for other apps to read: decrypted media, exports, camera pictures,
+     * shares and voice samples in the cache. Called when the app starts and when it leaves the screen.
+     */
+    fun removeDecryptedCopies(context: Context) {
+        for (name in listOf("decrypted", "exports", "camera", "shared", "legacy")) File(context.cacheDir, name).deleteRecursively()
+        context.cacheDir?.listFiles()?.filter { it.name.startsWith("talk-") || it.name == "voice-sample.wav" || it.name == "voice-download" }?.forEach { it.delete() }
+    }
+
+    private fun decryptedDirectory(context: Context): File = File(context.cacheDir, "decrypted").apply {
+        mkdirs()
+        runCatching { java.nio.file.Files.setPosixFilePermissions(toPath(), java.nio.file.attribute.PosixFilePermissions.fromString("rwx------")) }
+    }
 
     /** Encrypts files saved unencrypted by versions before 3.0. */
     fun encryptOldFiles(context: Context) {

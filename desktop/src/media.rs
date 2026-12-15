@@ -306,29 +306,63 @@ pub fn sound_extension(bytes: &[u8]) -> &'static str {
     }
 }
 
-/// Where players get decrypted copies; emptied at launch.
+/// Where plain copies live: a private folder, owner-only, under the user's temp folder. The name carries the uid so
+/// another user of the machine cannot pre-create a fixed name and read what is written there.
 fn decrypted_folder() -> PathBuf {
-    std::env::temp_dir().join("blablador-decrypted")
+    #[cfg(unix)]
+    let tag = format!("{}-{}", std::process::id(), unix_uid());
+    #[cfg(not(unix))]
+    let tag = format!("{}-{}", std::process::id(), std::env::var("USERNAME").unwrap_or_default());
+    let dir = std::env::temp_dir().join(format!("blablador-decrypted-{tag}"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+    dir
 }
 
+/// The process's user id without pulling in a crate: the owner of `/proc/self` on Linux, else unset.
+fn unix_uid() -> u32 {
+    #[cfg(target_os = "linux")]
+    {
+        std::fs::metadata("/proc/self").ok().map(|m| {
+            use std::os::unix::fs::MetadataExt;
+            m.uid()
+        }).unwrap_or(0)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        0
+    }
+}
+
+/// Removes the folder of plain copies and everything in it.
 pub fn clear_decrypted() {
     let _ = std::fs::remove_dir_all(decrypted_folder());
+    // The fixed-name folder older versions used.
+    let _ = std::fs::remove_dir_all(std::env::temp_dir().join("blablador-decrypted"));
 }
 
-/// A decrypted copy of a saved file, for the system's player.
+/// A decrypted copy of a saved file, for the system's player, created owner-only from the start.
 pub fn decrypted_copy(name: &str) -> Result<PathBuf> {
     let bytes = load(name).ok_or_else(|| anyhow!("The file is gone."))?;
     let dir = decrypted_folder();
     std::fs::create_dir_all(&dir)?;
-    let path = dir.join(name);
-    std::fs::write(&path, bytes)?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        let _ = std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700));
     }
+    // A name from the store can carry a path separator? Keep the copy inside the folder.
+    let base = name.rsplit(['/', '\\']).next().unwrap_or(name);
+    let path = dir.join(base);
+    crate::storage::write_private(&path, &bytes)?;
     Ok(path)
 }
+
 
 /// Opens a file with the system's own program for it.
 pub fn open_with_system(path: &Path) -> Result<()> {
@@ -366,6 +400,28 @@ mod tests {
     fn text(form: Form) -> (String, String) {
         let (kind, body) = form.finish();
         (kind, String::from_utf8_lossy(&body).into_owned())
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_decrypted_copy_is_owner_only_in_a_private_folder() {
+        let _env = crate::storage::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("blablador-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let previous = std::env::var("BLABLADOR_DATA_DIR").ok();
+        std::env::set_var("BLABLADOR_DATA_DIR", &dir);
+        let name = save(b"RIFF....", "wav");
+        let path = decrypted_copy(&name).unwrap();
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::metadata(path.parent().unwrap()).unwrap().permissions().mode() & 0o777, 0o700);
+        clear_decrypted();
+        assert!(!path.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+        match previous {
+            Some(value) => std::env::set_var("BLABLADOR_DATA_DIR", value),
+            None => std::env::remove_var("BLABLADOR_DATA_DIR"),
+        }
     }
 
     #[test]

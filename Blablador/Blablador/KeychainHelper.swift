@@ -272,7 +272,7 @@ enum EncryptedStorage {
     static func decryptedCopy(of url: URL) -> URL {
         let copy = decryptedDirectory.appendingPathComponent(url.lastPathComponent)
         if !FileManager.default.fileExists(atPath: copy.path), let data = readFile(url, isPlain: isMedia) {
-            try? data.write(to: copy, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try? writePrivate(data, to: copy)
         }
         return copy
     }
@@ -282,14 +282,53 @@ enum EncryptedStorage {
         try? FileManager.default.removeItem(at: decryptedDirectory.appendingPathComponent(url.lastPathComponent))
     }
 
+    /// Removes the plain copy made under a name, keeping the encrypted original.
+    static func removeCopy(named name: String) {
+        try? FileManager.default.removeItem(at: decryptedDirectory.appendingPathComponent(name))
+    }
+
     static func removeDecryptedCopies() {
         try? FileManager.default.removeItem(at: decryptedDirectory)
+        try? FileManager.default.removeItem(at: privateTemporary.appendingPathComponent("Exports"))
     }
 
     static var decryptedDirectory: URL {
-        let url = FileManager.default.temporaryDirectory.appendingPathComponent("Decrypted", isDirectory: true)
-        try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let url = privateTemporary.appendingPathComponent("Decrypted", isDirectory: true)
+        try? privateDirectory(url)
         return url
+    }
+
+    /// A folder for plain copies, owner-only: a decrypted file in the shared temp folder is readable by other apps
+    /// and users of the machine, and the copy stays there until the next start otherwise.
+    static var privateTemporary: URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("private-\(KeychainHelper.service)", isDirectory: true)
+        try? privateDirectory(url)
+        return url
+    }
+
+    /// Creates a folder only its owner can enter, and narrows one that already exists.
+    static func privateDirectory(_ url: URL) throws {
+        let manager = FileManager.default
+        try manager.createDirectory(at: url, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try manager.setAttributes([.posixPermissions: 0o700], ofItemAtPath: url.path)
+    }
+
+    /// A plain copy only its owner can read, written atomically under a restricted name and narrowed again after.
+    static func writePrivate(_ data: Data, to url: URL) throws {
+        try privateDirectory(url.deletingLastPathComponent())
+        let fileManager = FileManager.default
+        if fileManager.fileExists(atPath: url.path) {
+            try fileManager.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        try fileManager.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
+        let handle = try FileHandle(forWritingTo: url)
+        defer { try? handle.close() }
+        try handle.write(contentsOf: data)
+        restrict(url)
+    }
+
+    static func restrict(_ url: URL) {
+        try? FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
     }
 
     /// False when the Keychain can't be read right now (as opposed to having no key yet).

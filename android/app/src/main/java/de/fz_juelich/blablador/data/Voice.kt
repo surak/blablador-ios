@@ -390,6 +390,7 @@ class AudioPlayback {
     var playingName by mutableStateOf<String?>(null)
         private set
     private var player: MediaPlayer? = null
+    private var temporary: File? = null
 
     fun toggle(name: String, file: File) {
         if (playingName == name) { stop(); return }
@@ -397,21 +398,27 @@ class AudioPlayback {
         playingName = name
     }
 
-    fun play(file: File) {
+    /** Plays [file]; [delete] removes it when playback ends, for a plain copy made just for this. */
+    fun play(file: File, delete: Boolean = false) {
         stop()
+        temporary = file.takeIf { delete }
         player = runCatching {
             MediaPlayer().apply {
                 setDataSource(file.path)
                 setOnCompletionListener { this@AudioPlayback.stop() }
+                setOnErrorListener { _, _, _ -> this@AudioPlayback.stop(); true }
                 prepare()
                 start()
             }
         }.getOrNull()
+        if (player == null) stop()
     }
 
     fun stop() {
         player?.release()
         player = null
         playingName = null
+        temporary?.delete()
+        temporary = null
     }
 }

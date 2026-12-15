@@ -426,6 +426,8 @@ final class AudioPlayback: NSObject, ObservableObject, AVAudioPlayerDelegate {
     func stop() {
         player?.stop()
         player = nil
+        // The decrypted copy is no longer needed once the sound stops playing.
+        if let name = playingName { EncryptedStorage.removeCopy(named: name) }
         playingName = nil
     }
 
