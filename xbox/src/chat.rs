@@ -3,10 +3,15 @@
 
 use blablador_models::DEFAULT_MODEL;
 use serde_json::{json, Value};
-use std::path::PathBuf;
 use std::sync::mpsc::{channel, Receiver};
+use std::time::Duration;
 
 const ENDPOINT: &str = "https://api.blablador.fz-juelich.de/v1";
+/// Where the key lives in the Windows credential vault, and under which name.
+const VAULT_RESOURCE: &str = "Blablador";
+const VAULT_USER: &str = "api-key";
+/// A request that hangs must not leave the chat waiting forever.
+const TIMEOUT: Duration = Duration::from_secs(120);
 
 struct Message {
     user: bool,
@@ -21,15 +26,51 @@ pub struct Chat {
     waiting: Option<Receiver<Result<String, String>>>,
 }
 
-/// The app's own folder (UWP's LocalFolder); the key is kept there, readable only by this app.
-fn key_file() -> Option<PathBuf> {
-    let folder = windows::Storage::ApplicationData::Current().ok()?.LocalFolder().ok()?.Path().ok()?;
-    Some(PathBuf::from(folder.to_string()).join("apikey"))
+/// The key, from the Windows credential vault, which keeps it per user and encrypted.
+fn vault() -> Option<windows::Security::Credentials::PasswordVault> {
+    windows::Security::Credentials::PasswordVault::new().ok()
+}
+
+fn load_key() -> String {
+    let Some(vault) = vault() else { return String::new() };
+    let (resource, user) = (windows::core::HSTRING::from(VAULT_RESOURCE), windows::core::HSTRING::from(VAULT_USER));
+    vault
+        .Retrieve(&resource, &user)
+        .and_then(|c| c.Password())
+        .map(|p| p.to_string_lossy().trim().to_string())
+        .unwrap_or_default()
+}
+
+fn save_key(key: &str) -> bool {
+    let Some(vault) = vault() else { return false };
+    let (resource, user) = (windows::core::HSTRING::from(VAULT_RESOURCE), windows::core::HSTRING::from(VAULT_USER));
+    // PasswordVault refuses a second entry for the same resource and user: replace it.
+    if let Ok(old) = vault.Retrieve(&resource, &user) {
+        let _ = vault.Remove(&old);
+    }
+    let password = windows::core::HSTRING::from(key);
+    match windows::Security::Credentials::PasswordCredential::CreatePasswordCredential(&resource, &user, &password) {
+        Ok(credential) => vault.Add(&credential).is_ok(),
+        Err(_) => false,
+    }
+}
+
+fn forget_key() {
+    let Some(vault) = vault() else { return };
+    let (resource, user) = (windows::core::HSTRING::from(VAULT_RESOURCE), windows::core::HSTRING::from(VAULT_USER));
+    if let Ok(old) = vault.Retrieve(&resource, &user) {
+        let _ = vault.Remove(&old);
+    }
+}
+
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).build().into()
 }
 
 fn ask(key: String, history: Vec<Value>) -> Result<String, String> {
     let body = json!({"model": DEFAULT_MODEL, "messages": history});
-    let mut answer = ureq::post(&format!("{ENDPOINT}/chat/completions"))
+    let mut answer = agent()
+        .post(&format!("{ENDPOINT}/chat/completions"))
         .header("Authorization", &format!("Bearer {key}"))
         .send_json(&body)
         .map_err(|e| e.to_string())?;
@@ -39,8 +80,7 @@ fn ask(key: String, history: Vec<Value>) -> Result<String, String> {
 
 impl Chat {
     pub fn load() -> Chat {
-        let key = key_file().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().trim().to_string();
-        Chat { key, key_draft: String::new(), draft: String::new(), messages: Vec::new(), waiting: None }
+        Chat { key: load_key(), key_draft: String::new(), draft: String::new(), messages: Vec::new(), waiting: None }
     }
 
     fn send(&mut self) {
@@ -77,11 +117,9 @@ impl Chat {
                 let field = ui.add(egui::TextEdit::singleline(&mut self.key_draft).password(true).desired_width(f32::INFINITY));
                 if ui.button("Save").clicked() || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                     let key = self.key_draft.trim().to_string();
-                    if !key.is_empty() {
-                        if let Some(file) = key_file() {
-                            let _ = std::fs::write(file, &key);
-                        }
+                    if !key.is_empty() && save_key(&key) {
                         self.key = key;
+                        self.key_draft.clear();
                     }
                 }
             });
@@ -91,6 +129,12 @@ impl Chat {
             ui.horizontal(|ui| {
                 let busy = self.waiting.is_some();
                 let send = ui.add_enabled(!busy, egui::Button::new(if busy { "…" } else { "Send" }));
+                if ui.add_enabled(!busy, egui::Button::new("Sign out")).clicked() {
+                    forget_key();
+                    self.key.clear();
+                    self.key_draft.clear();
+                    self.messages.clear();
+                }
                 let field = ui.add_sized([ui.available_width(), 40.0], egui::TextEdit::singleline(&mut self.draft).hint_text("Ask Blablador"));
                 if send.clicked() || (field.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
                     self.send();

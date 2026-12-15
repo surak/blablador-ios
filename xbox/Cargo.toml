@@ -22,6 +22,7 @@ features = [
     "ApplicationModel_Core",
     "Foundation",
     "Graphics_Display",
+    "Security_Credentials",
     "Storage",
     "Storage_Search",
     "System",
