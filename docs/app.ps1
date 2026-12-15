@@ -6,6 +6,10 @@
 #   powershell -ExecutionPolicy ByPass -c "iex ((New-Object Net.WebClient).DownloadString('https://surak.github.io/blablador-ios/app.ps1'))"
 #
 # Run through iex, where param() does nothing, so the folder comes from BLABLADOR_DIR.
+
+# The whole installer is one function, called on the last line: a download that stops halfway defines a partial
+# function and never reaches the call, so nothing runs from a cut-off script.
+function Invoke-Install {
 $Dir = if ($env:BLABLADOR_DIR) { $env:BLABLADOR_DIR } else { "$env:LOCALAPPDATA\Programs\Blablador" }
 
 $ErrorActionPreference = 'Stop'
@@ -60,3 +64,6 @@ foreach ($folder in @([Environment]::GetFolderPath('Programs'), [Environment]::G
 }
 Write-Host "Installed. Starting Blablador (also in the Start menu and on the Desktop)."
 Start-Process $target
+}
+
+Invoke-Install

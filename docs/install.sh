@@ -13,6 +13,9 @@
 # the binary and, if you like, ~/.bla.
 set -eu
 
+# Everything is a function and only called on the last line, so a download that stops halfway runs nothing:
+# a partial script is a partial function definition, and the call at the end never arrives.
+main() {
 REPO=surak/blablador-ios
 PLATFORM=
 DIR=
@@ -211,3 +214,6 @@ if [ ! -f "${BLA_HOME:-$HOME/.bla}/.apikey" ] && [ -z "${BLABLADOR_API_KEY:-}" ]
     say ''
     say "Next: $target login   (paste your Blablador API key), then: bla \"hello\""
 fi
+}
+
+main "$@"

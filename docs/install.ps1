@@ -5,6 +5,10 @@
 #
 # It runs through iex, where a param() block does nothing: BLA_DIR, BLA_VERSION and BLA_DRY_RUN=1 choose instead.
 
+
+# The whole installer is one function, called on the last line: a download that stops halfway defines a partial
+# function and never reaches the call, so nothing runs from a cut-off script.
+function Invoke-Install {
 $Dir = if ($env:BLA_DIR) { $env:BLA_DIR } else { "$env:LOCALAPPDATA\Programs\bla" }
 $Version = "$env:BLA_VERSION"
 $DryRun = $env:BLA_DRY_RUN -eq '1'
@@ -113,3 +117,6 @@ try {
 } finally {
     Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }
+}
+
+Invoke-Install
