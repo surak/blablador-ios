@@ -437,6 +437,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun copyShared(app: Application, uris: List<Uri>): List<java.io.File> = withContext(Dispatchers.IO) {
         val folder = java.io.File(app.cacheDir, "shared/" + java.util.UUID.randomUUID()).apply { mkdirs() }
         uris.mapIndexedNotNull { index, uri ->
+            // Only content:// from another app through this app's provider path: a file:// or a direct Uri
+            // naming a file inside the app's own data folder is not shared content and is refused.
+            if (uri.scheme != "content") return@mapIndexedNotNull null
             runCatching {
                 val name = app.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
                     if (it.moveToFirst()) it.getString(0) else null
