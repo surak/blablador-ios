@@ -669,18 +669,45 @@ impl Tool for MathPython {
             return ToolOutput::err(e.to_string());
         }
         let py = python.display().to_string();
+        let home = util::real_path(&std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()));
+        let venv = util::real_path(&root().join("venv"));
         let mut cmd = if cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").is_file() {
+            // No network, no writes outside the scratch folder, and no reading the user's home (keys, chats,
+            // histories): Python may read itself, its environment and the scratch folder, nothing else private.
+            let mut allowed = vec![dir.clone(), venv.clone()];
+            if let Ok(real_py) = std::fs::canonicalize(&python) {
+                if real_py.starts_with(&home) {
+                    if let Some(prefix) = real_py.parent().and_then(Path::parent) {
+                        allowed.push(prefix.to_path_buf());
+                    }
+                }
+            }
+            let allow: String = allowed.iter().map(|p| format!(" (subpath \"{}\")", p.display())).collect();
             let profile = format!(
-                "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath \"{}\") (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))",
-                dir.display()
+                "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath \"{}\") (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))(deny file-read* (subpath \"{}\"))(allow file-read*{})",
+                dir.display(),
+                home.display(),
+                allow
             );
             let mut c = Command::new("/usr/bin/sandbox-exec");
             c.args(["-p", &profile, &py, "-I", "-B", "main.py"]);
             c
         } else if let (true, Some(bwrap)) = (cfg!(target_os = "linux"), which("bwrap")) {
+            // No network, no session bus and no home folder: the home is covered by an empty tmpfs, then the
+            // scratch folder and the Python environment are bound back in.
             let d = dir.display().to_string();
             let mut c = Command::new(bwrap);
-            c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp", "--bind", &d, &d, "--unshare-net", "--die-with-parent", "--chdir", &d, &py, "-I", "-B", "main.py"]);
+            c.args(["--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/tmp"]);
+            if home.is_dir() {
+                let h = home.display().to_string();
+                c.args(["--tmpfs", &h]);
+                let v = venv.display().to_string();
+                if venv.is_dir() && venv.starts_with(&home) {
+                    c.args(["--ro-bind", &v, &v]);
+                }
+            }
+            c.args(["--bind", &d, &d, "--unshare-net", "--die-with-parent", "--chdir", &d, &py, "-I", "-B", "main.py"]);
+            c.env_remove("DBUS_SESSION_BUS_ADDRESS").env_remove("XDG_RUNTIME_DIR");
             c
         } else {
             let mut c = Command::new(&py);
