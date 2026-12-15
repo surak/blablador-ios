@@ -12,6 +12,8 @@ import java.util.concurrent.TimeUnit
 object WebPage {
     /** Characters of page text handed to the model. */
     const val MAX_CHARACTERS = 24_000
+    /** The most of a page (or export) read into memory; a bigger one is refused. */
+    const val MAX_BYTES = 3_000_000
 
     data class Page(val title: String, val url: String, val text: String)
 
@@ -47,7 +49,8 @@ object WebPage {
             if (!isPublic(final)) throw PageException("Only public http(s) pages can be read.")
             if (!response.isSuccessful) throw BlabladorException(response.code, "The page could not be loaded.")
             val type = response.header("Content-Type").orEmpty().lowercase()
-            val data = response.body!!.byteStream().use { it.readNBytesCompat(3_000_000) }
+            val (data, cut) = response.body!!.byteStream().use { it.readBounded(MAX_BYTES) }
+            if (cut) throw PageException("This page is over ${MAX_BYTES / 1_000_000} MB and was not read.")
             val name = final.substringBefore('?').trimEnd('/').substringAfterLast('/').ifEmpty { final }
             if (type.startsWith("application/pdf") || (data.size > 4 && String(data, 0, 4) == "%PDF")) {
                 val text = PDDocument.load(data).use { PDFTextStripper().getText(it) }.trim()
@@ -60,17 +63,6 @@ object WebPage {
             if ("html" !in type && !html.contains("<html", ignoreCase = true)) return@use Page(name, final, html.take(MAX_CHARACTERS))
             Page(title(html) ?: response.request.url.host, final, readableText(html).take(MAX_CHARACTERS))
         }
-    }
-
-    private fun java.io.InputStream.readNBytesCompat(limit: Int): ByteArray {
-        val out = java.io.ByteArrayOutputStream()
-        val buffer = ByteArray(16_384)
-        while (out.size() < limit) {
-            val n = read(buffer, 0, minOf(buffer.size, limit - out.size()))
-            if (n < 0) break
-            out.write(buffer, 0, n)
-        }
-        return out.toByteArray()
     }
 
     fun title(html: String): String? {
@@ -131,4 +123,19 @@ object WebPage {
             if (code != null && Character.isValidCodePoint(code)) String(Character.toChars(code)) else match.value
         }
     }
+}
+
+/**
+ * Reads at most [limit] bytes from a response body and says whether it was cut off, so a huge answer is
+ * never held whole in memory. Shared with the Google export and voice download readers.
+ */
+internal fun java.io.InputStream.readBounded(limit: Int): Pair<ByteArray, Boolean> {
+    val out = java.io.ByteArrayOutputStream()
+    val buffer = ByteArray(16_384)
+    while (out.size() <= limit) {
+        val n = read(buffer, 0, minOf(buffer.size, limit + 1 - out.size()))
+        if (n < 0) return out.toByteArray() to false
+        out.write(buffer, 0, n)
+    }
+    return out.toByteArray().copyOf(limit) to true
 }

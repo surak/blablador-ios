@@ -37,7 +37,10 @@ pub fn picture_data_url(bytes: &[u8]) -> Result<String> {
 }
 
 pub fn pdf_text(bytes: &[u8]) -> Result<String> {
-    let pages = pdf_extract::extract_text_from_mem_by_pages(bytes).map_err(|e| anyhow!("Can't read this PDF: {e}"))?;
+    // A crafted PDF can make the parser panic; that is a bad file, not a crash of the app.
+    let pages = std::panic::catch_unwind(|| pdf_extract::extract_text_from_mem_by_pages(bytes))
+        .map_err(|_| anyhow!("This PDF is damaged and can't be read."))?
+        .map_err(|e| anyhow!("Can't read this PDF: {e}"))?;
     let text: String = pages
         .iter()
         .enumerate()
@@ -48,4 +51,13 @@ pub fn pdf_text(bytes: &[u8]) -> Result<String> {
         return Err(anyhow!("This PDF has no text layer (scanned pages need OCR, which the desktop app doesn't do yet)."));
     }
     Ok(text)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_damaged_pdf_is_an_error_not_a_panic() {
+        assert!(super::pdf_text(b"%PDF-1.4 garbage").is_err());
+        assert!(super::pdf_text(b"").is_err());
+    }
 }

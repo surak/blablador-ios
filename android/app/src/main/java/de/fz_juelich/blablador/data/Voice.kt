@@ -204,6 +204,9 @@ class AudioStore(private val context: Context) {
  * and Drama 3 fails on 44.1 kHz WAV references.
  */
 object AudioSamples {
+    /** The most a direct link may download into the cache file before decoding. */
+    private const val MAX_DOWNLOAD_BYTES = 50_000_000
+
     const val SAMPLE_RATE = 16_000
 
     /** Decodes the audio track of any audio or video file, cut to the first 30 seconds. */
@@ -226,7 +229,9 @@ object AudioSamples {
         val file = File(context.cacheDir, "voice-download")
         BlabladorApi.client.newCall(Request.Builder().url(url).build()).await().use { response ->
             if (!response.isSuccessful) throw BlabladorException(response.code, "")
-            file.outputStream().use { output -> response.body!!.byteStream().copyTo(output) }
+            val (bytes, cut) = response.body!!.byteStream().use { it.readBounded(MAX_DOWNLOAD_BYTES) }
+            if (cut) throw IOException("This file is over ${MAX_DOWNLOAD_BYTES / 1_000_000} MB and was not downloaded.")
+            file.writeBytes(bytes)
         }
         try {
             val extractor = MediaExtractor()

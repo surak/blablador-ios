@@ -165,6 +165,8 @@ enum ImageTools {
 enum WebPage {
     /// Characters of page text handed to the model.
     static let maxCharacters = 24_000
+    /// The most of a page read into memory; a bigger one is refused.
+    static let maxBytes = 10_000_000
 
     struct Page {
         let title: String
@@ -173,13 +175,27 @@ enum WebPage {
     }
 
     enum PageError: LocalizedError {
-        case notAllowed, notText(String)
+        case notAllowed, notText(String), tooLarge
         var errorDescription: String? {
             switch self {
             case .notAllowed: "Only public http(s) pages can be read."
             case let .notText(type): "This link is not a web page or PDF (\(type))."
+            case .tooLarge: "This page is over 10 MB and was not read."
             }
         }
+    }
+
+    /// The body of a request, streamed and stopped at `limit` bytes, so a huge answer is never read whole into memory.
+    static func data(for request: URLRequest, limit: Int = maxBytes) async throws -> (Data, URLResponse) {
+        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        if response.expectedContentLength > Int64(limit) { throw PageError.tooLarge }
+        var data = Data()
+        data.reserveCapacity(Int(min(max(response.expectedContentLength, 0), Int64(limit))))
+        for try await byte in bytes {
+            data.append(byte)
+            if data.count > limit { throw PageError.tooLarge }
+        }
+        return (data, response)
     }
 
     static let tool: [String: Any] = [
@@ -226,7 +242,7 @@ enum WebPage {
         var request = URLRequest(url: url, timeoutInterval: 30)
         request.setValue("Mozilla/5.0 (compatible; Blablador)", forHTTPHeaderField: "User-Agent")
         request.setValue("text/html,application/xhtml+xml,application/pdf,text/plain;q=0.9,*/*;q=0.5", forHTTPHeaderField: "Accept")
-        let (data, response) = try await URLSession.shared.data(for: request)
+        let (data, response) = try await WebPage.data(for: request)
         let final = response.url ?? url
         guard isPublic(final) else { throw PageError.notAllowed }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {

@@ -53,7 +53,7 @@ enum GoogleDocs {
             var request = URLRequest(url: export.url, timeoutInterval: 25)
             request.setValue("Mozilla/5.0 (compatible; Blablador)", forHTTPHeaderField: "User-Agent")
             do {
-                let (data, response) = try await URLSession.shared.data(for: request)
+                let (data, response) = try await WebPage.data(for: request)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 let type = (response.mimeType ?? "").lowercased()
                 // Private files answer 401/403, or a sign-in page after redirects.

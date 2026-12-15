@@ -5,6 +5,7 @@ import de.fz_juelich.blablador.data.BlabladorException
 import de.fz_juelich.blablador.data.McpClient
 import de.fz_juelich.blablador.data.McpException
 import de.fz_juelich.blablador.data.McpServer
+import de.fz_juelich.blablador.data.readBounded
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonObject
@@ -166,5 +167,19 @@ class StreamTest {
         assertTrue(!server.takeRequest().body.readUtf8().contains("stream_options"))
         assertTrue(BlabladorApi.usageRejected.isNotEmpty())
         BlabladorApi.usageRejected.clear()
+    }
+}
+
+class BoundedReadTest {
+    @Test fun readsUpToTheLimitAndReportsACut() {
+        val (small, smallCut) = "hello".byteInputStream().readBounded(10)
+        assertEquals("hello", small.decodeToString())
+        assertFalse(smallCut)
+        val (exact, exactCut) = "0123456789".byteInputStream().readBounded(10)
+        assertEquals("0123456789", exact.decodeToString())
+        assertFalse(exactCut)
+        val (cut, wasCut) = "0123456789!".byteInputStream().readBounded(10)
+        assertEquals("0123456789", cut.decodeToString())
+        assertTrue(wasCut)
     }
 }

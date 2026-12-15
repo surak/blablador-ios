@@ -76,6 +76,29 @@ final class MCPTests: XCTestCase {
     }
 }
 
+/// Page and export downloads are streamed and stop at a size limit.
+final class PageSizeTests: XCTestCase {
+    override func tearDown() { MockServer.stop() }
+
+    func testAPageOverTheLimitIsRefused() async throws {
+        MockServer.start { _, _ in .init(headers: ["Content-Type": "text/html"], body: Data(repeating: 97, count: 101)) }
+        let request = URLRequest(url: URL(string: "https://example.org/")!)
+        do {
+            _ = try await WebPage.data(for: request, limit: 100)
+            XCTFail("a body of 101 bytes must not pass a limit of 100")
+        } catch let error as WebPage.PageError {
+            if case .tooLarge = error {} else { XCTFail("unexpected \(error)") }
+        }
+    }
+
+    func testAPageWithinTheLimitIsRead() async throws {
+        MockServer.start { _, _ in .init(headers: ["Content-Type": "text/html"], body: Data("hello".utf8)) }
+        let request = URLRequest(url: URL(string: "https://example.org/")!)
+        let (data, _) = try await WebPage.data(for: request, limit: 5)
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "hello")
+    }
+}
+
 final class StreamTests: XCTestCase {
     override func tearDown() { MockServer.stop() }
 

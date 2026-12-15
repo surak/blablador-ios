@@ -184,24 +184,54 @@ fn fetch(url: &str, accept: &str) -> Result<Fetched, String> {
 
 /// The text of a PDF, through pdftotext when it is installed.
 fn pdf_text(bytes: &[u8]) -> Result<String, String> {
-    let mut child = Command::new("pdftotext")
-        .args(["-layout", "-enc", "UTF-8", "-", "-"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .spawn()
-        .map_err(|_| "This is a PDF, and pdftotext isn't installed to read it (poppler: brew install poppler, apt install poppler-utils).".to_string())?;
-    let mut stdin = child.stdin.take().ok_or("pdftotext")?;
+    let mut command = Command::new("pdftotext");
+    command.args(["-layout", "-enc", "UTF-8", "-", "-"]).stderr(Stdio::null());
+    run_limited(command, bytes, Duration::from_secs(20)).map_err(|e| {
+        if e == "the program is missing" {
+            "This is a PDF, and pdftotext isn't installed to read it (poppler: brew install poppler, apt install poppler-utils).".to_string()
+        } else {
+            e
+        }
+    })
+}
+
+/// Runs a filter program on `bytes` (stdin) and returns its stdout; it is stopped after `timeout`, so a PDF
+/// crafted to make the parser loop can't hang bla.
+fn run_limited(mut command: Command, bytes: &[u8], timeout: Duration) -> Result<String, String> {
+    command.stdin(Stdio::piped()).stdout(Stdio::piped());
+    let mut child = command.spawn().map_err(|_| "the program is missing".to_string())?;
+    let mut stdin = child.stdin.take().ok_or("the program has no stdin")?;
     let data = bytes.to_vec();
     let writer = std::thread::spawn(move || {
         let _ = stdin.write_all(&data);
     });
-    let out = child.wait_with_output().map_err(|e| e.to_string())?;
+    let stdout = child.stdout.take().ok_or("the program has no stdout")?;
+    let reader = std::thread::spawn(move || {
+        let mut out = Vec::new();
+        let _ = stdout.take(MAX_BYTES).read_to_end(&mut out);
+        out
+    });
+    let deadline = std::time::Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) if std::time::Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = writer.join();
+                let _ = reader.join();
+                return Err(format!("pdftotext took longer than {} s and was stopped.", timeout.as_secs()));
+            }
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(e) => return Err(e.to_string()),
+        }
+    };
     let _ = writer.join();
-    if !out.status.success() {
+    let out = reader.join().unwrap_or_default();
+    if !status.success() {
         return Err("pdftotext couldn't read this PDF.".into());
     }
-    Ok(String::from_utf8_lossy(&out.stdout).to_string())
+    Ok(String::from_utf8_lossy(&out).to_string())
 }
 
 fn clip_chars(text: &str, max: usize) -> String {
@@ -748,5 +778,19 @@ mod tests {
         println!("{}", crate::util::clip(&page.content, 800));
         assert!(!page.is_error && page.content.contains("Rust"));
         assert!(ReadPage.run(&json!({"url": "http://localhost:8080/"}), &ctx).is_error);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_pdf_parser_that_hangs_is_stopped() {
+        let mut hang = Command::new("sh");
+        hang.args(["-c", "sleep 30"]);
+        let started = std::time::Instant::now();
+        let refused = run_limited(hang, b"", Duration::from_millis(200)).unwrap_err();
+        assert!(refused.contains("took longer than"), "{refused}");
+        assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
+        let mut cat = Command::new("sh");
+        cat.args(["-c", "cat"]);
+        assert_eq!(run_limited(cat, b"%PDF-1.4 text", Duration::from_secs(5)).unwrap(), "%PDF-1.4 text");
     }
 }

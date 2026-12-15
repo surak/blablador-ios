@@ -56,7 +56,9 @@ object GoogleDocs {
                         throw NotShared()
                     }
                     if (!response.isSuccessful) throw BlabladorException(response.code, "Google couldn't export this file.")
-                    val text = response.body?.string().orEmpty().trim()
+                    val (bytes, cut) = response.body!!.byteStream().use { it.readBounded(WebPage.MAX_BYTES) }
+                    if (cut) throw BlabladorException(0, "This Google file is over ${WebPage.MAX_BYTES / 1_000_000} MB and was not read.")
+                    val text = bytes.decodeToString().trim()
                     val first = text.lineSequence().firstOrNull()?.replace("#", "")?.trim()?.take(80)
                     val name = when (link.kind) {
                         Kind.document -> "Google Doc"

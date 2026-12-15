@@ -28,6 +28,8 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.buffer
+import okio.source
 import java.io.File
 import java.util.UUID
 import java.util.concurrent.TimeUnit
@@ -166,10 +168,13 @@ class McpClient(private val server: McpServer) {
             val body = response.body ?: return@use null
             if (response.header("Content-Type").orEmpty().contains("text/event-stream")) {
                 // Read events until the one answering this request.
-                val source = body.source()
+                val source = body.byteStream().source().buffer()
                 val data = StringBuilder()
+                var read = 0L
                 while (true) {
                     val line = source.readUtf8Line() ?: break
+                    read += line.length + 1
+                    if (read > MAX_ANSWER_BYTES * 4) throw McpException("${server.name} sent an answer over ${MAX_ANSWER_BYTES / 1_000_000} MB.")
                     if (line.startsWith("data:")) {
                         data.append(line.removePrefix("data:").trim())
                         val parsed = runCatching { BlabladorApi.json.parseToJsonElement(data.toString()).jsonObject }.getOrNull()
@@ -181,7 +186,9 @@ class McpClient(private val server: McpServer) {
                 }
                 return@use null
             }
-            when (val element: JsonElement = BlabladorApi.json.parseToJsonElement(body.string())) {
+            val (bytes, cut) = body.byteStream().use { it.readBounded(MAX_ANSWER_BYTES) }
+            if (cut) throw McpException("${server.name} sent an answer over ${MAX_ANSWER_BYTES / 1_000_000} MB.")
+            when (val element: JsonElement = BlabladorApi.json.parseToJsonElement(bytes.decodeToString())) {
                 is JsonObject -> element
                 // Some servers answer a single request with a one-element batch.
                 is JsonArray -> element.firstOrNull()?.jsonObject
@@ -190,6 +197,9 @@ class McpClient(private val server: McpServer) {
         }
     }
 }
+
+/** The most one MCP answer may be; a server sending more is cut off. */
+private const val MAX_ANSWER_BYTES = 8_000_000
 
 /** The user's MCP servers, saved encrypted (tokens included), and the tools they offer. */
 class McpLibrary(private val context: Context) {

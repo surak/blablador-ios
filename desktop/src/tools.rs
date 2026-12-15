@@ -12,6 +12,23 @@ const MAX_RESULTS: usize = 6;
 /// Characters of page text handed to the model.
 const MAX_PAGE: usize = 24_000;
 const MAX_COMMAND_OUTPUT: usize = 20_000;
+/// The most of a page or PDF read into memory.
+const MAX_PAGE_BYTES: usize = 10_000_000;
+
+/// The response body, streamed and stopped at `MAX_PAGE_BYTES`: a huge page is never held whole in memory.
+async fn read_limited(mut response: reqwest::Response) -> Result<Vec<u8>> {
+    if response.content_length().is_some_and(|n| n > MAX_PAGE_BYTES as u64) {
+        return Err(anyhow!("The page is over 10 MB."));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await? {
+        if bytes.len() + chunk.len() > MAX_PAGE_BYTES {
+            return Err(anyhow!("The page is over 10 MB."));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(bytes)
+}
 
 fn function(name: &str, description: &str, properties: Value, required: &[&str]) -> Value {
     json!({
@@ -158,7 +175,7 @@ pub async fn read_page(arguments: &Value) -> Result<String> {
         return Err(anyhow!("The page could not be loaded ({}).", response.status()));
     }
     let kind = response.headers().get("content-type").and_then(|v| v.to_str().ok()).unwrap_or("").to_lowercase();
-    let bytes = response.bytes().await?;
+    let bytes = read_limited(response).await?;
     let cut = |text: String| text.chars().take(MAX_PAGE).collect::<String>();
     if kind.contains("application/pdf") || bytes.starts_with(b"%PDF") {
         return Ok(format!("{final_url}\n\n{}", cut(extract::pdf_text(&bytes)?)));
