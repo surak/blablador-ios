@@ -170,7 +170,9 @@ pub(crate) fn find_bla() -> Option<PathBuf> {
         }
     }
     if let Some(path) = std::env::var_os("PATH") {
-        places.extend(std::env::split_paths(&path).map(|d| d.join(exe)));
+        // Empty and relative entries on PATH would pick up a program from the current folder; the
+        // `bla` found here receives the API key, so only absolute folders are trusted.
+        places.extend(std::env::split_paths(&path).filter(|d| d.is_absolute()).map(|d| d.join(exe)));
     }
     if let Some(home) = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")) {
         places.push(PathBuf::from(&home).join(".local/bin").join(exe));
