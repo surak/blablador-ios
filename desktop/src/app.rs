@@ -2043,6 +2043,10 @@ impl App {
                 ui.horizontal(|ui| {
                     let response = ui.add(egui::TextEdit::singleline(&mut self.settings.endpoint).desired_width(260.0));
                     if response.lost_focus() {
+                        if let Some(error) = crate::api::endpoint_error(&self.settings.endpoint) {
+                            self.notice = Some((error, std::time::Instant::now()));
+                            self.settings.endpoint = crate::api::DEFAULT_ENDPOINT.into();
+                        }
                         self.settings.save();
                         self.load_models();
                     }

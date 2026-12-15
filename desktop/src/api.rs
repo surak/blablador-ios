@@ -34,6 +34,17 @@ mod key_tests {
         assert!(url.starts_with("https://token.blablador.fz-juelich.de/tokens/new?name=Blablador%20desktop%20%28"), "{url}");
         assert!(url.contains("&description=API%20key%20for%20Blablador%20desktop") && url.ends_with("&days=365"), "{url}");
     }
+
+    #[test]
+    fn plain_http_endpoints_are_refused_unless_local() {
+        assert!(super::endpoint_error("https://api.blablador.fz-juelich.de/v1").is_none());
+        assert!(super::endpoint_error("http://localhost:8000/v1").is_none());
+        assert!(super::endpoint_error("http://127.0.0.1:8000/v1").is_none());
+        assert!(super::endpoint_error("").is_none(), "the default endpoint is https");
+        for bad in ["http://example.org/v1", "http://api.blablador.fz-juelich.de/v1", "ftp://example.org/v1", "not a url"] {
+            assert!(super::endpoint_error(bad).is_some(), "{bad} must be refused");
+        }
+    }
 }
 
 /// A failed request, with the server's status so callers can react to 400s and 500s.
@@ -82,6 +93,24 @@ pub struct Api {
     /// Minutes to wait for a reply; 0 waits as long as it takes.
     pub timeout_minutes: u64,
     client: reqwest::Client,
+    /// Set when the endpoint was refused; nothing is sent anywhere then.
+    error: Option<String>,
+}
+
+/// Plain `http` to anything but this computer would send the key in the clear, as `bla` refuses it too.
+pub fn endpoint_error(endpoint: &str) -> Option<String> {
+    let endpoint = endpoint.trim();
+    if endpoint.is_empty() || endpoint.starts_with("https://") {
+        return None;
+    }
+    if endpoint.starts_with("http://") {
+        let host = endpoint["http://".len()..].split(['/', ':']).next().unwrap_or_default();
+        if matches!(host, "localhost" | "127.0.0.1" | "[::1]") {
+            return None;
+        }
+        return Some(format!("{endpoint} is plain http: the key would travel unencrypted. Use https."));
+    }
+    Some(format!("{endpoint} is not an http(s) address"))
 }
 
 impl Api {
@@ -98,7 +127,7 @@ impl Api {
             .tcp_keepalive(Duration::from_secs(60))
             .build()
             .expect("HTTP client");
-        Api { endpoint: endpoint.trim().trim_end_matches('/').to_string(), key: key.trim().to_string(), timeout_minutes, client }
+        Api { endpoint: endpoint.trim().trim_end_matches('/').to_string(), key: key.trim().to_string(), timeout_minutes, client, error: endpoint_error(endpoint) }
     }
 
     fn url(&self, path: &str) -> String {
@@ -109,10 +138,12 @@ impl Api {
     /// The Blablador Token Generator's name for this key (`GET /api/v1/user`, `user.name`), as the other apps greet
     /// with; only on Blablador, and None when it can't say.
     pub async fn user_name(&self) -> Option<String> {
-        if !self.is_blablador() || self.key.is_empty() {
+        if !self.is_blablador() || self.key.is_empty() || self.error.is_some() {
             return None;
         }
-        let url = format!("{}/api/v1/user", blablador_models::token_generator());
+        // The fixed token generator: the environment override is for the hand-off, before there is a key, and
+        // must not redirect a request that carries one.
+        let url = format!("{}/api/v1/user", blablador_models::TOKEN_GENERATOR);
         let response = self.client.get(url).bearer_auth(&self.key).timeout(Duration::from_secs(15)).send().await.ok()?;
         if !response.status().is_success() {
             return None;
@@ -131,6 +162,9 @@ impl Api {
     }
 
     fn post(&self, path: &str, body: &Value, timeout: Duration) -> Result<reqwest::RequestBuilder> {
+        if let Some(error) = &self.error {
+            return Err(anyhow!("{error}"));
+        }
         if self.key.is_empty() {
             return Err(anyhow!("No API key set. Add your Blablador API key in Settings."));
         }
@@ -149,6 +183,9 @@ impl Api {
     /// Chat model ids, sorted. `/models` lists embedders, image and video models and the molecular job APIs
     /// (see proteins.rs) next to the chat models; the shared table is what tells them apart.
     pub async fn models(&self) -> Result<Vec<String>> {
+        if let Some(error) = &self.error {
+            return Err(anyhow!("{error}"));
+        }
         if self.key.is_empty() {
             return Err(anyhow!("No API key set. Add your Blablador API key in Settings."));
         }
@@ -215,6 +252,9 @@ impl Api {
 
     /// A multipart/form-data POST (images/edits, videos/sync, audio/transcriptions); the answer comes back whole.
     pub async fn post_form(&self, path: &str, form: crate::media::Form, timeout: Duration) -> Result<Vec<u8>> {
+        if let Some(error) = &self.error {
+            return Err(anyhow!("{error}"));
+        }
         if self.key.is_empty() {
             return Err(anyhow!("No API key set. Add your Blablador API key in Settings."));
         }

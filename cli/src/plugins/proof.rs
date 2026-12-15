@@ -1168,7 +1168,9 @@ fn author_name(endpoint: &str, key: &str) -> Option<String> {
     if key.is_empty() {
         return None;
     }
-    let url = format!("{}/api/v1/user", blablador_models::token_generator());
+    // The fixed token generator: BLABLADOR_TOKEN_GENERATOR is for the hand-off, before there is a key, and
+    // must not redirect a request that carries one.
+    let url = format!("{}/api/v1/user", blablador_models::TOKEN_GENERATOR);
     let agent = crate::http::agent(Duration::from_secs(10), Some(Duration::from_secs(10)));
     let response = crate::http::check(agent.get(&url).header("Authorization", &format!("Bearer {key}")).call()).ok()?;
     blablador_models::token_user_name(&crate::http::text(response).ok()?)
