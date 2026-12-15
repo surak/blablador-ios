@@ -17,6 +17,8 @@ This is the egui client, including the Rust GUI available on macOS. For the Swif
 - The GUI starts a separate `bla` for audits, proofs and [Telegram setup](src/telegram.rs).
   [find_bla](src/audit.rs) checks beside the executable first. Ensure integration tests use the intended binary. See
   [process boundaries](../docs/architecture/agent-engine.md).
+- [mcp.rs](src/mcp.rs) asks once per server, for the session or always. Changing a server's address or command
+  ends its permission. Its results lock memory.
 - Use a temporary `BLABLADOR_DATA_DIR` and `BLABLADOR_NO_KEYRING=1` for storage tests. Keep the encrypted
   memory format compatible with [the CLI](../cli/src/plugins/memory.rs).
 - Preserve the Windows renderer fallback and first-frame input focus. The
