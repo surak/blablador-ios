@@ -98,33 +98,96 @@ pub fn set_api_key(key: &str) {
     }
 }
 
-fn cipher() -> &'static Aes256Gcm {
+/// What reading a secret gave: a value, nothing saved, or the store could not be read.
+enum Secret {
+    Found(String),
+    Missing,
+    Error,
+}
+
+fn read_secret_status(name: &str) -> Secret {
+    if let Some(entry) = keyring_entry(name) {
+        match entry.get_password() {
+            Ok(value) => return Secret::Found(value),
+            Err(keyring::Error::NoEntry) => {}
+            Err(_) => {
+                // Fall back to the file, if there is one; without it this is an error, not "no key".
+                return match std::fs::read_to_string(secret_file(name)) {
+                    Ok(value) => Secret::Found(value.trim().to_string()),
+                    Err(_) => Secret::Error,
+                };
+            }
+        }
+    }
+    match std::fs::read_to_string(secret_file(name)) {
+        Ok(value) => Secret::Found(value.trim().to_string()),
+        Err(_) => Secret::Missing,
+    }
+}
+
+/// Whether anything in the data folder was encrypted with the storage key (`BLA1`). A new key must never be
+/// made while that is so: the saved chats would become unreadable and overwritten.
+fn has_encrypted_files() -> bool {
+    fn scan(dir: &Path) -> bool {
+        let Ok(entries) = std::fs::read_dir(dir) else { return false };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                if scan(&path) { return true; }
+                continue;
+            }
+            if let Ok(data) = std::fs::read(&path) {
+                if data.starts_with(MAGIC) { return true; }
+            }
+        }
+        false
+    }
+    scan(&data_dir())
+}
+
+fn resolve_key(existing: &Secret, files_exist: bool, make: impl FnOnce() -> Vec<u8>) -> Option<Vec<u8>> {
+    let engine = base64::engine::general_purpose::STANDARD;
+    match existing {
+        Secret::Found(value) => engine.decode(value).ok().filter(|k| k.len() == 32),
+        Secret::Error => None,
+        Secret::Missing if files_exist => None,
+        Secret::Missing => Some(make()),
+    }
+}
+
+fn cipher() -> Option<&'static Aes256Gcm> {
+    // Only a working key is remembered: an error or missing key must not stick for the life of the process.
     static CIPHER: OnceLock<Aes256Gcm> = OnceLock::new();
-    CIPHER.get_or_init(|| {
-        let engine = base64::engine::general_purpose::STANDARD;
-        let key = read_secret("storageKey").and_then(|k| engine.decode(k).ok()).filter(|k| k.len() == 32).unwrap_or_else(|| {
-            let mut key = vec![0u8; 32];
-            rand::thread_rng().fill_bytes(&mut key);
-            write_secret("storageKey", &engine.encode(&key));
-            key
-        });
-        Aes256Gcm::new_from_slice(&key).expect("32-byte key")
-    })
+    if let Some(cipher) = CIPHER.get() {
+        return Some(cipher);
+    }
+    let engine = base64::engine::general_purpose::STANDARD;
+    let key = resolve_key(&read_secret_status("storageKey"), has_encrypted_files(), || {
+        let mut key = vec![0u8; 32];
+        rand::thread_rng().fill_bytes(&mut key);
+        write_secret("storageKey", &engine.encode(&key));
+        key
+    })?;
+    let cipher = Aes256Gcm::new_from_slice(&key).ok()?;
+    let _ = CIPHER.set(cipher);
+    CIPHER.get()
 }
 
 pub fn encrypt(plain: &[u8]) -> Vec<u8> {
+    let Some(cipher) = cipher() else { return Vec::new() };
     let mut nonce = [0u8; 12];
     rand::thread_rng().fill_bytes(&mut nonce);
-    let sealed = cipher().encrypt(Nonce::from_slice(&nonce), plain).expect("encryption");
+    let sealed = cipher.encrypt(Nonce::from_slice(&nonce), plain).expect("encryption");
     [MAGIC, &nonce, &sealed].concat()
 }
 
 pub fn decrypt(data: &[u8]) -> Option<Vec<u8>> {
+    let cipher = cipher()?;
     let rest = data.strip_prefix(MAGIC)?;
     if rest.len() < 12 {
         return None;
     }
-    cipher().decrypt(Nonce::from_slice(&rest[..12]), &rest[12..]).ok()
+    cipher.decrypt(Nonce::from_slice(&rest[..12]), &rest[12..]).ok()
 }
 
 /// Writes atomically, so a crash never leaves half a file.
@@ -132,8 +195,13 @@ pub fn write(path: &Path, plain: &[u8]) {
     if let Some(parent) = path.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
+    let sealed = encrypt(plain);
+    // No key (a keyring error, or files already encrypted under a key that is gone): leave what is saved alone.
+    if sealed.is_empty() {
+        return;
+    }
     let temporary = path.with_extension("tmp");
-    if write_private(&temporary, &encrypt(plain)).is_ok() {
+    if write_private(&temporary, &sealed).is_ok() {
         let _ = std::fs::rename(&temporary, path);
     }
 }
@@ -170,6 +238,17 @@ mod tests {
         assert!(!std::fs::read(&file).unwrap().windows(5).any(|w| w == b"hello"));
         assert_eq!(super::read_json::<Vec<String>>(&file).unwrap(), vec!["hello"]);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_keyring_error_or_saved_files_never_make_a_new_key() {
+        use super::{resolve_key, Secret};
+        use base64::Engine;
+        let saved = base64::engine::general_purpose::STANDARD.encode([7u8; 32]);
+        assert!(resolve_key(&Secret::Found(saved), false, || panic!("made a key")).is_some());
+        assert!(resolve_key(&Secret::Error, false, || panic!("made a key")).is_none());
+        assert!(resolve_key(&Secret::Missing, true, || panic!("made a key")).is_none());
+        assert_eq!(resolve_key(&Secret::Missing, false, || vec![1u8; 32]), Some(vec![1u8; 32]));
     }
 
     #[cfg(unix)]

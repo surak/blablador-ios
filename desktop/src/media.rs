@@ -421,7 +421,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("blablador-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let previous = std::env::var("BLABLADOR_DATA_DIR").ok();
+        let previous_keyring = std::env::var_os("BLABLADOR_NO_KEYRING");
         std::env::set_var("BLABLADOR_DATA_DIR", &dir);
+        std::env::set_var("BLABLADOR_NO_KEYRING", "1");
         let name = save(b"RIFF....", "wav");
         let path = decrypted_copy(&name).unwrap();
         use std::os::unix::fs::PermissionsExt;
@@ -434,6 +436,10 @@ mod tests {
             Some(value) => std::env::set_var("BLABLADOR_DATA_DIR", value),
             None => std::env::remove_var("BLABLADOR_DATA_DIR"),
         }
+        match previous_keyring {
+            Some(value) => std::env::set_var("BLABLADOR_NO_KEYRING", value),
+            None => std::env::remove_var("BLABLADOR_NO_KEYRING"),
+        }
     }
 
     #[test]
@@ -442,7 +448,9 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("blablador-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let previous = std::env::var("BLABLADOR_DATA_DIR").ok();
+        let previous_keyring = std::env::var_os("BLABLADOR_NO_KEYRING");
         std::env::set_var("BLABLADOR_DATA_DIR", &dir);
+        std::env::set_var("BLABLADOR_NO_KEYRING", "1");
         let kept = save(b"kept", "jpg");
         let orphan = save(b"orphan", "jpg");
         let keep = std::collections::HashSet::from([kept.clone()]);
@@ -453,6 +461,10 @@ mod tests {
         match previous {
             Some(value) => std::env::set_var("BLABLADOR_DATA_DIR", value),
             None => std::env::remove_var("BLABLADOR_DATA_DIR"),
+        }
+        match previous_keyring {
+            Some(value) => std::env::set_var("BLABLADOR_NO_KEYRING", value),
+            None => std::env::remove_var("BLABLADOR_NO_KEYRING"),
         }
     }
 
