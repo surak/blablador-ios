@@ -1,0 +1,27 @@
+# osv-scanner configuration for the dependency audit workflow.
+# Only unmaintained-crate notices are ignored here: these crates are pulled in by transitive
+# dependencies (zbus, html5ever, chrono) and have no fixed release; any real advisory still fails.
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0370"
+reason = "zvariant is unmaintained (no fixed version); pulled in by zbus and tauri/arboard dependencies"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0371"
+reason = "zbus_names is unmaintained (no fixed version); pulled in by zbus"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0372"
+reason = "zvariant_derive is unmaintained (no fixed version); pulled in by zbus"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0543"
+reason = "chrono is unmaintained (no fixed version); pulled in transitively"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2024-0436"
+reason = "paste is unmaintained (no fixed version); pulled in transitively"
+
+[[IgnoredVulns]]
+id = "RUSTSEC-2026-0192"
+reason = "ttf-parser is unmaintained (no fixed version); pulled in by egui/epaint"

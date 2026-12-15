@@ -18,6 +18,8 @@ pub enum Command {
     Settings,
     /// Settings, at its Telegram section.
     Telegram,
+    /// MCP servers.
+    Connect,
     Room,
     Proteins,
     /// The folder typed after it, if any; otherwise one is asked for.
@@ -42,6 +44,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ("commands", "Running commands in the folder on or off"),
     ("memories", "See and edit what Blablador remembers"),
     ("knowledge", "Manage knowledge bases"),
+    ("connect", "Connected tools: MCP servers"),
     ("folder", "The folder commands run in (/folder PATH)"),
     ("settings", "Open Settings"),
     ("telegram", "Chat with Blablador in Telegram (set up in Settings)"),
@@ -93,6 +96,7 @@ pub fn parse(text: &str) -> Option<Command> {
         "knowledge" => Command::Knowledge,
         "settings" => Command::Settings,
         "telegram" => Command::Telegram,
+        "connect" | "mcp" => Command::Connect,
         "room" => Command::Room,
         "proteins" => Command::Proteins,
         "audit" => Command::Audit(expand(arg)),
@@ -135,6 +139,9 @@ mod tests {
         assert_eq!(parse("/proof"), Some(Command::Proof(String::new())));
         assert_eq!(parse("/etc/hosts is a file"), None);
         assert_eq!(parse("/webs"), None);
+        assert_eq!(parse("/connect"), Some(Command::Connect));
+        assert_eq!(parse("/mcp"), Some(Command::Connect));
+        assert_eq!(parse("/connected"), None);
         assert_eq!(parse("please /web"), None);
         assert_eq!(parse("/btw what time is it"), None, "a question, not a command");
     }

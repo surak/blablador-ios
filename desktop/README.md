@@ -40,6 +40,9 @@ release title's tagline and a **Download** link.
   a Hermes bot. Scan the pairing QR code or open the link in Telegram and press **Start**. The panel shows
   whether the service is running. Use **Turn off** to remove the service or **Give back to Hermes** to
   restore the previous bot. See [how setup communicates with bla](../docs/architecture/agent-engine.md#telegram-setup).
+- **Connected tools (MCP).** Open **Connected tools** in the side panel or type `/connect`. Add a service by its
+  HTTPS address, with an access token if it needs one, or a program on this computer by its command. The first
+  call to a server asks: allow it for this session, always, or not. Servers are saved encrypted.
 - **Working in a folder.** The app can run shell commands subject to the selected approval mode. Use the
   [CLI](../cli/README.md) for the full coding agent.
 - **Audits and proofs.** Choose **Security audit** in the side panel or type `/audit`. The report goes into
@@ -49,8 +52,8 @@ release title's tagline and a **Download** link.
   molecular jobs while open, stores results locally and shows queue order without promising a finish time.
   Remote results expire after 48 hours.
 
-Desktop does not currently offer the Apple app's scanned-PDF OCR, voice cloning, agent file tools, MCP, skills
-or scheduled tasks.
+Desktop does not currently offer the Apple app's scanned-PDF OCR, voice cloning, agent file tools, skills or
+scheduled tasks.
 
 ## Building
 

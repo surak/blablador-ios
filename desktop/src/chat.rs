@@ -42,14 +42,25 @@ const STREAM_INTERVAL: Duration = Duration::from_millis(80);
 pub enum Approval {
     Allow,
     AllowForChat,
+    /// An MCP server, until the app quits.
+    AllowForSession,
+    /// An MCP server, from now on.
+    AllowAlways,
     Deny,
+}
+
+/// What the user is asked to allow.
+pub enum Ask {
+    Command { command: String, folder: String },
+    /// Every tool of an MCP server; `tool` and `arguments` are the call that made it ask.
+    Server { id: Uuid, name: String, tool: String, arguments: String },
 }
 
 pub enum Event {
     /// The reply as it is now.
     Reply { chat: Uuid, message: Message },
     Done { chat: Uuid, message: Message },
-    Approval { chat: Uuid, command: String, folder: String, reply: oneshot::Sender<Approval> },
+    Approval { chat: Uuid, ask: Ask, reply: oneshot::Sender<Approval> },
     Title { chat: Uuid, title: String },
     Models(Result<Vec<String>, String>),
     /// The token generator's name for the key (None when it gave none or couldn't be reached).
@@ -103,6 +114,7 @@ pub struct Turn {
     pub knowledge: Vec<KnowledgeBase>,
     pub memory: Arc<Mutex<MemoryStore>>,
     pub commands_allowed: bool,
+    pub mcp: crate::mcp::Library,
     pub needs_title: bool,
     /// A disappearing chat: no title is asked for and nothing is learned from it.
     pub ephemeral: bool,
@@ -246,7 +258,7 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
         }
     }
 
-    let mut messages = vec![json!({ "role": "system", "content": system })];
+    let mut messages = vec![json!({ "role": "system", "content": &system })];
     messages.extend(turn.history.iter().filter(|m| m.error.is_none() || m.role == Role::User).map(wire));
 
     let mut tool_list = Vec::new();
@@ -261,6 +273,11 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
     }
     if draws {
         tool_list.push(tools::generate_image_tool());
+    }
+    let connected = turn.mcp.available().await;
+    if !connected.is_empty() {
+        tool_list.extend(connected.iter().map(|t| t.definition()));
+        messages[0]["content"] = Value::String(system + crate::mcp::PROMPT);
     }
     let folder = turn.settings.workspace.clone().map(PathBuf::from).filter(|f| f.is_dir());
     if turn.settings.commands && folder.is_some() {
@@ -383,6 +400,10 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
                     }
                     Err(error) => (format!("Error: {error:#}"), StepState::Failed),
                 }
+            } else if let Some(tool) = connected.iter().find(|t| t.qualified == call.name) {
+                reply.status = Some(format!("Using {}: {}…", tool.server_name, tool.name));
+                events.send(Event::Reply { chat, message: reply.clone() });
+                call_connected(&turn.mcp, chat, tool, &arguments, &mut outside, events).await
             } else {
                 execute(turn, &call.name, &arguments, folder.as_ref(), &mut outside, events).await
             };
@@ -408,6 +429,31 @@ fn status(tool: &str, arguments: &Value) -> String {
         "run_command" => format!("Running {}…", text("command")),
         "generate_image" => format!("Creating image with {}…", crate::media::image_model()),
         _ => format!("Using {tool}…"),
+    }
+}
+
+/// Runs a tool of an MCP server. Its first call asks for the whole server: for this session, or always.
+async fn call_connected(library: &crate::mcp::Library, chat: Uuid, tool: &crate::mcp::Tool, arguments: &Value, outside: &mut bool, events: &Events) -> (String, StepState) {
+    if !library.is_allowed(tool.server) {
+        let (sender, receiver) = oneshot::channel();
+        let ask = Ask::Server {
+            id: tool.server,
+            name: tool.server_name.clone(),
+            tool: tool.name.clone(),
+            arguments: serde_json::to_string_pretty(arguments).unwrap_or_default(),
+        };
+        events.send(Event::Approval { chat, ask, reply: sender });
+        match receiver.await.unwrap_or(Approval::Deny) {
+            Approval::AllowForSession => library.allow_for_session(tool.server),
+            Approval::AllowAlways => library.set_always(tool.server, true),
+            Approval::Allow | Approval::AllowForChat => {}
+            Approval::Deny => return ("The user declined this tool call. Ask what to do instead or continue without it.".into(), StepState::Denied),
+        }
+    }
+    *outside = true;
+    match library.call(tool, arguments).await {
+        Ok((text, failed)) => (text, if failed { StepState::Failed } else { StepState::Done }),
+        Err(error) => (format!("Error: {error:#}"), StepState::Failed),
     }
 }
 
@@ -451,11 +497,11 @@ async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<
             };
             if asks && !turn.commands_allowed {
                 let (sender, receiver) = oneshot::channel();
-                events.send(Event::Approval { chat: turn.chat, command: command.clone(), folder: folder.display().to_string(), reply: sender });
+                events.send(Event::Approval { chat: turn.chat, ask: Ask::Command { command: command.clone(), folder: folder.display().to_string() }, reply: sender });
                 match receiver.await.unwrap_or(Approval::Deny) {
                     Approval::Deny => return ("The user declined to run this command.".into(), StepState::Denied),
                     Approval::AllowForChat => turn.commands_allowed = true,
-                    Approval::Allow => {}
+                    _ => {}
                 }
             }
             *outside = true;
@@ -478,5 +524,110 @@ mod tests {
         assert_eq!(split_thinking("<think>hm</think>\n\nYes"), ("hm".into(), "Yes".into()));
         assert_eq!(split_thinking("<think>still"), ("still".into(), String::new()));
         assert_eq!(split_thinking("Plain"), (String::new(), "Plain".into()));
+    }
+
+    /// Calls the fake server's tool, answering each question with the next of `answers`; returns the states and
+    /// whether the reply then counts as having read outside content.
+    #[cfg(unix)]
+    async fn ask_server(library: &crate::mcp::Library, answers: Vec<Approval>, calls: usize) -> (Vec<StepState>, bool, usize) {
+        let tool = library.available().await.remove(0);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let events = Events { sender, context: Default::default() };
+        let asked = std::thread::spawn(move || {
+            let mut answers = answers.into_iter();
+            let mut asked = 0;
+            while let Ok(event) = receiver.recv() {
+                if let Event::Approval { ask: Ask::Server { .. }, reply, .. } = event {
+                    asked += 1;
+                    let _ = reply.send(answers.next().expect("asked too often"));
+                }
+            }
+            asked
+        });
+        let (mut states, mut outside) = (vec![], false);
+        for _ in 0..calls {
+            states.push(call_connected(library, Uuid::new_v4(), &tool, &json!({}), &mut outside, &events).await.1);
+        }
+        drop(events);
+        (states, outside, asked.join().unwrap())
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_is_allowed_once_for_all_its_calls() {
+        let library = crate::mcp::Library::with(vec![crate::mcp::Server { name: "x".into(), command: crate::mcp::tests::FAKE.into(), ..Default::default() }]);
+        assert_eq!(ask_server(&library, vec![Approval::Deny], 1).await, (vec![StepState::Denied], false, 1));
+        // Asked again after a no; then never again, in any chat.
+        assert_eq!(ask_server(&library, vec![Approval::AllowForSession], 3).await, (vec![StepState::Done; 3], true, 1));
+        assert_eq!(ask_server(&library, vec![], 1).await.2, 0);
+    }
+
+    /// A whole reply against a made-up model that calls the server's tool, then answers.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reply_uses_a_connected_tool() {
+        use std::io::{BufRead, Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
+        let model = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            for round in 0..2 {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+                let mut length = 0;
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() <= 2 {
+                        break;
+                    }
+                    if let Some(n) = line.to_lowercase().strip_prefix("content-length:") {
+                        length = n.trim().parse().unwrap();
+                    }
+                }
+                let mut body = vec![0; length];
+                reader.read_exact(&mut body).unwrap();
+                asked.push(serde_json::from_slice::<Value>(&body).unwrap());
+                let delta = if round == 0 {
+                    json!({ "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "x__echo", "arguments": "{}" } }] })
+                } else {
+                    json!({ "content": "All done" })
+                };
+                let text = format!("data: {}\n\ndata: [DONE]\n\n", json!({ "choices": [{ "delta": delta }] }));
+                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).unwrap();
+            }
+            asked
+        });
+        let library = crate::mcp::Library::with(vec![crate::mcp::Server { name: "x".into(), command: crate::mcp::tests::FAKE.into(), always_allow: true, ..Default::default() }]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let turn = Turn {
+            api: Api::new(&endpoint, "k", 1),
+            model: "m".into(),
+            effort: None,
+            candidates: vec![],
+            settings: Settings { memory: false, ..Default::default() },
+            chat: Uuid::new_v4(),
+            history: vec![Message::new(Role::User, "Echo, please")],
+            other_chats: vec![],
+            knowledge: vec![],
+            memory: Default::default(),
+            commands_allowed: false,
+            mcp: library,
+            needs_title: false,
+            ephemeral: false,
+            memory_locked: false,
+            aside_questions: Default::default(),
+            spoken: false,
+            reply: Message::new(Role::Assistant, ""),
+        };
+        run(turn, Events { sender, context: Default::default() }).await;
+        let events: Vec<Event> = receiver.try_iter().collect();
+        let done = events.iter().find_map(|e| if let Event::Done { message, .. } = e { Some(message) } else { None }).unwrap();
+        assert_eq!((done.content.as_str(), done.error.as_deref()), ("All done", None));
+        assert_eq!((done.steps[0].tool.as_str(), done.steps[0].state), ("x__echo", StepState::Done));
+        assert!(events.iter().any(|e| matches!(e, Event::MemoryLocked { .. })), "what a server says is outside content");
+        let asked = model.join().unwrap();
+        assert!(asked[0]["messages"][0]["content"].as_str().unwrap().ends_with(crate::mcp::PROMPT));
+        assert!(asked[0]["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "x__echo"));
+        assert_eq!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"], "key=[]");
     }
 }

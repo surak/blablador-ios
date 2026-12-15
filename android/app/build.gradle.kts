@@ -15,8 +15,8 @@ android {
         applicationId = "de.fz_juelich.blablador"
         minSdk = 26
         targetSdk = 35
-        versionCode = 89
-        versionName = "3.22.3"
+        versionCode = 90
+        versionName = "3.23.0"
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // Phones are ARM; leaving out x86 keeps ML Kit's native libraries small.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
@@ -35,8 +35,16 @@ android {
     }
     kotlinOptions { jvmTarget = "17" }
     testOptions { unitTests.isReturnDefaultValues = true }
+    // Exact resolved versions in gradle.lockfile, so CI can check them against advisories.
+    dependencies { dependencyLocking { lockAllConfigurations() } }
     buildFeatures { compose = true }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
+}
+
+// Android's internal test platform tooling is not part of the app; keep it out of gradle.lockfile so the
+// advisory check sees only what ships.
+configurations.configureEach {
+    if (name.startsWith("_internal-")) resolutionStrategy.deactivateDependencyLocking()
 }
 
 dependencies {
@@ -52,7 +60,7 @@ dependencies {
     implementation("androidx.activity:activity-compose:1.9.3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
-    implementation("androidx.security:security-crypto:1.1.0-alpha06")
+    implementation("androidx.security:security-crypto:1.1.0")
 
     implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.7.3")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
@@ -68,4 +76,11 @@ dependencies {
     // PDF text layer, and on-device OCR for scanned pages and photos.
     implementation("com.tom-roush:pdfbox-android:2.0.27.0")
     implementation("com.google.mlkit:text-recognition:16.0.1")
+
+    // pdfbox-android brings bouncycastle 1.72, which has published advisories; the API is compatible.
+    constraints {
+        implementation("org.bouncycastle:bcpkix-jdk15to18:1.87")
+        implementation("org.bouncycastle:bcprov-jdk15to18:1.87")
+        implementation("org.bouncycastle:bcutil-jdk15to18:1.87")
+    }
 }
