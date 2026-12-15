@@ -39,7 +39,7 @@ plugins are enabled. `/system` is handled directly even though it is absent from
 | `/steer` | Steer button | — | Steer button | Steer button | CLI injects a message during the turn. The button stops the reply and sends the queued message. |
 | `/memory` | Yes | Yes | Yes | Yes | **Different effect.** CLI shows facts or forgets them. The apps toggle memory. |
 | `/skills` | Yes | — | Yes | Yes | CLI lists skills. The apps open a manager. |
-| `/mcp` | `/connect` | — | `/connect` | `/connect` | Server management. Local stdio servers require Mac or CLI. |
+| `/mcp` | `/connect` | `/connect` | `/connect` | `/connect` | Server management. Local stdio servers require Mac, Desktop or CLI. |
 | `/mode` | `/permissions` | `/careful`, `/default` | `/permissions` | `/permissions` | App rules are per tool. Desktop modes govern shell commands. |
 | `/yolo` | — | Yes | — | — | Desktop changes command approval. CLI changes the session permission mode. |
 | `/safe` | — | `/default` | — | — | Return to default approval behavior. |
@@ -75,7 +75,8 @@ platform integrations and alternate names for CLI features.
 | `/web` | Yes | Yes | Yes | Yes | Toggle search. CLI search is a tool. |
 | `/images` `/python` `/calendar` | Yes | — | Yes | Yes | Toggle tools. `/images` differs from `/image`. |
 | `/knowledge` | Yes | Yes | Yes | Yes | Manage or select knowledge bases. |
-| `/connect` `/permissions` `/tasks` | Yes | — | Yes | Yes | Open connected tools, permissions or scheduled tasks. |
+| `/connect` | Yes | Yes | Yes | Yes | Open connected tools. |
+| `/permissions` `/tasks` | Yes | — | Yes | Yes | Open permissions or scheduled tasks. |
 | `/room` `/proteins` | Yes | Yes | Yes | Yes | Open dedicated service panels. |
 | `/folder` | Yes | Yes | — | — | Native Mac workspace tools vs. desktop shell working folder. Both GUIs also have an "Agent mode" toolbar button that picks the folder, or stops working in it. |
 | `/telegram` | Settings | Yes | Settings | Yes | Computers configure the service. Mobile clients explain setup and open the bot. |

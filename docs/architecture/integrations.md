@@ -73,8 +73,9 @@ The outer HTTP response does not always contain a finished chat message.
   create new files.
 - [MCP.swift](../../Blablador/Blablador/MCP.swift) and
   [Mcp.kt](../../android/app/src/main/java/de/fz_juelich/blablador/data/Mcp.kt) support Streamable HTTP, JSON
-  or event streams, session IDs and `server__tool` names. The Mac can also start a local command over stdio
-  and reinitialize it after exit. The Mac app and CLI Safari presets launch `/usr/bin/safaridriver --mcp`. The
+  or event streams, session IDs and `server__tool` names. So does [desktop](../../desktop/src/mcp.rs). The Mac
+  and desktop can also start a local command over stdio and reinitialize it after exit. Desktop asks once per
+  server, for the session or always. The Mac app, desktop and CLI Safari presets launch `/usr/bin/safaridriver --mcp`. The
   executable can exist without supporting that option. Keep each server's approval setting and treat results
   as outside content.
 - [DeviceTools](../../Blablador/Blablador/DeviceTools.swift) uses system accounts through EventKit. Calendar
