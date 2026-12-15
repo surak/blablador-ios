@@ -359,7 +359,7 @@ enum EncryptedStorage {
         return SymmetricKey(data: data)
     }
 
-    /// Saves the key. Not "ThisDeviceOnly": the key moves with encrypted backups, so restored history stays readable.
+    /// Saves the key device-only, like the files it opens: neither is part of backups.
     ///
     /// Nothing is deleted before the new key is in place: an entry emptied by a write that could not land is the
     /// storage key gone, which asks no question — it makes every chat, memory and picture unreadable.
@@ -368,7 +368,7 @@ enum EncryptedStorage {
         var attributes = query(returnData: false)
         attributes.removeValue(forKey: kSecMatchLimit as String)
         attributes[kSecValueData as String] = key.withUnsafeBytes { Data($0) }
-        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
         if Keychain.update(attributes) == errSecSuccess { return true }
         // A key that could not be written leaves the entry as it was, so the files it opens stay readable.
         return Keychain.add(attributes) == errSecSuccess
@@ -405,12 +405,22 @@ enum AppFolder {
         let folder = support.appendingPathComponent(Bundle.main.bundleIdentifier ?? "de.fz-juelich.blablador", isDirectory: true)
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         moveOldFiles(from: support, to: folder)
+        excludeFromBackup(folder)
         return folder
 #else
         try? FileManager.default.createDirectory(at: support, withIntermediateDirectories: true)
+        excludeFromBackup(support)
         return support
 #endif
     }()
+
+    /// Files stay out of device and iCloud backups: the key is device-only, so a restored copy couldn't be read anyway.
+    static func excludeFromBackup(_ url: URL) {
+        var url = url
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? url.setResourceValues(values)
+    }
 
 #if os(macOS)
     private static func moveOldFiles(from support: URL, to folder: URL) {
