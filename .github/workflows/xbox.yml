@@ -26,12 +26,14 @@ jobs:
       MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
       MSIX_PUBLISHER_NAME: ${{ vars.MSIX_PUBLISHER_NAME }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - name: Nightly Rust with the standard library's source
         run: |
           rustup toolchain install nightly --profile minimal --component rust-src
           rustup default nightly
-      - uses: actions/cache@v4
+      # A release build takes nothing from a cache: what a cache holds, another job may have written.
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        if: github.event_name != 'release'
         with:
           path: |
             ~/.cargo/registry
@@ -96,7 +98,7 @@ jobs:
           }
           "APPX=$name" >> $env:GITHUB_ENV
           "CER=Blablador-$version-xbox.cer" >> $env:GITHUB_ENV
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: xbox
           path: |

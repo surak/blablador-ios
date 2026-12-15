@@ -42,8 +42,8 @@ jobs:
         shell: bash
         working-directory: desktop
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
       - name: Clang for ring on Windows ARM
@@ -117,7 +117,7 @@ jobs:
             tar czf "$name.tar.gz" "$name"
             echo "file=$name.tar.gz" >> "$GITHUB_OUTPUT"
           fi
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ matrix.platform }}
           path: desktop/${{ steps.package.outputs.file }}
@@ -151,8 +151,8 @@ jobs:
         shell: bash
         working-directory: cli
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
       - name: Clang for ring on Windows ARM
@@ -192,7 +192,7 @@ jobs:
             echo "file=$name.tar.gz" >> "$GITHUB_OUTPUT"
           fi
           echo "bare=$bare" >> "$GITHUB_OUTPUT"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: bla-${{ matrix.platform }}
           path: |
@@ -217,8 +217,8 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: parts
           merge-multiple: true
@@ -234,7 +234,7 @@ jobs:
           "/c/Program Files (x86)/Inno Setup 6/ISCC.exe" -Q "-DVersion=$version" "-DSource=$(cygpath -w "$PWD/files")" "-DArch=${{ matrix.arch }}" "-DSuffix=${{ matrix.suffix }}" "-O$(cygpath -w "$PWD")" desktop/windows/blablador.iss
           # Also under a name without the version, so releases/latest/download/Blablador-windows-setup.exe always works.
           cp Blablador-$version-windows${{ matrix.suffix }}-setup.exe Blablador-windows${{ matrix.suffix }}-setup.exe
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows${{ matrix.suffix }}-setup
           path: Blablador-*windows${{ matrix.suffix }}-setup.exe
@@ -253,9 +253,9 @@ jobs:
       MSIX_PUBLISHER: ${{ vars.MSIX_PUBLISHER }}
       MSIX_PUBLISHER_NAME: ${{ vars.MSIX_PUBLISHER_NAME }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         if: env.MSIX_NAME != ''
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         if: env.MSIX_NAME != ''
         with:
           path: parts
@@ -283,7 +283,7 @@ jobs:
           "$sdk/makeappx.exe" bundle /o /bv $version.0 /d "$(cygpath -w bundle)" /p "$(cygpath -w Blablador-$version-windows.msixbundle)"
           # What Partner Center takes: the bundle in a zip named .msixupload.
           7z a -tzip Blablador-$version-windows.msixupload Blablador-$version-windows.msixbundle >/dev/null
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: env.MSIX_NAME != ''
         with:
           name: windows-msix
@@ -297,7 +297,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: assets
           merge-multiple: true

@@ -13,7 +13,8 @@ swift "$here/dmg/background.swift" "$work/background@2x.png" 2
 
 if ! command -v dmgbuild >/dev/null; then
   python3 -m venv "$work/venv"
-  "$work/venv/bin/pip" install -q dmgbuild
+  # Pinned, not "latest": the signing computer installs a reviewed version.
+  "$work/venv/bin/pip" install -q dmgbuild==2.0.0
   dmgbuild=("$work/venv/bin/dmgbuild")
 else
   dmgbuild=(dmgbuild)

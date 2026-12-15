@@ -142,7 +142,7 @@ fn plan() -> Vec<Step> {
         } else if which("brew").is_some() {
             "brew install elan-init".to_string()
         } else {
-            "elan's installer: curl https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none".to_string()
+            "elan's installer: curl https://raw.githubusercontent.com/leanprover/elan/a39a93da45933cf1244b1cda1a300b5804366a15/elan-init.sh | sh -s -- -y --default-toolchain none".to_string()
         };
         steps.push(Step { what: "Lean 4 (elan, lean, lake)", how });
     }
@@ -240,14 +240,14 @@ fn install(cancel: &AtomicBool) -> Result<(), String> {
         if cfg!(windows) {
             let mut c = Command::new("powershell");
             c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                "$f=\"$env:TEMP\\elan-init.ps1\"; Invoke-WebRequest https://raw.githubusercontent.com/leanprover/elan/master/elan-init.ps1 -OutFile $f; & $f -NoPrompt $true -DefaultToolchain none"]);
+                "$f=\"$env:TEMP\\elan-init.ps1\"; Invoke-WebRequest https://raw.githubusercontent.com/leanprover/elan/a39a93da45933cf1244b1cda1a300b5804366a15/elan-init.ps1 -OutFile $f; & $f -NoPrompt $true -DefaultToolchain none"]);
             step(c, "elan-init.ps1", cancel)?;
         } else if let Some(brew) = which("brew") {
             let mut c = Command::new(brew);
             c.args(["install", "elan-init"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
             step(c, "brew install elan-init", cancel)?;
         } else {
-            step(sh("curl -sSfL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --default-toolchain none"), "elan-init.sh", cancel)?;
+            step(sh("curl -sSfL https://raw.githubusercontent.com/leanprover/elan/a39a93da45933cf1244b1cda1a300b5804366a15/elan-init.sh | sh -s -- -y --default-toolchain none"), "elan-init.sh", cancel)?;
         }
         if lake().is_none() {
             return Err("elan was installed but lake is not on the PATH or in ~/.elan/bin".into());
