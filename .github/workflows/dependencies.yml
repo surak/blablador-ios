@@ -1,0 +1,26 @@
+name: Dependencies
+
+# Checks every resolved dependency against the OSV advisory database: the four Cargo.lock files, the Android
+# gradle.lockfile (written by `./gradlew :app:dependencies --write-locks`), and the site's Python requirements.
+# Unmaintained-crate notices without a fixed version are ignored in .github/osv-scanner.toml; real advisories fail.
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "23 5 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: taiki-e/install-action@796b71f44efba433c90f3fb578eeb2fc2e0c364c # v2.91.2
+        with: { tool: osv-scanner@2.7.1 }
+      - name: Scan lockfiles
+        run: osv-scanner scan source --config .github/osv-scanner.toml -r ./

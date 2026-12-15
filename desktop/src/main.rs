@@ -16,6 +16,7 @@ mod ideas;
 mod knowledge;
 mod mapper;
 mod markdown;
+mod mcp;
 mod media;
 mod model;
 mod proof;
