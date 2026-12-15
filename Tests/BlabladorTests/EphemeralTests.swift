@@ -29,4 +29,17 @@ final class EphemeralTests: XCTestCase {
         XCTAssertFalse(Conversation(title: "x", model: "m", ephemeral: false).isEphemeral)
         XCTAssertTrue(Conversation(title: "x", model: "m", ephemeral: true).isEphemeral)
     }
+
+    func testMemoryLockStaysForTheChat() throws {
+        var chat = Conversation(title: "Notes", model: "m")
+        XCTAssertFalse(chat.isMemoryLocked)
+        chat.memoryLocked = true
+        let data = try JSONEncoder().encode(chat)
+        let back = try JSONDecoder().decode(Conversation.self, from: data)
+        XCTAssertTrue(back.isMemoryLocked)
+        // A disappearing chat writes nothing to memory anyway.
+        var going = Conversation(title: "Disappearing chat", model: "m", ephemeral: true)
+        going.memoryLocked = true
+        XCTAssertFalse(going.isMemoryLocked)
+    }
 }

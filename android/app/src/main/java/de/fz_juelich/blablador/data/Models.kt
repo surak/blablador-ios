@@ -113,9 +113,14 @@ data class Conversation(
     val context: List<ChatMessage> = emptyList(),
     /** The user chose the title: the helper model leaves it alone. */
     val customTitle: Boolean = false,
+    /** The chat read outside content (web results, documents, device data): memory changes are refused until lifted. */
+    val memoryLocked: Boolean = false,
 ) {
     /** Chats that go when the user leaves them. */
     val isEphemeral: Boolean get() = ephemeral
+
+    /** Memory changes are refused in this chat: it read outside content and the user hasn't lifted the lock. */
+    val isMemoryLocked: Boolean get() = memoryLocked && !ephemeral
 
     /** Messages of every version, for deleting their files. */
     val allMessages: List<ChatMessage>

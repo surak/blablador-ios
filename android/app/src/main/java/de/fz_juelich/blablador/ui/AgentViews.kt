@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.GraphicEq
 import androidx.compose.material.icons.outlined.Language
+import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.ManageSearch
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Refresh
@@ -315,6 +317,25 @@ fun DisappearingBanner(onEnd: () -> Unit) {
         }
         androidx.compose.material3.IconButton(onClick = onEnd, modifier = Modifier.size(28.dp)) {
             Icon(Icons.Outlined.Close, "End the disappearing chat", tint = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+/** Above the composer once the chat read outside content: memory changes stay refused until the user lifts it. */
+@Composable
+fun MemoryLockBanner(onUnlock: () -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp))
+        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)).padding(10.dp),
+        verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+        Icon(Icons.Outlined.Lock, null, tint = Brand.violet)
+        Column(Modifier.weight(1f)) {
+            Text("Memory is locked in this chat", style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("It read web pages, files or command output, so nothing is saved to or forgotten from memory here.",
+                style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        androidx.compose.material3.TextButton(onClick = onUnlock, modifier = Modifier.height(28.dp)) {
+            Text("Unlock")
         }
     }
 }

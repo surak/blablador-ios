@@ -278,6 +278,9 @@ struct ChatView: View {
             if store.isDisappearing {
                 DisappearingBanner { store.newChat() }
             }
+            if store.isMemoryLocked {
+                MemoryLockBanner { store.unlockMemory() }
+            }
             ForEach(store.currentAsides) { aside in
                 AsideCard(aside: aside) {
                     store.openAside(aside.id)

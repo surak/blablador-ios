@@ -302,6 +302,20 @@ impl App {
         self.current.and_then(|id| self.chat(id)).is_some_and(|c| c.ephemeral)
     }
 
+    /// The open chat read outside content: memory changes are refused in it until the user unlocks them.
+    fn is_memory_locked(&self) -> bool {
+        self.current.and_then(|id| self.chat(id)).is_some_and(|c| c.memory_locked)
+    }
+
+    /// Lifts the memory lock of the open chat.
+    fn unlock_memory(&mut self) {
+        let Some(id) = self.current else { return };
+        if let Some(chat) = self.chat_mut(id) {
+            chat.memory_locked = false;
+        }
+        self.save_chats();
+    }
+
     /// Writes what a feature did into the chat history, so a protein job or a mapped room is in the history
     /// next to the questions asked around it, not only in its own window.
     fn record(&mut self, question: Option<String>, answer: String) {
@@ -610,6 +624,12 @@ impl App {
                     self.settings.save();
                 }
                 Event::MemoriesChanged => {}
+                Event::MemoryLocked { chat } => {
+                    if let Some(c) = self.chat_mut(chat) {
+                        c.memory_locked = true;
+                    }
+                    self.save_chats();
+                }
                 Event::KnowledgeProgress { base, text: Some(text) } => {
                     self.knowledge_progress.insert(base, text);
                 }
@@ -909,6 +929,7 @@ impl App {
         let history: Vec<Message> = chat.context.iter().cloned().chain(chat.messages.iter().cloned()).collect();
         let needs_title = chat.title == "New chat";
         let ephemeral = chat.ephemeral;
+        let memory_locked = chat.memory_locked;
         let knowledge = self.bases.iter().filter(|b| chat.knowledge.contains(&b.id)).cloned().collect();
         // A disappearing chat can't quote other chats, and is never quoted by them.
         let other_chats = if ephemeral { vec![] } else { self.chats.iter().filter(|c| c.id != id && !c.ephemeral).cloned().collect() };
@@ -928,6 +949,7 @@ impl App {
             commands_allowed: self.allowed_chats.contains(&id),
             needs_title,
             ephemeral,
+            memory_locked,
             aside_questions: self.aside_questions.clone(),
             spoken: std::mem::take(&mut self.spoken_next),
             reply: reply.clone(),
@@ -1621,6 +1643,27 @@ impl App {
             ui.add_space(4.0);
             if end {
                 self.new_chat();
+            }
+        }
+        if self.is_memory_locked() {
+            let mut unlock = false;
+            egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8.0).inner_margin(8.0).show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("🔒");
+                    ui.vertical(|ui| {
+                        ui.strong("Memory is locked in this chat");
+                        ui.weak("It read web pages, files or command output, so nothing is saved to or forgotten from memory here.");
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.button("Unlock").on_hover_text("Allow memory changes in this chat again").clicked() {
+                            unlock = true;
+                        }
+                    });
+                });
+            });
+            ui.add_space(4.0);
+            if unlock {
+                self.unlock_memory();
             }
         }
         if !self.attachments.is_empty() {

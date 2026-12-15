@@ -113,8 +113,10 @@ titles and learning is `alias-fast` on Blablador and the selected chat model on 
   or audio. See [integrations](integrations.md).
 - In [ChatStore](../../Blablador/Blablador/ChatStore.swift), workspace context, attached documents, retrieved
   citations and external tool results can set `outsideContent`. This prevents direct memory mutations in that
-  turn. Automatic learning then considers only the user's question. Spoken and disappearing turns skip
-  learning.
+  turn and locks memory for the rest of the chat (`Conversation.memory_locked`, `memoryLocked` in Android and
+  Apple): later turns inherit the lock until the user lifts it with the banner above the composer (desktop
+  `unlock_memory`, `ChatStore.unlockMemory`, Android `unlockMemory`). Automatic learning then considers only
+  the user's question. Spoken and disappearing turns skip learning.
 
 ## Deletion
 

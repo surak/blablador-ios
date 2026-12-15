@@ -143,6 +143,18 @@ class HistoryTest {
     }
 }
 
+class MemoryLockTest {
+    @org.junit.Test
+    fun livesPerChatAndNeverInADisappearingOne() {
+        val chat = Conversation(title = "Notes", model = "m")
+        org.junit.Assert.assertFalse(chat.isMemoryLocked)
+        val locked = chat.copy(memoryLocked = true)
+        org.junit.Assert.assertTrue(locked.isMemoryLocked)
+        org.junit.Assert.assertFalse(locked.copy(memoryLocked = false).isMemoryLocked)
+        org.junit.Assert.assertFalse(chat.copy(ephemeral = true, memoryLocked = true).isMemoryLocked)
+    }
+}
+
 class DataFilesTest {
     @org.junit.Test
     fun describesTextAndBinaryFiles() {

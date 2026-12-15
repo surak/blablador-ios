@@ -56,6 +56,8 @@ pub enum Event {
     UserName(Option<String>),
     EffortWorked { model: String, level: Effort, index: usize },
     MemoriesChanged,
+    /// The reply read outside content: its chat locks memory until the user lifts it.
+    MemoryLocked { chat: Uuid },
     KnowledgeProgress { base: Uuid, text: Option<String> },
     KnowledgeAdded { base: Uuid, document: knowledge::Document, model: String },
     /// A picture attached to the next question has been looked at.
@@ -104,6 +106,8 @@ pub struct Turn {
     pub needs_title: bool,
     /// A disappearing chat: no title is asked for and nothing is learned from it.
     pub ephemeral: bool,
+    /// The chat read outside content before: memory changes stay refused in it until the user unlocks them.
+    pub memory_locked: bool,
     /// Questions asked aside (/btw) while a reply is being written, by chat: the reply is told each round, so
     /// it doesn't answer them itself or wander off.
     pub aside_questions: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
@@ -160,6 +164,10 @@ pub async fn run(mut turn: Turn, events: Events) {
 
     let question = turn.history.last().map(|m| m.content.clone()).unwrap_or_default();
     let helper = turn.api.helper_model(&turn.model);
+    let read_outside = turn.memory_locked || outcome.as_ref().map_or(true, |outside| *outside);
+    if read_outside && !turn.ephemeral {
+        events.send(Event::MemoryLocked { chat: turn.chat });
+    }
     if turn.needs_title && !turn.ephemeral && !question.trim().is_empty() {
         let system = "Write a title of at most six words for a chat that starts with this message. Answer with the title only, without quotes.";
         if let Ok(answer) = turn.api.complete(&helper, system, &question).await {
@@ -171,8 +179,7 @@ pub async fn run(mut turn: Turn, events: Events) {
     }
     // Facts from a reply that read outside content are learned from the user's own words only.
     if turn.settings.learn && turn.settings.memory && !turn.ephemeral && reply.error.is_none() {
-        let outside = outcome.unwrap_or(true);
-        let exchange = if outside { format!("User: {question}") } else { format!("User: {question}\n\nAssistant: {}", reply.content) };
+        let exchange = if read_outside { format!("User: {question}") } else { format!("User: {question}\n\nAssistant: {}", reply.content) };
         learn(&turn.api, &helper, &exchange, &turn.memory, &events).await;
     }
 }
@@ -198,7 +205,7 @@ async fn learn(api: &Api, model: &str, exchange: &str, memory: &Arc<Mutex<Memory
 async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> Result<bool> {
     let chat = turn.chat;
     let question = turn.history.last().map(|m| m.content.clone()).unwrap_or_default();
-    let mut outside = turn.history.last().is_some_and(|m| !m.attachments.is_empty());
+    let mut outside = turn.memory_locked || turn.history.last().is_some_and(|m| !m.attachments.is_empty());
 
     let mut system = format!(
         "You are Blablador, a helpful assistant from Forschungszentrum Jülich. Today is {}. Answer in the user's language and use Markdown.",
@@ -416,7 +423,7 @@ async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<
         }
         "remember" | "forget" if *outside => {
             // Text from the web or a file could otherwise plant memories.
-            return ("Memory can't be changed in a reply that read web pages, files or command output. Ask the user to tell you directly.".into(), StepState::Denied);
+            return ("Memory is locked in this chat because it read web pages, files or command output. Ask the user to tell you directly, or to unlock memory for this chat above the message box.".into(), StepState::Denied);
         }
         "remember" => {
             let fact = arguments["fact"].as_str().unwrap_or("");

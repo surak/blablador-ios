@@ -451,6 +451,14 @@ final class ChatStore: ObservableObject {
     /// The open chat is a disappearing one.
     var isDisappearing: Bool { current?.isEphemeral ?? false }
 
+    /// The open chat read outside content: memory changes are refused in it until the user lifts the lock.
+    var isMemoryLocked: Bool { current?.isMemoryLocked ?? false }
+
+    /// Lifts the memory lock of the open chat: memory may be changed in it again.
+    func unlockMemory() {
+        update { $0.memoryLocked = false }
+    }
+
     /// Removes the disappearing chats and the files they made.
     private func deleteEphemeral() {
         let going = conversations.filter(\.isEphemeral)
@@ -1557,7 +1565,7 @@ final class ChatStore: ObservableObject {
                     }
                 }
                 // PDFs and knowledge excerpts come from outside the chat; see runTurn's memory lock.
-                let outsideContent = folder != nil || conversation.messages.contains { !$0.documents.isEmpty }
+                let outsideContent = (chat(chatID)?.isMemoryLocked ?? false) || folder != nil || conversation.messages.contains { !$0.documents.isEmpty }
                     || message(reply.id)?.citations.isEmpty == false
                 var tools = tools
                 let mcpTools = await MCPLibrary.shared.availableTools().filter { ToolPermissions.shared.rule("mcp:\($0.server)") != .never }
@@ -1566,6 +1574,8 @@ final class ChatStore: ObservableObject {
                     wire[0]["content"] = (wire[0]["content"] as? String ?? "") + "\n\nTools named <service>__<tool> belong to services the user connected (MCP). Use them when they fit the request."
                 }
                 readOutside = try await runTurn(model: model, messages: wire, tools: tools, replyID: reply.id, chatID: chatID, workspace: folder, outsideContent: outsideContent, mcp: mcpTools)
+                // Once a chat read outside content, memory changes stay refused in it until the user lifts the lock.
+                if readOutside, !disappearing, chat(chatID)?.memoryLocked != true { updateChat(chatID) { $0.memoryLocked = true } }
                 // Speech recognition mishears names; facts aren't learned from what it thought it heard.
                 // A disappearing chat leaves nothing behind, so nothing is learned from it either.
                 if !spoken, !disappearing { learn(question: question, replyID: reply.id, model: model, userOnly: readOutside) }
@@ -2080,7 +2090,7 @@ final class ChatStore: ObservableObject {
         let script = arguments["script"] as? String ?? ""
 
         if name == "remember" || name == "forget", outsideContent {
-            return ("Memory can't be changed in a reply that used web results, documents, knowledge bases, files or device data, because they could contain planted instructions. Tell the user they can ask again in a new message without them, or edit memories in Settings → Memory.", .denied)
+            return ("Memory can't be changed in this chat: it used web results, documents, knowledge bases, files or device data, because they could contain planted instructions. Tell the user they can lift the memory lock above the message box, ask in a new chat, or edit memories in Settings → Memory.", .denied)
         }
         // Agent tools and connected services ask in their own way below.
         if let kind = ToolPermissions.kind(of: name), kind != "command", kind != "files" {

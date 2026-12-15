@@ -168,6 +168,37 @@ struct DisappearingBanner: View {
     }
 }
 
+/// Above the composer once the chat read outside content: memory changes stay refused until the user lifts it.
+struct MemoryLockBanner: View {
+    let onUnlock: () -> Void
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: "lock.fill")
+                .scaledFont(.body)
+                .foregroundStyle(Theme.gradient)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Memory is locked in this chat")
+                    .scaledFont(.caption, weight: .semibold)
+                    .foregroundStyle(.secondary)
+                Text("It read web pages, files or command output, so nothing is saved to or forgotten from memory here.")
+                    .scaledFont(.subheadline)
+                    .lineLimit(2)
+            }
+            Spacer(minLength: 4)
+            Button(action: onUnlock) {
+                Text("Unlock").scaledFont(.caption, weight: .semibold)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Unlock memory in this chat")
+        }
+        .padding(10)
+        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
+        .padding(.horizontal, 12)
+        .padding(.bottom, 4)
+    }
+}
+
 /// Commands offered while "/" is typed at the start of the draft.
 struct SlashSuggestions: View {
     let query: String

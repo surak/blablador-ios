@@ -158,6 +158,10 @@ pub struct Conversation {
     /// The bla session answering this chat (`/proof`): its later messages go to `bla -r` instead of a model.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bla_session: Option<String>,
+    /// This chat read outside content (web pages, files, command output, knowledge): memory changes are
+    /// refused in it until the user unlocks them.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_locked: bool,
 }
 
 impl Conversation {
@@ -168,7 +172,7 @@ impl Conversation {
 
     pub fn new() -> Conversation {
         let now = Utc::now();
-        Conversation { id: Uuid::new_v4(), title: "New chat".into(), messages: vec![], knowledge: vec![], context: vec![], created: now, updated: now, ephemeral: false, bla_session: None }
+        Conversation { id: Uuid::new_v4(), title: "New chat".into(), messages: vec![], knowledge: vec![], context: vec![], created: now, updated: now, ephemeral: false, bla_session: None, memory_locked: false }
     }
 }
 
@@ -382,5 +386,21 @@ mod tests {
         assert!(!json.contains("ephemeral"));
         let back: Vec<Conversation> = serde_json::from_str(&json).unwrap();
         assert!(!back[0].ephemeral);
+    }
+
+    #[test]
+    fn the_memory_lock_survives_a_round_trip() {
+        let chat = Conversation::new();
+        assert!(!chat.memory_locked);
+        let mut locked = chat.clone();
+        locked.memory_locked = true;
+        let json = serde_json::to_string(&vec![locked.clone()]).unwrap();
+        let back: Vec<Conversation> = serde_json::from_str(&json).unwrap();
+        assert!(back[0].memory_locked);
+        // Chats written before the field existed read as unlocked.
+        let old: Conversation = serde_json::from_str("{\"id\":\"00000000-0000-0000-0000-000000000000\",\"title\":\"x\",\"messages\":[],\"created\":\"2025-01-01T00:00:00Z\",\"updated\":\"2025-01-01T00:00:00Z\"}").unwrap();
+        assert!(!old.memory_locked);
+        // An unlocked chat doesn't write the field at all.
+        assert!(!serde_json::to_string(&vec![chat]).unwrap().contains("memory_locked"));
     }
 }

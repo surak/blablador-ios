@@ -476,6 +476,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** The open chat is a disappearing one. */
     val isDisappearing: Boolean get() = current?.isEphemeral == true
 
+    /** The open chat read outside content: memory changes are refused in it until the user lifts the lock. */
+    val isMemoryLocked: Boolean get() = current?.isMemoryLocked == true
+
+    /** Lifts the memory lock of the open chat: memory may be changed in it again. */
+    fun unlockMemory() {
+        update { it.copy(memoryLocked = false) }
+    }
+
     /** Removes the disappearing chats and the files they made. */
     private fun deleteEphemeral() {
         val going = conversations.filter { it.isEphemeral }
@@ -1156,7 +1164,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 // PDFs and knowledge excerpts come from outside the chat; see runTurn's memory lock.
-                val outsideContent = conversation.messages.any { it.documents.isNotEmpty() } || message(reply.id)?.citations?.isNotEmpty() == true
+                val outsideContent = (conversations.firstOrNull { it.id == id }?.isMemoryLocked == true) || conversation.messages.any { it.documents.isNotEmpty() } || message(reply.id)?.citations?.isNotEmpty() == true
                 val mcpTools = mcp.availableTools().filter { permissions.rule("mcp:${it.server}") != ToolPermissions.Rule.never }
                 if (mcpTools.isNotEmpty()) {
                     val system = jsonString(messages[0]["content"]).orEmpty() +
@@ -1164,6 +1172,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     messages = listOf(buildJsonObject { put("role", "system"); put("content", system) }) + messages.drop(1)
                 }
                 val readOutside = runTurn(model, messages, tools + mcpTools.map { it.definition }, reply.id, id, outsideContent, mcpTools)
+                // Once a chat read outside content, memory changes stay refused in it until the user lifts the lock.
+                if (readOutside && !conversation.isEphemeral && conversations.firstOrNull { it.id == id }?.memoryLocked != true) {
+                    updateChat(id) { it.copy(memoryLocked = true) }
+                }
                 // A disappearing chat leaves nothing behind, so nothing is learned from it either.
                 if (!conversation.isEphemeral) learn(question, reply.id, model, userOnly = readOutside)
             } catch (e: CancellationException) {
@@ -1491,8 +1503,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
 
         if ((name == "remember" || name == "forget") && outsideContent[0]) {
-            return ("Memory can't be changed in a reply that used web results, documents, knowledge bases or device data, because they could contain planted instructions. " +
-                "Tell the user they can ask again in a new message without them, or edit memories in Settings → Memory.") to StepState.denied
+            return ("Memory can't be changed in this chat: it used web results, documents, knowledge bases or device data, because they could contain planted instructions. " +
+                "Tell the user they can lift the memory lock above the message box, ask in a new chat, or edit memories in Settings → Memory.") to StepState.denied
         }
         ToolPermissions.kind(name)?.let { kind ->
             var title = "Let Blablador use $name?"

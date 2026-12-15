@@ -119,6 +119,9 @@ struct Conversation: Identifiable, Codable, Equatable {
     var goal: Goal?
     /// A disappearing chat: it is never saved, never indexed for search and writes nothing to memory.
     var ephemeral: Bool?
+    /// The chat read outside content (web results, documents, files, device data): memory changes are refused
+    /// in it until the user lifts the lock.
+    var memoryLocked: Bool?
     /// What was said in the chat an aside (/btw) was asked in, sent ahead of its own messages.
     var context: [ChatMessage]?
     /// The bla session answering this chat (`/proof` on the Mac): its later messages go to `bla -r` instead of a model.
@@ -129,6 +132,9 @@ struct Conversation: Identifiable, Codable, Equatable {
 
     /// Chats that go when the app is closed.
     var isEphemeral: Bool { ephemeral == true }
+
+    /// Memory changes are refused in this chat: it read outside content and the user hasn't lifted the lock.
+    var isMemoryLocked: Bool { memoryLocked == true && !isEphemeral }
 
     /// Messages of every version, for deleting their files.
     var allMessages: [ChatMessage] {
