@@ -26,7 +26,7 @@ flate2 = "1"
 directories = "5"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 rfd = "0.15"
-pdf-extract = "0.7"
+pdf-extract = "0.12"
 arboard = "3"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 # The microphone and the loudspeaker (WASAPI, ALSA, CoreAudio), and Drama 3's MP3s.
