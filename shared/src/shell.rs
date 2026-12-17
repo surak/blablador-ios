@@ -632,6 +632,9 @@ fn words(command: &str) -> Vec<Word> {
                 quote = Some(c);
                 started = true;
             }
+            // cmd passes a single quote on, but the Unix programs that come with Git for Windows remove it. Judge the
+            // word without it, so `'/etc/passwd'` is the path it opens there, and keep splitting at the spaces.
+            None if c == '\'' => started = true,
             None if c.is_whitespace() => {
                 if started {
                     out.push(std::mem::replace(&mut cur, Word { text: String::new(), expands: false }));
