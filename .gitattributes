@@ -1,4 +1,5 @@
 *.bat whitespace=cr-at-eol
-# Libraries as their authors publish them (scripts/web-assets.py): not ours to reformat.
-shared/web/*.min.js -whitespace linguist-vendored
-shared/web/*.min.css -whitespace linguist-vendored
+# Libraries as their authors publish them (scripts/web-assets.py): not ours to reformat, and shown as binary in
+# diffs. The script checks them against npm's published hashes, which is the review they get.
+shared/web/*.min.js -whitespace -diff linguist-vendored
+shared/web/*.min.css -whitespace -diff linguist-vendored
