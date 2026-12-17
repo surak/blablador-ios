@@ -304,6 +304,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Attestations: GitHub's record that these files came from this workflow, which scripts/sign-release.sh checks
+      # before the release key signs their checksums.
+      id-token: write
+      attestations: write
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ github.event.release.tag_name || inputs.tag }}
@@ -312,10 +316,15 @@ jobs:
         with:
           path: assets
           merge-multiple: true
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: assets/*
       - name: Upload and update SHA256SUMS.txt
         run: |
           cd assets
-          gh release upload "$TAG" * --clobber -R "$GITHUB_REPOSITORY"
+          # A file already on the release is never replaced: a second run fails here instead of changing what
+          # people have downloaded and checked.
+          gh release upload "$TAG" * -R "$GITHUB_REPOSITORY"
           # The Mac DMG/zip and the Android APK are uploaded by hand before this job runs, so the checksums
           # are computed over every asset of the release, not only over what this workflow built: otherwise
           # SHA256SUMS.txt has 16 lines and lacks the three files most people download.
@@ -325,10 +334,12 @@ jobs:
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D sums/all
           cd sums/all
           for file in *; do
-            [ "$file" = SHA256SUMS.txt ] && continue
+            case $file in SHA256SUMS.txt|SHA256SUMS.txt.sig) continue ;; esac
             grep -v " $file\$" ../SHA256SUMS.txt > ../next.txt || true
             sha256sum "$file" >> ../next.txt
             mv ../next.txt ../SHA256SUMS.txt
           done
           cd ..
+          # A signature over the old list would only make updates fail: scripts/sign-release.sh signs the new one.
+          gh release delete-asset "$TAG" SHA256SUMS.txt.sig -y -R "$GITHUB_REPOSITORY" 2>/dev/null || true
           gh release upload "$TAG" SHA256SUMS.txt --clobber -R "$GITHUB_REPOSITORY"

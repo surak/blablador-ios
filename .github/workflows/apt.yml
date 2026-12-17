@@ -1,6 +1,7 @@
 # The apt repository at https://surak.github.io/blablador-apt/ (repository surak/blablador-apt, served by GitHub
-# Pages): once the Desktop workflow has attached a release's Linux builds, they are packaged as .debs (bla and
-# blablador-desktop, amd64 and arm64) by scripts/apt-repo.sh, the metadata is signed, and the result is pushed.
+# Pages): once a release's Linux builds are attached and scripts/sign-release.sh has signed SHA256SUMS.txt (it
+# starts this workflow), they are packaged as .debs (bla and blablador-desktop, amd64 and arm64) by
+# scripts/apt-repo.sh, the metadata is signed, and the result is pushed.
 # Nothing is rebuilt: the packages hold the release's own programs.
 #
 # Needs: secret APT_SIGNING_KEY (the repository's private key, armored), variable APT_KEY_ID (its fingerprint),
@@ -8,9 +9,6 @@
 name: Apt repository
 
 on:
-  workflow_run:
-    workflows: [Desktop]
-    types: [completed]
   workflow_dispatch:
     inputs:
       tag:
@@ -26,10 +24,6 @@ concurrency:
 
 jobs:
   publish:
-    # After a Desktop run for a published release, or by hand.
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release')
     runs-on: ubuntu-24.04
     # Only main may use it (repository settings), so a workflow on a tag or branch can't get at the key once the two
     # APT_* secrets are kept there.
@@ -40,7 +34,7 @@ jobs:
     steps:
       - name: Which release
         env:
-          TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
+          TAG: ${{ inputs.tag }}
         run: |
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
           echo "TAG=$TAG" >> "$GITHUB_ENV"
@@ -66,8 +60,12 @@ jobs:
           gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D assets \
             -p "Blablador-$VERSION-linux-x86_64.tar.gz" \
             -p "Blablador-$VERSION-linux-arm64.tar.gz"
-          # The same bytes the release lists in SHA256SUMS.txt.
-          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -D assets
+          # The same bytes the release lists in SHA256SUMS.txt, which the release key signed (the key stays on the
+          # maintainer's computer; its public half is pinned here, in docs/install.sh and in cli/src/update.rs).
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -p SHA256SUMS.txt.sig -D assets
+          printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'MCowBQYDK2VwAyEA3RToPfuQjc1+/aNqURGfXUvZKffOha8gGXRRA2tDZiY=' '-----END PUBLIC KEY-----' > release.pem
+          openssl base64 -d -A -in assets/SHA256SUMS.txt.sig -out signature.bin
+          openssl pkeyutl -verify -pubin -inkey release.pem -rawin -in assets/SHA256SUMS.txt -sigfile signature.bin
           (cd assets && grep -E "linux-(x86_64|arm64)\.tar\.gz$" SHA256SUMS.txt | grep -v -- "-bla-" | sha256sum -c -)
       - name: Packages and metadata
         run: src/scripts/apt-repo.sh build "$VERSION" assets repo

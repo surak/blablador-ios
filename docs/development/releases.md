@@ -61,9 +61,17 @@ tagline from the release name for their banners. Check [Swift](../../Tests/Blabl
   architecture and suffix definitions. Keep `Blablador-windows-setup.exe` and
   `Blablador-windows-arm64-setup.exe` aligned with [app.ps1](../app.ps1), [install.ps1](../install.ps1) and
   the updater. The workflow also produces a Store upload.
-- The [apt workflow](../../.github/workflows/apt.yml) packages existing Linux builds after Desktop completes,
-  with the packaging script from `main`, and signs them in its `apt` environment, which only `main` may use.
-  The Xbox workflow builds a separate UWP package.
+- The Desktop and Xbox workflows attest what they build and never replace a file already on the release. They
+  rewrite `SHA256SUMS.txt` and remove its signature, so sign after they finish.
+- **Sign the release last**, on the release Mac: `scripts/sign-release.sh vX.Y.Z`. It downloads every file,
+  requires GitHub's attestation for each file CI built, lists the hand-uploaded Mac and Android files with
+  their checksums, signs a fresh `SHA256SUMS.txt` with `~/.config/blablador/release-ed25519.pem` and uploads
+  `SHA256SUMS.txt.sig`. Until then [bla update](../../cli/src/update.rs), [install.sh](../install.sh) and apt
+  refuse the release. The key never goes to CI or GitHub; keep a copy somewhere safe. Its public half is pinned
+  in `update.rs`, `install.sh` and `apt.yml`; add a new key there a release before it signs.
+- The signing script starts the [apt workflow](../../.github/workflows/apt.yml). It checks the signature,
+  packages the existing Linux builds with the packaging script from `main`, and signs the packages in its `apt`
+  environment, which only `main` may use. The Xbox workflow builds a separate UWP package.
 - Update [Casks/blablador.rb](https://github.com/surak/homebrew-tap/blob/main/Casks/blablador.rb) in
   `surak/homebrew-tap` with the version and the **Mac zip's** SHA-256 from the final manifest. With
   `auto_updates true` the installed app can already be current when Homebrew checks it. Check the published

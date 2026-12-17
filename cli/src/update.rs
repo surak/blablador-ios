@@ -12,6 +12,10 @@
 //!
 //! The check asks the `releases/latest` redirect for its tag instead of the API: no token, so no rate limit shared
 //! with whoever else is behind the same address.
+//!
+//! Whoever can change a release's files could otherwise change every self-updating bla, so SHA256SUMS.txt has to be
+//! signed (SHA256SUMS.txt.sig) by the release key, which is kept on the maintainer's computer and never in CI; its
+//! public half is pinned below. And a chat only installs an update by itself after the user said yes once.
 
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -19,6 +23,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 const REPO: &str = "surak/blablador-ios";
 pub const RELEASES: &str = "https://github.com/surak/blablador-ios/releases";
+
+/// The public halves of the keys that sign SHA256SUMS.txt, as raw Ed25519 keys in base64. A new key is added here a
+/// release before the old one stops signing. The same key is in docs/install.sh and scripts/apt-repo.sh.
+pub const RELEASE_KEYS: &[&str] = &["3RToPfuQjc1+/aNqURGfXUvZKffOha8gGXRRA2tDZiY="];
+
+/// Whether `signature` (SHA256SUMS.txt.sig: a raw Ed25519 signature in base64) signs `sums` under one of `keys`.
+fn signed_by(sums: &[u8], signature: &[u8], keys: &[&str]) -> bool {
+    use base64::Engine as _;
+    let Ok(signature) = base64::engine::general_purpose::STANDARD.decode(String::from_utf8_lossy(signature).trim()) else { return false };
+    keys.iter().filter_map(|k| base64::engine::general_purpose::STANDARD.decode(k).ok()).any(|key| {
+        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(sums, &signature).is_ok()
+    })
+}
 
 /// How long an answer, including "you are current", is trusted before asking again.
 const REMEMBER: u64 = 6 * 60 * 60;
@@ -322,18 +339,22 @@ pub fn install(version: &str) -> Result<String, String> {
         return Err(format!("cannot find the running bla ({})", target.display()));
     }
     let base = format!("{RELEASES}/download/v{version}");
-    let said = install_from(&base, version, platform, &target)?;
+    let said = install_from(&base, version, platform, &target, RELEASE_KEYS)?;
     remember(version);
     Ok(said)
 }
 
 /// The part that does not care where the release is: downloading, checking, proving, replacing. Kept apart from
 /// [`install`] so that a test can point it at a release of its own.
-fn install_from(base: &str, version: &str, platform: &str, target: &Path) -> Result<String, String> {
+fn install_from(base: &str, version: &str, platform: &str, target: &Path, keys: &[&str]) -> Result<String, String> {
     let name = bare_name(version, platform);
-    let bytes = download(&format!("{base}/{name}"))?;
-    // The checksum is not optional: without it a strange copy is not run at all.
+    // Neither the checksum nor its signature is optional: without them a strange copy is not run at all.
     let sums = download(&format!("{base}/SHA256SUMS.txt"))?;
+    let signature = download(&format!("{base}/SHA256SUMS.txt.sig")).map_err(|e| format!("the release is not signed ({e}); nothing was changed"))?;
+    if !signed_by(&sums, &signature, keys) {
+        return Err("SHA256SUMS.txt is not signed by the release key; nothing was changed".into());
+    }
+    let bytes = download(&format!("{base}/{name}"))?;
     let sums = String::from_utf8_lossy(&sums);
     let want = expected_sum(&sums, &name).ok_or_else(|| format!("{name} is not in SHA256SUMS.txt"))?;
     let got = sha256_hex(&bytes);
@@ -400,15 +421,48 @@ pub fn can_install() -> bool {
     installer().is_none() && exe_path().exists()
 }
 
-/// The start of a chat: a newer bla installs itself here and starts the chat again with it, so the user never has to
-/// think about it. A bla that belongs to another installer is only mentioned once. BLA_NO_UPDATE_CHECK (never look)
-/// and BLA_NO_AUTO_UPDATE (look, but don't touch) turn it off.
+/// Where the user's answer to "install updates by themselves?" is kept: `yes` or `no`.
+fn consent_file() -> PathBuf {
+    crate::util::bla_home().join("auto-update")
+}
+
+/// The user's answer, if they gave one.
+fn consent() -> Option<bool> {
+    match std::fs::read_to_string(consent_file()).ok()?.trim() {
+        "yes" => Some(true),
+        "no" => Some(false),
+        _ => None,
+    }
+}
+
+/// Asks once whether updates may install themselves, where someone can answer. Enter means yes.
+fn ask_consent(version: &str) -> bool {
+    use std::io::{IsTerminal, Write};
+    if !std::io::stdin().is_terminal() || !std::io::stderr().is_terminal() {
+        return false;
+    }
+    eprint!("bla {version} is out. Install it now, and later updates by themselves? [Y/n] ");
+    let _ = std::io::stderr().flush();
+    let mut answer = String::new();
+    if std::io::stdin().read_line(&mut answer).is_err() {
+        return false;
+    }
+    let yes = matches!(answer.trim().to_lowercase().as_str(), "" | "y" | "yes");
+    let _ = std::fs::create_dir_all(crate::util::bla_home());
+    let _ = std::fs::write(consent_file(), if yes { "yes\n" } else { "no\n" });
+    yes
+}
+
+/// The start of a chat: a newer bla installs itself here and starts the chat again with it, once the user has said
+/// that it may (asked the first time, kept in ~/.bla/auto-update). Otherwise, and for a bla that belongs to another
+/// installer, it is only mentioned. BLA_NO_UPDATE_CHECK (never look) and BLA_NO_AUTO_UPDATE (look, but don't touch)
+/// turn it off.
 pub fn auto(style: &crate::util::Style) {
     if std::env::var_os("BLA_NO_AUTO_UPDATE").is_some() {
         return;
     }
     let Some(version) = due() else { return };
-    if !can_install() {
+    if !can_install() || !consent().unwrap_or_else(|| ask_consent(&version)) {
         let line = message(current(), &version).replace('\n', "\n  ");
         eprintln!("{}", style.yellow(&format!("bla: {line}")));
         return;
@@ -618,14 +672,24 @@ mod tests {
         let name = bare_name("9.9.9", platform);
         let program = b"#!/bin/sh\necho bla 9.9.9\n";
         std::fs::write(release.join(&name), program).unwrap();
-        std::fs::write(release.join("SHA256SUMS.txt"), format!("{}  {name}\n", sha256_hex(program))).unwrap();
+        // A release key of the test's own, standing in for the real one.
+        use base64::Engine as _;
+        use ring::signature::KeyPair as _;
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&ring::rand::SystemRandom::new()).unwrap();
+        let key = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let public = base64::engine::general_purpose::STANDARD.encode(key.public_key().as_ref());
+        let sign = |sums: &str| {
+            std::fs::write(release.join("SHA256SUMS.txt"), sums).unwrap();
+            std::fs::write(release.join("SHA256SUMS.txt.sig"), base64::engine::general_purpose::STANDARD.encode(key.sign(sums.as_bytes()).as_ref())).unwrap();
+        };
+        sign(&format!("{}  {name}\n", sha256_hex(program)));
 
-        // As many requests as the updater makes (the binary, then the sums), one connection each.
+        // As many requests as the updater makes (the sums, their signature, the binary), one connection each.
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let serving = release.clone();
         let server = std::thread::spawn(move || {
-            for stream in listener.incoming().take(2) {
+            for stream in listener.incoming().take(3) {
                 let Ok(mut stream) = stream else { continue };
                 let mut head = String::new();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -650,19 +714,19 @@ mod tests {
         let target = dir.join("bla");
         std::fs::write(&target, b"#!/bin/sh\necho bla 9.9.8\n").unwrap();
         std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let said = install_from(&base, "9.9.9", platform, &target).unwrap();
+        let said = install_from(&base, "9.9.9", platform, &target, &[&public]).unwrap();
         assert!(said.contains("9.9.9 is installed"), "{said}");
         assert_eq!(std::fs::read(&target).unwrap(), program, "the new binary is in place");
         let _ = server.join();
 
         // A release whose file does not match its checksum is refused, and the working bla stays.
-        std::fs::write(release.join("SHA256SUMS.txt"), format!("{}  {name}\n", sha256_hex(b"something else"))).unwrap();
+        sign(&format!("{}  {name}\n", sha256_hex(b"something else")));
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
         let serving = release.clone();
         std::thread::spawn(move || {
             use std::io::{BufRead, BufReader, Write as _};
-            for stream in listener.incoming().take(2) {
+            for stream in listener.incoming().take(3) {
                 let Ok(mut stream) = stream else { continue };
                 let mut head = String::new();
                 let mut reader = BufReader::new(stream.try_clone().unwrap());
@@ -675,10 +739,25 @@ mod tests {
                 let _ = stream.write_all(&body);
             }
         });
-        let refused = install_from(&base, "9.9.9", platform, &target).unwrap_err();
+        let refused = install_from(&base, "9.9.9", platform, &target, &[&public]).unwrap_err();
         assert!(refused.contains("does not match SHA256SUMS.txt"), "{refused}");
         assert_eq!(std::fs::read(&target).unwrap(), program, "a bad download never lands");
+
+        // Sums that match but aren't signed by the release key are refused before the binary is fetched.
+        let forged = format!("{}  {name}\n", sha256_hex(b"#!/bin/sh\necho bla 9.9.9 forged\n"));
+        std::fs::write(release.join("SHA256SUMS.txt"), &forged).unwrap();
+        assert!(!signed_by(forged.as_bytes(), &std::fs::read(release.join("SHA256SUMS.txt.sig")).unwrap(), &[&public]));
+        assert!(!signed_by(forged.as_bytes(), b"not base64!", &[&public]));
+        assert!(!signed_by(b"", b"", RELEASE_KEYS));
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The release key as the maintainer uses it: `openssl pkeyutl -sign -rawin` over the file, in base64.
+    #[test]
+    fn a_signature_made_with_openssl_checks_out() {
+        let made = b"aRhzKo5kBMSB4P8IwlmWTuRF4wqQ7DDjAllVFPRxPZr+frSjTutqxiOqwjmch2PHVjLtCu5BhCq4t7B8+OEQBQ==";
+        assert!(signed_by(b"bla release key test\n", made, RELEASE_KEYS));
+        assert!(!signed_by(b"bla release key test!\n", made, RELEASE_KEYS));
     }
 
     /// Whoever installed bla owns its update, and says how.

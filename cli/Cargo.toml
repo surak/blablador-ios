@@ -22,6 +22,8 @@ rand = "0.10"
 base64 = "0.23"
 cpal = "0.18"
 sha2 = "0.11"
+# Ed25519, for the signature on a release's SHA256SUMS.txt; rustls already brings it.
+ring = "0.17"
 symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 ignore = "0.4"
 regex = "1"

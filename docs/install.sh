@@ -109,15 +109,49 @@ name="Blablador-$version-bla-$PLATFORM.$ext"
 say "bla $version for $PLATFORM -> $DIR/bla"
 
 if [ "$DRY_RUN" = 1 ]; then
-    say "would download $base/$name and $base/SHA256SUMS.txt"
+    say "would download $base/$name, $base/SHA256SUMS.txt and its signature"
     exit 0
 fi
+
+# SHA256SUMS.txt is signed with the release key, which is kept on the maintainer's computer and never in CI, so
+# whoever can change a release's files can't hand out a different bla. Its public half, also pinned in bla's updater
+# (cli/src/update.rs) and the apt packaging:
+RELEASE_KEY='-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEA3RToPfuQjc1+/aNqURGfXUvZKffOha8gGXRRA2tDZiY=
+-----END PUBLIC KEY-----'
+# Releases before this one were not signed.
+FIRST_SIGNED=3.24.0
+
+# An OpenSSL that checks Ed25519 signatures over a whole file (3.0 or newer; macOS's own LibreSSL can't).
+verifier() {
+    for o in openssl /opt/homebrew/bin/openssl /usr/local/bin/openssl /opt/homebrew/opt/openssl@3/bin/openssl /usr/local/opt/openssl@3/bin/openssl; do
+        command -v "$o" >/dev/null 2>&1 && "$o" pkeyutl -help 2>&1 | grep -q rawin && { echo "$o"; return 0; }
+    done
+    return 1
+}
+
+older() { # whether version $1 comes before $2
+    [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort -t. -k1,1n -k2,2n -k3,3n | head -1)" = "$1" ]
+}
 
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/bla-install.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT INT TERM
 
 fetch "$base/$name" "$tmp/$name" || die "could not download $base/$name"
 fetch "$base/SHA256SUMS.txt" "$tmp/SHA256SUMS.txt" || die 'could not download SHA256SUMS.txt'
+
+if older "$version" "$FIRST_SIGNED"; then
+    say "bla $version was released before releases were signed; only its checksum is checked"
+elif [ "${BLA_INSTALL_UNSIGNED:-}" = 1 ]; then
+    say 'BLA_INSTALL_UNSIGNED=1: the signature on SHA256SUMS.txt is not checked'
+else
+    fetch "$base/SHA256SUMS.txt.sig" "$tmp/SHA256SUMS.txt.sig" || die "the release is not signed ($base/SHA256SUMS.txt.sig is missing); nothing was installed"
+    ssl=$(verifier) || die 'needs OpenSSL 3 or newer to check the release signature (macOS: brew install openssl; Linux: the openssl package). To install without the check, run again with BLA_INSTALL_UNSIGNED=1'
+    printf '%s\n' "$RELEASE_KEY" > "$tmp/release.pem"
+    "$ssl" base64 -d -A -in "$tmp/SHA256SUMS.txt.sig" -out "$tmp/SHA256SUMS.sig.bin" 2>/dev/null || die 'the release signature is not readable; nothing was installed'
+    "$ssl" pkeyutl -verify -pubin -inkey "$tmp/release.pem" -rawin -in "$tmp/SHA256SUMS.txt" -sigfile "$tmp/SHA256SUMS.sig.bin" >/dev/null 2>&1 ||
+        die 'SHA256SUMS.txt is not signed by the release key; nothing was installed'
+fi
 
 want=$(sed -n "s/^\([0-9a-f]*\)  $name\$/\1/p" "$tmp/SHA256SUMS.txt")
 [ -n "$want" ] || die "$name is not in SHA256SUMS.txt"
