@@ -29,8 +29,21 @@ pub fn root() -> PathBuf {
     std::env::var_os("BLA_PROOF_HOME").map(PathBuf::from).unwrap_or_else(|| util::bla_home().join("proof"))
 }
 
+/// The Lean project proofs are compiled in: `lake env lean` runs with this as its working directory, so this is
+/// what decides that `import Mathlib` resolves.
+///
+/// `BLA_PROOF_BASE` points it at a Mathlib project you already have, instead of bla building a second one.
+/// Its own copy is 7.6 GB of unpacked build artifacts, and Lean has no system-wide library install — Lake is
+/// per-project, like cargo or npm — so a project has to exist somewhere; there is no reason it has to be a
+/// project bla made. When it is yours, bla only ever *reads* it: it does not create it, fill its cache, or
+/// remove it, all of which it does to one of its own.
 fn base_dir() -> PathBuf {
-    root().join("base")
+    own_base().unwrap_or_else(|| root().join("base"))
+}
+
+/// A Mathlib project of the user's own, if they named one.
+fn own_base() -> Option<PathBuf> {
+    std::env::var_os("BLA_PROOF_BASE").map(PathBuf::from).filter(|p| !p.as_os_str().is_empty())
 }
 
 fn projects_dir() -> PathBuf {
@@ -159,12 +172,10 @@ fn plan() -> Vec<Step> {
         let packages = PY_PACKAGES.join(" ");
         let how = if which("uv").is_some() {
             format!("uv venv + uv pip install {packages}")
-        } else if which("brew").is_some() {
-            format!("brew install uv, then uv venv + uv pip install {packages}")
         } else if which("python3").is_some() || which("python").is_some() {
             format!("python3 -m venv + pip install {packages}")
         } else {
-            format!("uv's installer (astral.sh/uv/install.sh), then uv venv + uv pip install {packages}")
+            "no Python on this machine: install one, and math_python will work the next time setup runs".to_string()
         };
         steps.push(Step { what: "Python for math_python (optional)", how });
     }
@@ -254,16 +265,37 @@ fn install(cancel: &AtomicBool) -> Result<(), String> {
         }
     }
     let lake = lake().unwrap();
-    if !base_dir().join("lakefile.toml").is_file() && !base_dir().join("lakefile.lean").is_file() {
-        let _ = std::fs::remove_dir_all(base_dir());
-        let mut c = Command::new(&lake);
-        c.args(["+leanprover-community/mathlib4:lean-toolchain", "new", "base", "math"]).current_dir(root());
-        step(c, "lake new base math", cancel)?;
-    }
-    if !mathlib_ready() {
-        let mut c = Command::new(&lake);
-        c.args(["exe", "cache", "get"]).current_dir(base_dir());
-        step(c, "lake exe cache get", cancel)?;
+    // A project of the user's own is theirs: bla compiles in it and changes nothing about it. Making or
+    // emptying one is only ever done to the project bla made itself — the branch below starts by *deleting*
+    // what it finds, which must never be pointed at somebody's repository.
+    match own_base() {
+        Some(theirs) => {
+            let lakefile = theirs.join("lakefile.toml").is_file() || theirs.join("lakefile.lean").is_file();
+            if !lakefile {
+                return Err(format!("BLA_PROOF_BASE is {} and that is not a Lean project: it has no lakefile.", theirs.display()));
+            }
+            if !mathlib_ready() {
+                return Err(format!(
+                    "BLA_PROOF_BASE is {} but Mathlib is not built there. Run `lake exe cache get` in it yourself, or unset \
+                     BLA_PROOF_BASE and let /proof setup make its own.",
+                    theirs.display()
+                ));
+            }
+            log(&format!("Using the Lean project at {} as it is; nothing was installed for it.", theirs.display()));
+        }
+        None => {
+            if !base_dir().join("lakefile.toml").is_file() && !base_dir().join("lakefile.lean").is_file() {
+                let _ = std::fs::remove_dir_all(base_dir());
+                let mut c = Command::new(&lake);
+                c.args(["+leanprover-community/mathlib4:lean-toolchain", "new", "base", "math"]).current_dir(root());
+                step(c, "lake new base math", cancel)?;
+            }
+            if !mathlib_ready() {
+                let mut c = Command::new(&lake);
+                c.args(["exe", "cache", "get"]).current_dir(base_dir());
+                step(c, "lake exe cache get", cancel)?;
+            }
+        }
     }
     if !python_ready() {
         if let Err(e) = install_python(cancel) {
@@ -278,18 +310,15 @@ fn install(cancel: &AtomicBool) -> Result<(), String> {
     Ok(())
 }
 
+/// The virtual environment `math_python` runs in.
+///
+/// `uv` is used when it is already on the machine, and **not installed when it is not**. Setting up Lean used to
+/// install a Python package manager as a side effect — `brew install uv`, or piping astral's installer into a
+/// shell — which is a thing to be asked about rather than a step inside something else, and the fallback here
+/// does the same job with the Python that is already there. Only the speed differs.
 fn install_python(cancel: &AtomicBool) -> Result<(), String> {
     let venv = root().join("venv");
     let venv_s = venv.display().to_string();
-    if which("uv").is_none() && !cfg!(windows) {
-        if let Some(brew) = which("brew") {
-            let mut c = Command::new(brew);
-            c.args(["install", "uv"]).env("HOMEBREW_NO_AUTO_UPDATE", "1");
-            step(c, "brew install uv", cancel)?;
-        } else if which("python3").is_none() {
-            step(sh("curl -LsSf https://astral.sh/uv/install.sh | sh"), "uv install.sh", cancel)?;
-        }
-    }
     if let Some(uv) = which("uv") {
         let mut c = Command::new(&uv);
         c.args(["venv", "--quiet", &venv_s]);
@@ -345,11 +374,14 @@ fn lean_run(source: &str, timeout: Duration, cancel: &AtomicBool) -> Result<Lean
 const FORBIDDEN: &[&str] = &[
     "sorry", "admit", "axiom", "notation", "infix", "infixl", "infixr", "prefix", "postfix", "macro", "macro_rules",
     "syntax", "elab", "elab_rules", "unsafe", "implemented_by", "extern", "import", "debug.skipKernelTC",
+    // Lean runs `#eval` and `#exit` while it elaborates, and `#eval` can start processes (`IO.Process`), run
+    // `initialize` blocks or commands from Mathlib (`run_cmd`): a submitted proof must only be a term.
+    "#eval", "#exit", "run_cmd", "initialize", "IO.Process",
 ];
 
 fn forbidden_word(code: &str) -> Option<&'static str> {
     let stripped = strip_comments(code);
-    let words: Vec<&str> = stripped.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.')).collect();
+    let words: Vec<&str> = stripped.split(|c: char| !(c.is_alphanumeric() || c == '_' || c == '.' || c == '#')).collect();
     FORBIDDEN.iter().copied().find(|f| words.contains(f))
 }
 
@@ -517,8 +549,10 @@ impl Tool for LeanCheck {
             "timeout_seconds": {"type": "integer", "description": "Default 300"}
         }, "required": ["code"]})
     }
+    // Lean runs `#eval` while it elaborates and `#eval` can start processes, so this is a command, not a read:
+    // careful mode asks and plan mode refuses it.
     fn kind(&self, _: &Value) -> Kind {
-        Kind::Read
+        Kind::Exec
     }
     fn summary(&self, args: &Value) -> String {
         format!("{} lines", s(args, "code").lines().count())
@@ -672,21 +706,38 @@ impl Tool for MathPython {
         let home = util::real_path(&std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default()));
         let venv = util::real_path(&root().join("venv"));
         let mut cmd = if cfg!(target_os = "macos") && Path::new("/usr/bin/sandbox-exec").is_file() {
-            // No network, no writes outside the scratch folder, and no reading the user's home (keys, chats,
-            // histories): Python may read itself, its environment and the scratch folder, nothing else private.
+            // No network, no writes outside the scratch folder, and no reading anything outside it and the Python
+            // installation: home, keys, chats, /etc, /var and other programs' temporary folders are denied, so
+            // `read`'s credential check can't be bypassed. The system folders Python and its libraries need to
+            // start stay readable.
             let mut allowed = vec![dir.clone(), venv.clone()];
+            let mut roots = vec![python.clone()];
             if let Ok(real_py) = std::fs::canonicalize(&python) {
-                if real_py.starts_with(&home) {
-                    if let Some(prefix) = real_py.parent().and_then(Path::parent) {
+                roots.push(real_py);
+            }
+            for py in &roots {
+                if let Some(prefix) = py.parent().and_then(Path::parent) {
+                    if prefix.starts_with(&home) || prefix.starts_with("/opt/homebrew") || prefix.starts_with("/usr/local") {
                         allowed.push(prefix.to_path_buf());
+                    }
+                    if prefix.starts_with("/opt/homebrew") {
+                        allowed.push(PathBuf::from("/opt/homebrew"));
                     }
                 }
             }
             let allow: String = allowed.iter().map(|p| format!(" (subpath \"{}\")", p.display())).collect();
+            let deny: String = [
+                "/Users", "/home", "/root", "/private/var/root", "/Volumes", "/tmp", "/private/tmp", "/var",
+                "/private/var", "/Applications", "/etc", "/private/etc", "/opt", "/usr/local", "/Library", "/mnt",
+                "/media", "/srv", "/net", "/cores",
+            ]
+            .iter()
+            .map(|p| format!(" (subpath \"{p}\")"))
+            .collect();
             let profile = format!(
-                "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath \"{}\") (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))(deny file-read* (subpath \"{}\"))(allow file-read*{})",
+                "(version 1)(allow default)(deny network*)(deny file-write*)(allow file-write* (subpath \"{}\") (literal \"/dev/null\") (literal \"/dev/stdout\") (literal \"/dev/stderr\"))(deny file-read-data{})(allow file-read-data{})",
                 dir.display(),
-                home.display(),
+                deny,
                 allow
             );
             let mut c = Command::new("/usr/bin/sandbox-exec");
@@ -706,7 +757,9 @@ impl Tool for MathPython {
                     c.args(["--ro-bind", &v, &v]);
                 }
             }
-            c.args(["--bind", &d, &d, "--unshare-net", "--die-with-parent", "--chdir", &d, &py, "-I", "-B", "main.py"]);
+            // No network, no IPC (path-based unix sockets such as the session bus stay reachable under --unshare-net),
+            // and no other process to signal.
+            c.args(["--bind", &d, &d, "--unshare-net", "--unshare-ipc", "--unshare-pid", "--die-with-parent", "--chdir", &d, &py, "-I", "-B", "main.py"]);
             c.env_remove("DBUS_SESSION_BUS_ADDRESS").env_remove("XDG_RUNTIME_DIR");
             c
         } else {
@@ -714,7 +767,7 @@ impl Tool for MathPython {
             c.args(["-I", "-B", "main.py"]);
             c
         };
-        cmd.current_dir(&dir).env("MPLBACKEND", "Agg");
+        cmd.current_dir(&dir).env("MPLBACKEND", "Agg").env("TMPDIR", &dir);
         let timeout = Duration::from_secs(args["timeout_seconds"].as_u64().unwrap_or(60).clamp(1, 1800));
         let done = util::run(cmd, &[], timeout, ctx.cancel);
         let _ = std::fs::remove_dir_all(&dir);
@@ -908,8 +961,9 @@ impl Tool for ProofVerify {
             "disproof": {"type": "boolean"}
         }, "required": ["code"]})
     }
+    // Submitting a proof runs Lean, which evaluates `#eval` while it elaborates: a command, not an internal step.
     fn kind(&self, _: &Value) -> Kind {
-        Kind::Internal
+        Kind::Exec
     }
     fn summary(&self, args: &Value) -> String {
         if args["disproof"].as_bool() == Some(true) { "disproof".into() } else { "proof".into() }
@@ -1116,20 +1170,6 @@ Then show the user the final proof and explain its idea in a few sentences.
 
 Use only these tools for Lean and Python, not bash: they know where Lean and Mathlib are.";
 
-/// A proof campaign on the swarm, in place of proof-finder's Kanban rounds: the board is the shared state, workers
-/// take distinct strategies, a verifier settles it with proof_verify.
-const SWARM_GUIDE: &str = "Work on this theorem with a swarm. First, yourself: formalize it and lock it with proof_start \
-exactly as in step 1 below (unless a project is given). Then coordinate, as follows:
-- Give 2 to 4 provers distinct strategies (for example: automation and library search; induction or a direct construction; \
-a decomposition into named lemmas; a counterexample hunt with math_python when it might be false). Name them prover-1… and \
-tell each the project slug and to use only lean_check, lean_search, math_python, proof_status and proof_record_attempt.
-- Add a verifier (alias-large) who reads what provers post, runs proof_verify on promising complete proofs, and reports \
-exactly what failed back to the prover.
-- Provers post proved lemmas on the board (with their Lean code) so others build on them, and record dead ends with \
-proof_record_attempt. When one is stuck, have it split its goal into lemmas and hand some to an idle prover.
-- It is settled only when proof_verify says ACCEPTED. Then stop the swarm, show the user the proof and its idea, and offer \
-to write a paper about it (/proof paper SLUG).";
-
 /// The paper, after proof-finder's Phase C, as a swarm: an author, referees on other models, revisions until they agree.
 const PAPER_GUIDE: &str = "Write a short mathematical paper about this verified result. The result is settled: don't run proof_verify again or change the project's Lean files, only read them. First a draft, fast, by yourself \
 on the chat's model (deepseek-v4.1-flash-at-hzdr by default), then referees on other models.
@@ -1290,9 +1330,13 @@ impl Proof {
         }
         let yes = |b: bool| if b { "yes" } else { "no" };
         text.push_str(&format!(
-            "Lean (lake): {}\nMathlib: {}\nPython for math_python: {}{}\nmath_python sandbox: {}\nTeX for papers: {}\nProjects in {}: {}",
+            "Lean (lake): {}\nMathlib: {} (in {})\nPython for math_python: {}{}\nmath_python sandbox: {}\nTeX for papers: {}\nProjects in {}: {}",
             lake().map(|p| p.display().to_string()).unwrap_or("no".into()),
             yes(mathlib_ready()),
+            match own_base() {
+                Some(theirs) => format!("{}, yours, named by BLA_PROOF_BASE", theirs.display()),
+                None => base_dir().display().to_string(),
+            },
             yes(python_ready()),
             if python_ready() { String::new() } else { " (the system python3 is used without sympy etc.)".into() },
             yes(sandboxed()),
@@ -1419,21 +1463,27 @@ impl Plugin for Proof {
             ))));
         }
         if let Some(rest) = args.strip_prefix("swarm").filter(|r| r.is_empty() || r.starts_with(' ')).map(str::trim) {
-            if rest.is_empty() {
-                return Some(Err("/proof swarm STATEMENT, or /proof swarm continue SLUG".into()));
-            }
+            // There is one proof team, and it is the `proof` recipe. Briefing a coordinator to raise it from a
+            // paragraph, when `/swarm recipe` raises it from the recipe itself and checks it first, was the same
+            // command written twice with the weaker one better known.
             let task = match rest.strip_prefix("continue").map(str::trim) {
                 Some(slug) => match project(slug) {
-                    Ok(p) => format!("Continue this locked project (skip step 1):\n{}", describe(&p, true)),
+                    Ok(p) => p.slug,
                     Err(e) => return Some(Err(e)),
                 },
-                None => format!("The statement: {rest}"),
+                None => rest.to_string(),
             };
-            return Some(Ok(CommandResult::Prompt(format!(
-                "{SWARM_GUIDE}\n\nStep 1, and the rules every prover follows:\n{GUIDE}\n\n{}\n\n{}\n\n{task}",
-                super::swarm::GUIDE,
-                super::swarm::models_guide()
-            ))));
+            let said = if task.is_empty() {
+                "/swarm recipe proof STATEMENT puts a team on a theorem: two provers on different strategies, a reviewer that \
+                 gates both, and a writer. /swarm recipes lists the teams."
+                    .to_string()
+            } else {
+                format!(
+                    "A team on a theorem is /swarm recipe proof — it raises the provers, the reviewer and the writer itself, and \
+                     checks the team before anything starts. Run:\n\n  /swarm recipe proof {task}"
+                )
+            };
+            return Some(Ok(CommandResult::Output(said)));
         }
         if let Some(slug) = args.strip_prefix("continue").map(str::trim) {
             return Some(project(slug).map(|p| {
@@ -1468,6 +1518,11 @@ mod tests {
         assert_eq!(forbidden_word("-- no sorry here\n/- nor axiom -/ theorem x : True := trivial"), None);
         assert_eq!(forbidden_word("theorem sorryless : True := trivial"), None);
         assert_eq!(forbidden_word("@[implemented_by f] def g := 1"), Some("implemented_by"));
+        assert_eq!(forbidden_word("#eval IO.Process.output { cmd := \"id\" }"), Some("#eval"));
+        assert_eq!(forbidden_word("initialize cheat : IO Unit ← pure ()"), Some("initialize"));
+        assert_eq!(forbidden_word("run_cmd \"id\""), Some("run_cmd"));
+        assert_eq!(forbidden_word("#exit"), Some("#exit"));
+        assert_eq!(forbidden_word("def e := 2"), None);
     }
 
     #[test]
