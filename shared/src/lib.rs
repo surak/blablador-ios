@@ -15,6 +15,7 @@ pub mod molecular;
 pub mod audit;
 pub mod shell;
 pub mod outside;
+pub mod public_net;
 /// The key hand-off: an app asks the token generator for a key and collects it once the user approves.
 pub mod handoff;
 

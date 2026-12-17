@@ -128,9 +128,10 @@ final class StreamTests: XCTestCase {
         XCTAssertEqual(calls.first?.id, "call_1")
         XCTAssertEqual(calls.first?.name, "web_search")
         XCTAssertEqual(calls.first?.arguments, #"{"query":"JUPITER"}"#)
-        let sent = MockServer.requests.first?.body.json
-        XCTAssertEqual(sent?["stream"] as? Bool, true)
-        XCTAssertEqual(MockServer.requests.first?.request.value(forHTTPHeaderField: "Authorization"), "Bearer test")
+        // Only the chat request: a name lookup another test started can still arrive.
+        let chat = MockServer.requests.first { $0.request.url?.path.hasSuffix("/chat/completions") == true }
+        XCTAssertEqual(chat?.body.json["stream"] as? Bool, true)
+        XCTAssertEqual(chat?.request.value(forHTTPHeaderField: "Authorization"), "Bearer test")
     }
 
     /// Running totals in several chunks count once; a server that rejects stream_options is asked again without it.

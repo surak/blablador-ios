@@ -9,7 +9,14 @@ final class MockServer: URLProtocol {
     }
 
     nonisolated(unsafe) static var handler: ((URLRequest, Data) -> Response)?
-    nonisolated(unsafe) static var requests: [(request: URLRequest, body: Data)] = []
+    /// What was asked, in order. Requests arrive on URLSession's threads, sometimes two at once (a name lookup an
+    /// earlier test started), so they are recorded under a lock.
+    static var requests: [(request: URLRequest, body: Data)] {
+        get { lock.withLock { recorded } }
+        set { lock.withLock { recorded = newValue } }
+    }
+    nonisolated(unsafe) private static var recorded: [(request: URLRequest, body: Data)] = []
+    private static let lock = NSLock()
 
     static func start(_ handler: @escaping (URLRequest, Data) -> Response) {
         self.handler = handler
@@ -37,7 +44,7 @@ final class MockServer: URLProtocol {
             }
             stream.close()
         }
-        Self.requests.append((request, body))
+        Self.lock.withLock { Self.recorded.append((request, body)) }
         let response = Self.handler?(request, body) ?? Response(status: 500, body: Data())
         let http = HTTPURLResponse(url: request.url!, statusCode: response.status, httpVersion: "HTTP/1.1", headerFields: response.headers)!
         client?.urlProtocol(self, didReceive: http, cacheStoragePolicy: .notAllowed)

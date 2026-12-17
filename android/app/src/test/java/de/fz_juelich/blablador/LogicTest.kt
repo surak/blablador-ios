@@ -16,6 +16,7 @@ import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -78,9 +79,21 @@ class WebPageTest {
     @Test fun onlyPublicAddresses() {
         assertTrue(WebPage.isPublic("https://www.fz-juelich.de/en"))
         for (address in listOf("http://localhost:8080", "https://192.168.1.10/admin", "https://10.0.0.1", "https://printer.local",
-            "https://172.20.0.5", "https://169.254.169.254/latest", "https://[::1]/", "file:///etc/passwd", "https://intranet")) {
+            "https://172.20.0.5", "https://169.254.169.254/latest", "https://[::1]/", "file:///etc/passwd", "https://intranet",
+            // Plain http can be changed on the way; the rest name the user's own network in another form.
+            "http://www.fz-juelich.de/", "https://[::ffff:7f00:1]/", "https://[64:ff9b::a00:1]/", "https://[2002:c0a8:101::1]/",
+            "https://198.18.0.1/", "https://240.0.0.1/", "https://0x7f.0.0.1/", "https://nas.lan/")) {
             assertFalse(address, WebPage.isPublic(address))
         }
+        for (host in listOf("cafe.de", "1and1.de", "[2a00:1450:4001::1]", "8.8.8.8")) assertTrue(host, de.fz_juelich.blablador.data.PublicNet.isPublicHost(host))
+    }
+
+    @Test fun theConnectionGoesOnlyToCheckedAddresses() {
+        // The name check passes a name that answers with a private address later; the lookup the connection uses doesn't.
+        for (host in listOf("localhost", "127.0.0.1", "10.0.0.1", "::1")) {
+            assertThrows(host, java.net.UnknownHostException::class.java) { de.fz_juelich.blablador.data.PublicNet.PublicDns.lookup(host) }
+        }
+        assertTrue(de.fz_juelich.blablador.data.PublicNet.PublicDns.lookup("8.8.8.8").isNotEmpty())
     }
 
     @Test fun readableTextSkipsScriptsAndMenus() {

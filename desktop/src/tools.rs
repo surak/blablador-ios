@@ -134,22 +134,43 @@ pub async fn web_search(arguments: &Value) -> Result<String> {
     Ok(if results.is_empty() { format!("No results for \"{query}\".") } else { results.join("\n\n") })
 }
 
-/// Refuses local addresses, so a page or prompt can't make the app read from the user's own network.
+/// Refuses local addresses, so a page or prompt can't make the app read from the user's own network. Only https:
+/// plain http can be changed on the way.
 pub fn is_public(url: &url::Url) -> bool {
-    if !matches!(url.scheme(), "http" | "https") {
-        return false;
+    url.scheme() == "https" && url.host_str().is_some_and(blablador_models::public_net::is_public_host)
+}
+
+/// Looks a name up once and hands the connection only public addresses, so a name that answers differently the
+/// second time (DNS rebinding) can't lead to the user's own network after the check.
+struct PublicResolver;
+
+impl reqwest::dns::Resolve for PublicResolver {
+    fn resolve(&self, name: reqwest::dns::Name) -> reqwest::dns::Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let found: Vec<std::net::SocketAddr> = tokio::task::spawn_blocking(move || std::net::ToSocketAddrs::to_socket_addrs(&(host.as_str(), 0)).map(Iterator::collect))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)??;
+            if found.is_empty() || found.iter().any(|a| !blablador_models::public_net::is_public_ip(a.ip())) {
+                return Err("this name points to a local or private address; only public web pages can be read".into());
+            }
+            Ok(Box::new(found.into_iter()) as reqwest::dns::Addrs)
+        })
     }
-    match url.host() {
-        Some(url::Host::Domain(host)) => {
-            let host = host.to_lowercase();
-            !(host == "localhost" || [".local", ".localhost", ".internal"].iter().any(|s| host.ends_with(s)) || !host.contains('.'))
-        }
-        Some(url::Host::Ipv4(ip)) => {
-            let [a, b, ..] = ip.octets();
-            !(ip.is_private() || ip.is_loopback() || ip.is_link_local() || ip.is_unspecified() || a == 0 || (a == 100 && (64..=127).contains(&b)))
-        }
-        _ => false,
-    }
+}
+
+/// The client for pages: every redirect checked before it is followed, every name looked up by [PublicResolver], and
+/// no proxy, which would look names up itself.
+fn page_client() -> Result<reqwest::Client> {
+    Ok(reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::custom(|attempt| {
+            if attempt.previous().len() > 8 || !is_public(attempt.url()) { attempt.stop() } else { attempt.follow() }
+        }))
+        .dns_resolver(std::sync::Arc::new(PublicResolver))
+        .no_proxy()
+        .user_agent("Mozilla/5.0 (compatible; Blablador)")
+        .timeout(Duration::from_secs(30))
+        .build()?)
 }
 
 pub async fn read_page(arguments: &Value) -> Result<String> {
@@ -161,15 +182,7 @@ pub async fn read_page(arguments: &Value) -> Result<String> {
     if !is_public(&url) {
         return Err(anyhow!("Only public http(s) pages can be read."));
     }
-    // Every redirect is checked too.
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::custom(|attempt| {
-            if attempt.previous().len() > 8 || !is_public(attempt.url()) { attempt.stop() } else { attempt.follow() }
-        }))
-        .user_agent("Mozilla/5.0 (compatible; Blablador)")
-        .timeout(Duration::from_secs(30))
-        .build()?;
-    let response = client.get(url).header("Accept", "text/html,application/xhtml+xml,application/pdf,text/plain;q=0.9,*/*;q=0.5").send().await?;
+    let response = page_client()?.get(url).header("Accept", "text/html,application/xhtml+xml,application/pdf,text/plain;q=0.9,*/*;q=0.5").send().await?;
     let final_url = response.url().clone();
     if !response.status().is_success() {
         return Err(anyhow!("The page could not be loaded ({}).", response.status()));
@@ -334,6 +347,29 @@ mod tests {
             assert!(!is_public(&url::Url::parse(address).unwrap()), "{address}");
         }
         assert!(is_public(&url::Url::parse("https://fz-juelich.de/en").unwrap()));
+        // Plain http can be changed on the way, and these name the user's own network in another form.
+        for address in ["http://fz-juelich.de/", "https://[::ffff:7f00:1]/", "https://[64:ff9b::a00:1]/", "https://198.18.0.1/", "https://0x7f.0.0.1/"] {
+            assert!(!is_public(&url::Url::parse(address).unwrap()), "{address}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_connection_goes_only_to_checked_addresses() {
+        use std::io::{Read, Write};
+        // A server on this computer, under a name: an ordinary client reaches it, the page client doesn't, even with
+        // the address check (which a rebinding name passes) skipped.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut stream in listener.incoming().take(2).flatten() {
+                let mut buf = [0u8; 1024];
+                let _ = stream.read(&mut buf);
+                let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+            }
+        });
+        let url = format!("http://localhost:{port}/");
+        assert_eq!(reqwest::Client::builder().no_proxy().build().unwrap().get(&url).send().await.unwrap().status(), 200);
+        assert!(page_client().unwrap().get(&url).send().await.is_err());
     }
 
     #[test]

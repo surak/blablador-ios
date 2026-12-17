@@ -69,9 +69,36 @@ final class WebPageTests: XCTestCase {
     func testOnlyPublicAddresses() {
         XCTAssertTrue(WebPage.isPublic(URL(string: "https://www.fz-juelich.de/en")!))
         for address in ["http://localhost:8080", "https://192.168.1.10/admin", "https://10.0.0.1", "https://printer.local",
-                        "https://172.20.0.5", "https://169.254.169.254/latest", "https://[::1]/", "file:///etc/passwd", "https://intranet"] {
+                        "https://172.20.0.5", "https://169.254.169.254/latest", "https://[::1]/", "file:///etc/passwd", "https://intranet",
+                        // Plain http can be changed on the way; the rest name the user's own network in another form.
+                        "http://www.fz-juelich.de/", "https://[::ffff:7f00:1]/", "https://[64:ff9b::a00:1]/", "https://[2002:c0a8:101::1]/",
+                        "https://198.18.0.1/", "https://240.0.0.1/", "https://0x7f.0.0.1/", "https://nas.lan/"] {
             XCTAssertFalse(WebPage.isPublic(URL(string: address)!), address)
         }
+        for host in ["cafe.de", "1and1.de", "[2a00:1450:4001::1]", "8.8.8.8"] {
+            XCTAssertTrue(PublicNet.isPublicHost(host), host)
+        }
+    }
+
+    func testNamesThatLookUpToPrivateAddressesAreRefused() async {
+        for host in ["localhost", "127.0.0.1", "10.0.0.1", "::1"] {
+            let allowed = await PublicNet.resolvesPublic(host)
+            XCTAssertFalse(allowed, host)
+        }
+        let literal = await PublicNet.resolvesPublic("8.8.8.8")
+        XCTAssertTrue(literal)
+    }
+
+    func testARedirectIsCheckedBeforeItIsFollowed() async {
+        let check = WebPage.RedirectCheck()
+        let task = URLSession.shared.dataTask(with: URL(string: "https://example.org/")!)
+        let moved = HTTPURLResponse(url: URL(string: "https://example.org/")!, statusCode: 302, httpVersion: nil, headerFields: nil)!
+        for target in ["https://127.0.0.1/", "http://example.org/", "https://localhost/", "https://[::ffff:a00:1]/"] {
+            let next = await check.urlSession(.shared, task: task, willPerformHTTPRedirection: moved, newRequest: URLRequest(url: URL(string: target)!))
+            XCTAssertNil(next, target)
+        }
+        let literal = await check.urlSession(.shared, task: task, willPerformHTTPRedirection: moved, newRequest: URLRequest(url: URL(string: "https://8.8.8.8/")!))
+        XCTAssertNotNil(literal)
     }
 
     func testReadableTextSkipsScriptsAndMenus() {

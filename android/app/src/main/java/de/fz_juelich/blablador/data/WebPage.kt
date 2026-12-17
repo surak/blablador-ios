@@ -19,19 +19,39 @@ object WebPage {
 
     class PageException(message: String) : Exception(message)
 
-    /** Refuses local addresses, so a page or prompt can't make the app read from the user's own network. */
+    /** Refuses local addresses, so a page or prompt can't make the app read from the user's own network. Only https. */
     fun isPublic(address: String): Boolean {
         val url = address.toHttpUrlOrNull() ?: return false
-        val host = url.host.lowercase()
-        if (host.isEmpty() || host == "localhost" || host.endsWith(".local") || host.endsWith(".localhost") || host.endsWith(".internal")) return false
-        if (!host.contains('.') || host.contains(':') || host.startsWith("[")) return false // single labels and IPv6 literals
-        val parts = host.split('.').map { it.toIntOrNull() }
-        if (parts.size == 4 && parts.all { it != null }) {
-            val (a, b) = parts[0]!! to parts[1]!!
-            if (a == 10 || a == 127 || a == 0 || (a == 169 && b == 254) || (a == 192 && b == 168) ||
-                (a == 172 && b in 16..31) || (a == 100 && b in 64..127)) return false
+        return url.isHttps && PublicNet.isPublicHost(url.host)
+    }
+
+    /** Most redirects followed; each is checked before it is requested. */
+    private const val MAX_REDIRECTS = 5
+
+    /** Pages: names looked up by [PublicNet.PublicDns], no proxy (it would look names up itself), redirects by hand. */
+    private val client by lazy {
+        BlabladorApi.client.newBuilder().callTimeout(30, TimeUnit.SECONDS)
+            .dns(PublicNet.PublicDns).proxy(java.net.Proxy.NO_PROXY)
+            .followRedirects(false).followSslRedirects(false)
+            .build()
+    }
+
+    /** GETs a public https address, checking every redirect before following it. */
+    private suspend fun fetch(start: String): okhttp3.Response {
+        var url = start.toHttpUrlOrNull() ?: throw PageException("Only public http(s) pages can be read.")
+        repeat(MAX_REDIRECTS + 1) {
+            if (!isPublic(url.toString())) throw PageException("Only public https pages can be read; ${url.host} is not one.")
+            val request = Request.Builder().url(url)
+                .header("User-Agent", "Mozilla/5.0 (compatible; Blablador)")
+                .header("Accept", "text/html,application/xhtml+xml,application/pdf,text/plain;q=0.9,*/*;q=0.5")
+                .build()
+            val response = client.newCall(request).await()
+            if (!response.isRedirect) return response
+            val next = response.header("Location")?.let { url.resolve(it) }
+            response.close()
+            url = next ?: throw PageException("A redirect without a destination.")
         }
-        return true
+        throw PageException("Too many redirects.")
     }
 
     suspend fun read(address: String): Page = withContext(Dispatchers.IO) {
@@ -39,14 +59,8 @@ object WebPage {
         var url = address.trim()
         if (url.startsWith("http://", ignoreCase = true)) url = "https://" + url.substring(7)
         if (!url.startsWith("https://", ignoreCase = true) || !isPublic(url)) throw PageException("Only public http(s) pages can be read.")
-        val client = BlabladorApi.client.newBuilder().callTimeout(30, TimeUnit.SECONDS).build()
-        val request = Request.Builder().url(url)
-            .header("User-Agent", "Mozilla/5.0 (compatible; Blablador)")
-            .header("Accept", "text/html,application/xhtml+xml,application/pdf,text/plain;q=0.9,*/*;q=0.5")
-            .build()
-        client.newCall(request).await().use { response ->
+        fetch(url).use { response ->
             val final = response.request.url.toString()
-            if (!isPublic(final)) throw PageException("Only public http(s) pages can be read.")
             if (!response.isSuccessful) throw BlabladorException(response.code, "The page could not be loaded.")
             val type = response.header("Content-Type").orEmpty().lowercase()
             val (data, cut) = response.body!!.byteStream().use { it.readBounded(MAX_BYTES) }

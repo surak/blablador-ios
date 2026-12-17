@@ -44,7 +44,7 @@ object GoogleDocs {
 
     /** Reads a shared Google file as Markdown, CSV or text. */
     suspend fun read(link: Link, original: String): WebPage.Page = withContext(Dispatchers.IO) {
-        val client = BlabladorApi.client.newBuilder().callTimeout(25, TimeUnit.SECONDS).build()
+        val client = BlabladorApi.client.newBuilder().callTimeout(25, TimeUnit.SECONDS).dns(PublicNet.PublicDns).build()
         var lastError: Exception = WebPage.PageException(NOT_SHARED)
         for ((address, _) in exports(link)) {
             try {

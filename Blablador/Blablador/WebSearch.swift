@@ -187,7 +187,7 @@ enum WebPage {
 
     /// The body of a request, streamed and stopped at `limit` bytes, so a huge answer is never read whole into memory.
     static func data(for request: URLRequest, limit: Int = maxBytes) async throws -> (Data, URLResponse) {
-        let (bytes, response) = try await URLSession.shared.bytes(for: request)
+        let (bytes, response) = try await URLSession.shared.bytes(for: request, delegate: RedirectCheck())
         if response.expectedContentLength > Int64(limit) { throw PageError.tooLarge }
         var data = Data()
         data.reserveCapacity(Int(min(max(response.expectedContentLength, 0), Int64(limit))))
@@ -213,21 +213,21 @@ enum WebPage {
         ]
     ]
 
-    /// Refuses local addresses, so a page or prompt can't make the app read from the user's own network.
+    /// Refuses local addresses, so a page or prompt can't make the app read from the user's own network. Only https:
+    /// plain http can be changed on the way.
     static func isPublic(_ url: URL) -> Bool {
-        guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http",
-              let host = url.host()?.lowercased(), !host.isEmpty else { return false }
-        if host == "localhost" || host.hasSuffix(".local") || host.hasSuffix(".localhost") || host.hasSuffix(".internal") || !host.contains(".") && !host.contains(":") { return false }
-        let parts = host.split(separator: ".").compactMap { Int($0) }
-        if parts.count == 4 {
-            switch (parts[0], parts[1]) {
-            case (10, _), (127, _), (0, _), (169, 254), (192, 168): return false
-            case (172, 16...31), (100, 64...127): return false
-            default: break
-            }
+        guard url.scheme?.lowercased() == "https", let host = url.host(percentEncoded: false) else { return false }
+        return PublicNet.isPublicHost(host)
+    }
+
+    /// Follows a redirect only to a public https address whose name looks up to public addresses only, checked before
+    /// anything is sent there.
+    final class RedirectCheck: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? {
+            guard let url = request.url, WebPage.isPublic(url), let host = url.host(percentEncoded: false), await PublicNet.resolvesPublic(host) else { return nil }
+            return request
         }
-        if host.contains(":") || host.hasPrefix("[") { return false } // IPv6 literals
-        return true
     }
 
     static func read(_ address: String) async throws -> Page {
@@ -236,7 +236,7 @@ enum WebPage {
             components.scheme = "https"
             url = components.url ?? url
         }
-        guard isPublic(url) else { throw PageError.notAllowed }
+        guard isPublic(url), let host = url.host(percentEncoded: false), await PublicNet.resolvesPublic(host) else { throw PageError.notAllowed }
         // Google Docs, Sheets and Slides shared by link: Google's own Markdown, CSV or text export.
         if let google = GoogleDocs.link(url) { return try await GoogleDocs.read(google, original: url) }
         var request = URLRequest(url: url, timeoutInterval: 30)
@@ -245,6 +245,9 @@ enum WebPage {
         let (data, response) = try await WebPage.data(for: request)
         let final = response.url ?? url
         guard isPublic(final) else { throw PageError.notAllowed }
+        if let http = response as? HTTPURLResponse, (300..<400).contains(http.statusCode) {
+            throw BlabladorAPIError.http(status: http.statusCode, body: "The page redirects to an address that is not a public https page.")
+        }
         if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
             throw BlabladorAPIError.http(status: http.statusCode, body: "The page could not be loaded.")
         }
@@ -331,5 +334,81 @@ enum WebPage {
             last = match.range.location + match.range.length
         }
         return output + ns.substring(from: last)
+    }
+}
+
+/// Which addresses a page fetch may reach, as in bla and the desktop app (shared/src/public_net.rs). A model can be led
+/// to any address, so only the public internet counts: nothing on this device, its network or the provider's, and no
+/// address that only names one of those in another form (IPv4 inside IPv6, 6to4, NAT64). URLSession looks a name up
+/// again when it connects, so a name that changes its answer in between isn't caught here; bla, the desktop app and
+/// Android connect to the addresses they checked.
+enum PublicNet {
+    /// Whether an address, as 4 or 16 bytes, is on the public internet.
+    static func isPublic(_ bytes: [UInt8]) -> Bool {
+        let b = bytes.map(Int.init)
+        if b.count == 4 { return isPublicV4(b) }
+        guard b.count == 16 else { return false }
+        let s = (0..<8).map { b[2 * $0] << 8 | b[2 * $0 + 1] }
+        let v4 = { (hi: Int, lo: Int) in [hi >> 8, hi & 0xff, lo >> 8, lo & 0xff] }
+        if s[0..<5].allSatisfy({ $0 == 0 }), s[5] == 0xffff { return isPublicV4(v4(s[6], s[7])) }
+        if s[0..<6].allSatisfy({ $0 == 0 }) { return s[6] != 0 && isPublicV4(v4(s[6], s[7])) }
+        if s[0] == 0x64, s[1] == 0xff9b { return s[2..<6].allSatisfy { $0 == 0 } && isPublicV4(v4(s[6], s[7])) }
+        if s[0] == 0x2002 { return isPublicV4(v4(s[1], s[2])) }
+        return !((s[0] == 0x0100 && s[1..<4].allSatisfy { $0 == 0 }) || (s[0] == 0x2001 && s[1] < 0x0200)
+            || (s[0] == 0x2001 && s[1] == 0x0db8) || (s[0] == 0x3fff && s[1] < 0x1000) || s[0] & 0xfe00 == 0xfc00
+            || s[0] & 0xffc0 == 0xfe80 || s[0] & 0xffc0 == 0xfec0 || s[0] & 0xff00 == 0xff00)
+    }
+
+    private static func isPublicV4(_ b: [Int]) -> Bool {
+        let (a, x, c) = (b[0], b[1], b[2])
+        return !(a == 0 || a == 10 || (a == 100 && (64...127).contains(x)) || a == 127 || (a == 169 && x == 254)
+            || (a == 172 && (16...31).contains(x)) || (a == 192 && x == 0 && (c == 0 || c == 2)) || (a == 192 && x == 88 && c == 99)
+            || (a == 192 && x == 168) || (a == 198 && (18...19).contains(x)) || (a == 198 && x == 51 && c == 100)
+            || (a == 203 && x == 0 && c == 113) || a >= 224)
+    }
+
+    /// Whether a host, as written in an address, may be fetched before it is looked up: no local names and no address
+    /// literal outside the public internet.
+    static func isPublicHost(_ written: String) -> Bool {
+        var host = written.lowercased()
+        if host.hasPrefix("["), host.hasSuffix("]") { host = String(host.dropFirst().dropLast()) }
+        while host.hasSuffix(".") { host.removeLast() }
+        if host.isEmpty || host == "localhost" || [".local", ".localhost", ".internal", ".lan", ".home.arpa", ".intranet", ".corp"].contains(where: host.hasSuffix) { return false }
+        var v6 = in6_addr()
+        if host.contains(":") { return inet_pton(AF_INET6, host, &v6) == 1 && isPublic(withUnsafeBytes(of: v6) { Array($0) }) }
+        var v4 = in_addr()
+        let labels = host.split(separator: ".", omittingEmptySubsequences: false)
+        if labels.count == 4, inet_pton(AF_INET, host, &v4) == 1 { return isPublic(withUnsafeBytes(of: v4) { Array($0) }) }
+        // A bare name resolves through local search domains; digits alone are an address in disguise.
+        let number = { (label: Substring) -> Bool in
+            label.hasPrefix("0x") ? label.dropFirst(2).allSatisfy(\.isHexDigit) : !label.isEmpty && label.allSatisfy(\.isNumber)
+        }
+        return labels.count > 1 && !labels.allSatisfy(number)
+    }
+
+    /// Whether every address the name looks up to is public.
+    static func resolvesPublic(_ host: String) async -> Bool {
+        var name = host
+        if name.hasPrefix("["), name.hasSuffix("]") { name = String(name.dropFirst().dropLast()) }
+        let lookup = name
+        return await Task.detached {
+            var hints = addrinfo(ai_flags: 0, ai_family: AF_UNSPEC, ai_socktype: SOCK_STREAM, ai_protocol: 0, ai_addrlen: 0, ai_canonname: nil, ai_addr: nil, ai_next: nil)
+            var list: UnsafeMutablePointer<addrinfo>?
+            guard getaddrinfo(lookup, nil, &hints, &list) == 0, let first = list else { return false }
+            defer { freeaddrinfo(list) }
+            var found = 0
+            for entry in sequence(first: first, next: { $0.pointee.ai_next }) {
+                guard let address = entry.pointee.ai_addr else { continue }
+                let bytes: [UInt8]
+                switch Int32(address.pointee.sa_family) {
+                case AF_INET: bytes = address.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { withUnsafeBytes(of: $0.pointee.sin_addr) { Array($0) } }
+                case AF_INET6: bytes = address.withMemoryRebound(to: sockaddr_in6.self, capacity: 1) { withUnsafeBytes(of: $0.pointee.sin6_addr) { Array($0) } }
+                default: continue
+                }
+                guard isPublic(bytes) else { return false }
+                found += 1
+            }
+            return found > 0
+        }.value
     }
 }
