@@ -8,7 +8,7 @@ use crate::ui::{Approval, Ui};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// How many times plugins may keep a finished turn going (a Stop hook, a goal), so it can't loop forever.
 const MAX_CONTINUATIONS: usize = 25;
@@ -32,6 +32,9 @@ pub struct Agent {
     pub instructions: Option<String>,
     /// While the user is talking rather than typing: write the answer to be heard.
     pub spoken: bool,
+    /// This conversation's own entry in the agent registry, so its spending is counted beside its children's.
+    /// A bridge that is not a registered agent leaves it unset.
+    pub registered: Option<Arc<Mutex<crate::registry::Handle>>>,
     system: Option<String>,
     always: HashSet<String>,
     turn: usize,
@@ -98,6 +101,7 @@ impl Agent {
             cancel: Arc::new(AtomicBool::new(false)),
             instructions: None,
             spoken: false,
+            registered: None,
             system: None,
             always: HashSet::new(),
             turn: 0,
@@ -138,12 +142,40 @@ impl Agent {
         self.finish();
         self.session = session;
         self.always.clear();
+        // An agent *is* a conversation, so taking up a different one means becoming a different agent. Keeping
+        // the old identity left this process answering to the chat it started with: anything sent to the
+        // conversation now on screen went to a mailbox nobody was reading, agents started from here were
+        // recorded under the wrong parent, and /status named one chat while showing another.
+        if self.registered.is_some() {
+            // This conversation is no longer being had here, so its agents are over: their processes were
+            // this conversation's, and nothing is left to watch them or talk to them. Background commands
+            // are left alone — those are the user's, not the conversation's.
+            crate::registry::retire_tree();
+            let id = crate::registry::id_for_session(&self.session.id);
+            let model = self.model.clone();
+            let title = self.session.title();
+            // The old handle is dropped first, which records that that conversation is no longer being had
+            // here. A conversation is the top of its own tree, so this is its own root.
+            self.registered = None;
+            std::env::set_var(crate::registry::ENV_ID, &id);
+            std::env::set_var(crate::registry::ENV_ROOT, &id);
+            let mut handle = crate::registry::Handle::start(&id, crate::registry::Kind::Session, None, "", &model);
+            handle.session(&self.session.id);
+            handle.called(&title);
+            handle.state(crate::registry::State::Waiting);
+            self.registered = Some(std::sync::Arc::new(std::sync::Mutex::new(handle)));
+        }
         self.start();
     }
 
     pub fn finish(&mut self) {
         let ps = self.plugin_session();
         self.host.session_end(&ps);
+        // The turn is over, so this conversation stops counting as working. Whether it is over for good is
+        // decided when its registry handle is dropped.
+        if let Some(me) = &self.registered {
+            me.lock().unwrap().state(crate::registry::State::Waiting);
+        }
     }
 
     /// Runs a slash command a plugin owns. None when no plugin has it.
@@ -159,6 +191,23 @@ impl Agent {
     }
 
     /// One user message and everything it leads to.
+    /// Takes in anything sent to this agent and puts it in the conversation, framed as what it is.
+    ///
+    /// The chat window does this for a conversation someone is sitting in front of. An agent has no window,
+    /// so it has to do it itself, between steps — which is also the only safe moment: not in the middle of a
+    /// tool call, and never as an instruction, only as something another agent said.
+    fn take_messages(&mut self) {
+        let Some(me) = crate::registry::self_id() else { return };
+        let (waiting, next) = crate::registry::inbox(&me, crate::registry::marked(&me));
+        if waiting.is_empty() {
+            return;
+        }
+        crate::registry::mark(&me, next);
+        for message in waiting {
+            self.session.push(Message::user(crate::registry::quoted(&message)));
+        }
+    }
+
     pub fn turn(&mut self, input: &str, ui: &mut dyn Ui) -> Result<(), String> {
         if self.system.is_none() {
             self.start();
@@ -166,6 +215,9 @@ impl Agent {
         self.cancel.store(false, Ordering::Relaxed);
         self.turn += 1;
         let turn = self.turn;
+        if let Some(me) = &self.registered {
+            me.lock().unwrap().state(crate::registry::State::Working);
+        }
         let mut text = input.to_string();
         {
             let ps = self.plugin_session();
@@ -201,6 +253,10 @@ impl Agent {
                 self.session.push(Message::user(LAST_STEP));
             }
             steps += 1;
+            // Anything said to this agent since the last step. An agent that never looks at its mailbox is
+            // one you cannot talk to: a message sent to a running worker sat there until it exited, while the
+            // sender was told it "reads its messages between turns". Now it does.
+            self.take_messages();
             self.compact_if_needed();
             let prompt_bytes;
             let reply = {
@@ -249,6 +305,11 @@ impl Agent {
                 // this model's ratio, since bla carries no tokeniser of its own.
                 crate::tokens::record(&self.model, prompt_bytes, usage.input);
                 crate::stats::record_request(&self.session.id, &self.model, usage.input, usage.output);
+                // The registry counts requests, not just tokens: the limit bla runs into is per request, and a
+                // budget has to see this conversation's share of it alongside every agent it started.
+                if let Some(me) = &self.registered {
+                    me.lock().unwrap().spent(usage.input, usage.output);
+                }
                 self.session.record_usage(&self.model, usage.input);
             }
             let calls = reply.message.tool_calls.clone();
@@ -284,6 +345,13 @@ impl Agent {
                 }
             }
             self.run_tools(&calls, ui);
+            // Something was moved to the background, which is what the user does when they want the
+            // conversation back. The work carries on and will report when it ends; this turn stops here, so
+            // the next thing they type is answered instead of queued behind a command they just set aside.
+            if crate::jobs::took_detached() {
+                ui.notice("Moved to the background. It will say here when it ends; /jobs shows it.");
+                break Ok(());
+            }
             self.take_steer(ui);
         };
         if let Some(mut speed) = meter.speed() {
@@ -534,7 +602,13 @@ impl Agent {
             }
             let ctx = ToolCtx { cwd: &self.session.cwd, cancel: &self.cancel };
             let results: Vec<ToolOutput> = if batch.len() == 1 {
-                vec![batch[0].tool.run(&batch[0].args, &ctx)]
+                // Putting a question to the user happens here rather than inside the tool: a tool is handed a
+                // folder and a cancel flag, not the terminal, and only the loop has somewhere to ask.
+                match crate::plugins::ask::wanted(batch[0].tool.name(), &batch[0].args) {
+                    Some(Ok(question)) => vec![crate::plugins::ask::answer(&question, ui.choose(&question.text, &question.options))],
+                    Some(Err(why)) => vec![ToolOutput::err(why)],
+                    None => vec![batch[0].tool.run(&batch[0].args, &ctx)],
+                }
             } else {
                 std::thread::scope(|scope| {
                     let handles: Vec<_> = batch.iter().map(|job| scope.spawn(|| job.tool.run(&job.args, &ctx))).collect();
@@ -549,6 +623,11 @@ impl Agent {
                 outputs[job.index] = Some(output);
             }
             i = end;
+            // Something was put in the background: stop running tools and let the turn end, which is where
+            // the user's input line is held.
+            if crate::jobs::detached() {
+                break;
+            }
         }
 
         for (call, output) in calls.iter().zip(outputs) {

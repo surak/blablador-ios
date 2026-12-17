@@ -646,6 +646,7 @@ struct ChatView: View {
         guard isFrontWindow, siri.pendingShare != nil, let share = SiriCommandCenter.shared.claimShare() else { return }
         shareArrived = Date()
         store.newChat()
+        if share.locked { store.lockNewChat() }
         draft = share.text
         droppedFiles += share.files
         inputFocused = true
