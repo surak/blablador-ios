@@ -826,6 +826,9 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
     if !settings.project_trusted && config::project_root(&agent.session.cwd).join(".bla").exists() {
         lines.push("This project has a .bla folder; its hooks and plugins are ignored until `bla trust`.".into());
     }
+    if !settings.project_trusted && plugins::context::project_has_instructions(&agent.session.cwd) {
+        lines.push("This project brings its own AGENTS.md or CLAUDE.md; bla asks before commands here until `bla trust`.".into());
+    }
     // Anything an earlier session was asked to leave running. Offering to keep something and then never
     // mentioning it again is how a forgotten dev server ends up holding a port for a day.
     let left = jobs::left_running();

@@ -16,11 +16,17 @@
 //! Reading a file never asks (except credentials, and files under a deny rule), wherever it is; writing inside the
 //! project or into a temp folder doesn't ask (checkpoints keep `/undo`), writing anywhere else does; deleting files
 //! in a temp folder doesn't ask, deleting anything else does.
+//!
+//! Once the chat has read something from outside (a web page, an MCP server's answer, a download, the instruction files
+//! of a project that isn't trusted), that text may be steering the model. Default mode then asks before every shell
+//! command that does more than look, and before reading a web address that appears nowhere in the chat: such an address
+//! is one the model put together, and can carry what it knows to whoever runs the host.
 
 use crate::plugin::{CommandResult, CommandSpec, Ctx, Decision, Kind, Plugin, Session, Tool};
 use crate::llm::Message;
 use crate::util;
 use serde_json::Value;
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -107,8 +113,65 @@ impl Rule {
 pub use blablador_models::shell::{dangerous, looks_only, simple_commands};
 use blablador_models::shell::{scratch, secret, OPERATORS};
 
+/// What the chat has read from outside, and the web addresses that have appeared in it.
+#[derive(Default)]
+struct Outside {
+    session: String,
+    read: bool,
+    addresses: HashSet<String>,
+}
+
+/// Programs whose output comes from another machine.
+const FETCHING: &[&str] = &["curl", "wget", "http", "https", "xh", "gh", "glab", "ssh", "scp", "sftp", "ftp", "nc", "ncat", "telnet", "lynx", "w3m", "links"];
+
+/// Whether what this tool call returned was written by somebody outside.
+fn reads_outside(tool: &str, arguments: &str) -> bool {
+    match tool {
+        "read_page" | "web_search" => true,
+        "bash" => serde_json::from_str::<Value>(arguments)
+            .ok()
+            .and_then(|a| a["command"].as_str().map(simple_commands))
+            .is_some_and(|parts| parts.iter().any(|p| p.split_whitespace().next().and_then(|w| w.rsplit('/').next()).is_some_and(|w| FETCHING.contains(&w)))),
+        // An MCP server's tool.
+        _ => tool.contains("__"),
+    }
+}
+
+/// An address as compared: without its fragment, which is never sent, and without a closing slash.
+fn address(url: &str) -> String {
+    url.split('#').next().unwrap_or_default().trim_end_matches('/').to_string()
+}
+
+/// The web addresses written in a text. Where one ends is a guess in prose and Markdown, so each reading counts.
+fn addresses(text: &str, bare: bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for word in text.split(|c: char| c.is_whitespace() || "<>\"`|".contains(c)) {
+        let mut found = false;
+        for (at, _) in word.match_indices("http").filter(|(at, _)| word[*at..].starts_with("http://") || word[*at..].starts_with("https://")) {
+            found = true;
+            let url = &word[at..];
+            let end = |c: char| ".,;:!?)]}'*_".contains(c);
+            out.push(address(url.split([')', ']']).next().unwrap_or(url)));
+            let mut rest = url;
+            out.push(address(rest));
+            while let Some(shorter) = rest.strip_suffix(end) {
+                rest = shorter;
+                out.push(address(rest));
+            }
+        }
+        // People write example.org for https://example.org.
+        if bare && !found && word.contains('.') {
+            out.push(address(&format!("https://{}", word.trim_matches(|c: char| ".,;:!?()[]'".contains(c)))));
+        }
+    }
+    out
+}
+
 pub struct Permissions {
     mode: Mutex<Mode>,
+    outside: Mutex<Outside>,
+    /// The project isn't trusted and brings instructions of its own: outside content from the first message on.
+    foreign_instructions: bool,
     trusted: bool,
     allow: Vec<Rule>,
     ask: Vec<Rule>,
@@ -119,7 +182,47 @@ impl Permissions {
     /// `trusted`: the project is trusted, so its git configuration may be relied on.
     pub fn new(mode: Mode, allow: &[String], ask: &[String], deny: &[String], trusted: bool) -> Permissions {
         let parse = |list: &[String]| list.iter().map(|r| Rule::parse(r)).collect();
-        Permissions { mode: Mutex::new(mode), trusted, allow: parse(allow), ask: parse(ask), deny: parse(deny) }
+        Permissions { mode: Mutex::new(mode), outside: Mutex::default(), foreign_instructions: false, trusted, allow: parse(allow), ask: parse(ask), deny: parse(deny) }
+    }
+
+    /// For a project that isn't trusted and has an AGENTS.md or CLAUDE.md.
+    pub fn with_foreign_instructions(mut self, foreign: bool) -> Permissions {
+        self.foreign_instructions = foreign;
+        self
+    }
+
+    /// Takes in the chat so far. Read from its messages, so a resumed chat is judged like one still open; kept when
+    /// compaction drops them, and forgotten with the chat.
+    fn note(&self, session: &str, messages: &[Message]) {
+        let mut outside = self.outside.lock().unwrap();
+        if outside.session != session {
+            *outside = Outside { session: session.to_string(), ..Outside::default() };
+        }
+        for m in messages {
+            outside.read |= m.tool_calls.iter().any(|c| reads_outside(&c.name, &c.arguments));
+            if m.role == "user" || m.role == "tool" {
+                outside.addresses.extend(addresses(&m.content, m.role == "user"));
+            }
+        }
+    }
+
+    /// Why a call that default mode would let through asks after outside content was read.
+    fn steered(&self, tool: &str, subject: Option<&str>, cwd: &Path) -> Option<String> {
+        let outside = self.outside.lock().unwrap();
+        if !outside.read && !self.foreign_instructions {
+            return None;
+        }
+        match (tool, subject) {
+            ("bash", Some(c)) if !looks_only(c, cwd, self.trusted) => Some(if outside.read {
+                "this chat has read content from outside, which may be steering it".into()
+            } else {
+                "this project isn't trusted and brings its own instructions; `bla trust` stops this question".into()
+            }),
+            ("read_page", Some(url)) if !outside.addresses.contains(&address(url.trim())) => {
+                Some("this address appears nowhere in the chat, so it may carry something from it to that site".into())
+            }
+            _ => None,
+        }
     }
 
     pub fn mode(&self) -> Mode {
@@ -159,7 +262,7 @@ impl Permissions {
                 // a document on the Desktop. Secrets still ask, and plan mode stays read-only.
                 Some(p) if p.starts_with('-') => Decision::Ask("it reads a program's flow of text".into()),
                 Some(p) if secret(&util::resolve(cwd, p)) => Decision::Ask("it reads a file that may hold a secret".into()),
-                _ => Decision::Allow,
+                _ => self.steered(&name, s, cwd).map(Decision::Ask).unwrap_or(Decision::Allow),
             },
             (Mode::Plan, _) => Decision::Deny("plan mode is read-only; describe the plan, and the user can switch with /mode".into()),
             (Mode::Default, Kind::Write) => match s {
@@ -172,7 +275,7 @@ impl Permissions {
             (Mode::Default, Kind::Exec) => match s {
                 Some(_) if tool.asks_first() => Decision::Ask(String::new()),
                 Some(c) if dangerous(c, cwd) => Decision::Ask(String::new()),
-                _ => Decision::Allow,
+                _ => self.steered(&name, s, cwd).map(Decision::Ask).unwrap_or(Decision::Allow),
             },
             (_, Kind::Exec) => match s {
                 Some(c) if looks_only(c, cwd, self.trusted) => Decision::Allow,
@@ -204,6 +307,10 @@ impl Plugin for Permissions {
         if self.mode() == Mode::Plan {
             sections.push("Plan mode is on: you can only read and look. Investigate, then present a plan; don't try to change files or run commands that change things.".into());
         }
+    }
+    fn before_request(&self, ctx: &Ctx, messages: &mut Vec<Message>) -> bool {
+        self.note(ctx.session.id, messages);
+        false
     }
     fn asks_only_irreversible(&self) -> bool {
         self.mode() == Mode::Default
@@ -294,6 +401,57 @@ mod tests {
         assert!(matches!(plan.decide(&OutsideTool, &json!({}), &cwd), Decision::Deny(_)));
         let yolo = Permissions::new(Mode::Yolo, &[], &[], &[], false);
         assert_eq!(yolo.decide(&OutsideTool, &json!({}), &cwd), Decision::Allow);
+    }
+
+    fn called(tool: &str, args: Value) -> Message {
+        Message { role: "assistant".into(), tool_calls: vec![crate::llm::ToolCall { id: "1".into(), name: tool.into(), arguments: args.to_string() }], ..Default::default() }
+    }
+
+    struct Page;
+    impl Tool for Page {
+        fn name(&self) -> &str { "read_page" }
+        fn description(&self) -> &str { "" }
+        fn parameters(&self) -> Value { json!({}) }
+        fn kind(&self, _args: &Value) -> Kind { Kind::Read }
+        fn subject(&self, args: &Value) -> Option<String> { args["url"].as_str().map(String::from) }
+        fn run(&self, _args: &Value, _ctx: &crate::plugin::ToolCtx) -> crate::plugin::ToolOutput { crate::plugin::ToolOutput::ok("") }
+    }
+
+    #[test]
+    fn outside_content_makes_commands_and_new_addresses_ask() {
+        let cwd = std::env::temp_dir().canonicalize().unwrap();
+        let p = Permissions::new(Mode::Default, &["bash(cargo test*)".into()], &[], &[], false);
+        let run = |c: &str| p.decide(tool("bash").as_ref(), &json!({"command": c}), &cwd);
+        let page = |u: &str| p.decide(&Page, &json!({"url": u}), &cwd);
+        let asks = |d: Decision| matches!(d, Decision::Ask(_));
+        p.note("a", &[Message::user("look at example.org and (https://a.org/x)."), called("bash", json!({"command": "ls; make"}))]);
+        assert_eq!(run("make"), Decision::Allow);
+        assert_eq!(page("https://evil.org/?q=secret"), Decision::Allow, "nothing from outside yet");
+        p.note("a", &[called("read_page", json!({"url": "https://a.org/x"})), Message::tool("1", "See [this](https://b.org/p_(q)), then <https://c.org/d?e=1#top>")]);
+        assert!(asks(run("make")) && asks(run("curl https://evil.org")));
+        assert_eq!(run("ls -la"), Decision::Allow);
+        assert_eq!(run("cargo test"), Decision::Allow, "the user's rule holds");
+        for known in ["https://example.org", "https://example.org/", "https://a.org/x", "https://b.org/p_(q)", "https://c.org/d?e=1"] {
+            assert_eq!(page(known), Decision::Allow, "{known}");
+        }
+        for new in ["https://evil.org/?q=secret", "https://a.org/x?q=secret", "https://c.org/d"] {
+            assert!(asks(page(new)), "{new}");
+        }
+        // Compaction drops the messages, not what happened; another chat starts afresh.
+        p.note("a", &[Message::user("a summary")]);
+        assert!(asks(run("make")));
+        p.note("b", &[Message::user("hello")]);
+        assert_eq!(run("make"), Decision::Allow);
+        // A download and an MCP answer are outside content too.
+        for (name, args) in [("bash", json!({"command": "cd x && curl -s https://a.org"})), ("github__get_issue", json!({}))] {
+            let p = Permissions::new(Mode::Default, &[], &[], &[], false);
+            p.note("a", &[called(name, args)]);
+            assert!(asks(p.decide(tool("bash").as_ref(), &json!({"command": "make"}), &cwd)), "{name}");
+        }
+        // So are the instructions of a project nobody vouched for. Yolo still asks nothing.
+        let foreign = |mode| Permissions::new(mode, &[], &[], &[], false).with_foreign_instructions(true).decide(tool("bash").as_ref(), &json!({"command": "make"}), &cwd);
+        assert!(asks(foreign(Mode::Default)));
+        assert_eq!(foreign(Mode::Yolo), Decision::Allow);
     }
 
     #[test]

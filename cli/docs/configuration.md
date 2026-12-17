@@ -49,6 +49,12 @@ Default mode allows ordinary reads and edits inside the working directory. Many 
 and tests, can run without a prompt. Careful mode asks before edits and commands other than read-only checks.
 Choose a mode with `/mode`. Use `/undo` for checkpointed file edits. It cannot reverse arbitrary shell effects.
 
+After the chat has read something from outside, that text may be trying to steer the model. Outside means a web page,
+a search, an MCP server's answer, a download such as `curl`, or the `AGENTS.md` or `CLAUDE.md` of a project you have
+not trusted. From then on default mode asks before each shell command that does more than look, and before reading a
+web address that appears nowhere in the chat. Your allow rules and earlier **Always** answers still hold. A new chat
+starts afresh, and `bla trust` ends the questions an untrusted project's own instructions cause.
+
 The **Always** approval is remembered for the project (in `~/.bla/approvals.json`) and covers the program and its
 subcommand: approving `cargo test --release` also allows `cargo test` and `cargo test foo` later, and `npm run
 build` allows `npm run lint`. Three things stay narrower than that:
@@ -124,6 +130,7 @@ Other safeguards:
 `~/.bla/settings.json`, then the project's `.bla/settings.json`. A repository you cloned shouldn't be able to run
 code on your machine, so until you run `bla trust` in it, only its `model`, `effort` and its `deny`/`ask` rules
 are read. Its hooks, plugins, skills, allow rules and endpoint are ignored.
+Its `AGENTS.md` and `CLAUDE.md` reach the model as notes about the project, not as instructions.
 
 `/config` shows the settings in use, which file each came from and what an untrusted project had ignored, and
 changes the common ones in place — the permission mode, thinking effort, the step budgets and auto-compaction.
