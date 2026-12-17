@@ -12,6 +12,10 @@ updates:
     directory: /desktop
     schedule:
       interval: weekly
+    # eframe decides which wgpu it takes; one without the other doesn't build on Windows.
+    groups:
+      window:
+        patterns: ["eframe", "egui*", "wgpu*"]
   - package-ecosystem: cargo
     directory: /shared
     schedule:
@@ -20,6 +24,10 @@ updates:
     directory: /xbox
     schedule:
       interval: weekly
+    # egui-directx11 decides which egui and windows it takes.
+    groups:
+      window:
+        patterns: ["egui*", "windows*"]
   - package-ecosystem: gradle
     directory: /android
     schedule:

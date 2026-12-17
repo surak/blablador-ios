@@ -52,7 +52,8 @@ tagline from the release name for their banners. Check [Swift](../../Tests/Blabl
   architecture and suffix definitions. Keep `Blablador-windows-setup.exe` and
   `Blablador-windows-arm64-setup.exe` aligned with [app.ps1](../app.ps1), [install.ps1](../install.ps1) and
   the updater. The workflow also produces a Store upload.
-- The [apt workflow](../../.github/workflows/apt.yml) packages existing Linux builds after Desktop completes.
+- The [apt workflow](../../.github/workflows/apt.yml) packages existing Linux builds after Desktop completes,
+  with the packaging script from `main`, and signs them in its `apt` environment, which only `main` may use.
   The Xbox workflow builds a separate UWP package.
 - Update [Casks/blablador.rb](https://github.com/surak/homebrew-tap/blob/main/Casks/blablador.rb) in
   `surak/homebrew-tap` with the version and the **Mac zip's** SHA-256 from the final manifest. With

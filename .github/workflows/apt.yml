@@ -31,48 +31,61 @@ jobs:
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'release')
     runs-on: ubuntu-24.04
+    # Only main may use it (repository settings), so a workflow on a tag or branch can't get at the key once the two
+    # APT_* secrets are kept there.
+    environment: apt
     env:
       GH_TOKEN: ${{ github.token }}
       APT_KEY_ID: ${{ vars.APT_KEY_ID }}
     steps:
       - name: Which release
-        id: release
+        env:
+          TAG: ${{ inputs.tag || github.event.workflow_run.head_branch }}
         run: |
-          tag="${{ inputs.tag }}"
-          [ -n "$tag" ] || tag="${{ github.event.workflow_run.head_branch }}"
-          case "$tag" in v[0-9]*) ;; *) echo "not a release tag: $tag"; exit 1 ;; esac
-          echo "tag=$tag" >> "$GITHUB_OUTPUT"
-          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "not a release tag: $TAG"; exit 1; }
+          echo "TAG=$TAG" >> "$GITHUB_ENV"
+          echo "VERSION=${TAG#v}" >> "$GITHUB_ENV"
+      # The packaging script comes from main, never from the tag: what runs here is near the signing key.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ steps.release.outputs.tag }}
+          ref: ${{ github.event.repository.default_branch }}
+          persist-credentials: false
           path: src
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: surak/blablador-apt
           ssh-key: ${{ secrets.APT_DEPLOY_KEY }}
           path: repo
-      - name: Tools and key
+      - name: Tools
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends apt-utils dpkg-dev gnupg >/dev/null
-          echo "${{ secrets.APT_SIGNING_KEY }}" | gpg --batch --quiet --import
       - name: Release builds
         run: |
           mkdir assets
-          gh release download "${{ steps.release.outputs.tag }}" -R "$GITHUB_REPOSITORY" -D assets \
-            -p "Blablador-${{ steps.release.outputs.version }}-linux-x86_64.tar.gz" \
-            -p "Blablador-${{ steps.release.outputs.version }}-linux-arm64.tar.gz"
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -D assets \
+            -p "Blablador-$VERSION-linux-x86_64.tar.gz" \
+            -p "Blablador-$VERSION-linux-arm64.tar.gz"
           # The same bytes the release lists in SHA256SUMS.txt.
-          gh release download "${{ steps.release.outputs.tag }}" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -D assets
+          gh release download "$TAG" -R "$GITHUB_REPOSITORY" -p SHA256SUMS.txt -D assets
           (cd assets && grep -E "linux-(x86_64|arm64)\.tar\.gz$" SHA256SUMS.txt | grep -v -- "-bla-" | sha256sum -c -)
       - name: Packages and metadata
-        run: src/scripts/apt-repo.sh "${{ steps.release.outputs.version }}" assets repo
+        run: src/scripts/apt-repo.sh build "$VERSION" assets repo
+      # The key is here only now, when everything from the release has been unpacked and packaged.
+      - name: Sign
+        env:
+          APT_SIGNING_KEY: ${{ secrets.APT_SIGNING_KEY }}
+        run: |
+          export GNUPGHOME="$RUNNER_TEMP/gnupg"
+          install -d -m 700 "$GNUPGHOME"
+          trap 'gpgconf --kill gpg-agent; rm -rf "$GNUPGHOME"' EXIT
+          printf '%s\n' "$APT_SIGNING_KEY" | gpg --batch --quiet --import
+          src/scripts/apt-repo.sh sign repo
       - name: Publish
         run: |
           cd repo
           git config user.name "Blablador release"
           git config user.email "a.strube@fz-juelich.de"
           git add -A
-          git commit -q -m "Blablador ${{ steps.release.outputs.version }}" || { echo "nothing new"; exit 0; }
+          git commit -q -m "Blablador $VERSION" || { echo "nothing new"; exit 0; }
           git push -q origin HEAD

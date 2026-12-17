@@ -15,8 +15,9 @@ on:
         description: Release tag to attach the package to (empty builds without attaching)
         required: false
 
+# The build runs other people's code (build scripts), so it may not write; the jobs after it build nothing.
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   appx:
@@ -27,6 +28,8 @@ jobs:
       MSIX_PUBLISHER_NAME: ${{ vars.MSIX_PUBLISHER_NAME }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
       - name: Nightly Rust with the standard library's source
         run: |
           rustup toolchain install nightly --profile minimal --component rust-src
@@ -41,7 +44,7 @@ jobs:
           key: xbox-${{ hashFiles('xbox/Cargo.toml', 'xbox/Cargo.lock') }}
       - name: Build
         working-directory: xbox
-        run: cargo build --release -Z build-std=std,panic_abort --target x86_64-uwp-windows-msvc
+        run: cargo build --release --locked -Z build-std=std,panic_abort --target x86_64-uwp-windows-msvc
       - name: Pack and sign
         shell: pwsh
         run: |
@@ -105,12 +108,32 @@ jobs:
             ${{ env.APPX }}
             ${{ env.CER }}
             ${{ env.STORE }}
+
+  attach:
+    needs: appx
+    if: github.event_name == 'release' || inputs.tag != ''
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: xbox
       - name: Attach to the release
-        if: github.event_name == 'release' || inputs.tag != ''
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh release upload $env:TAG $env:APPX $env:CER $(if ($env:STORE) { $env:STORE }) --clobber
+        run: gh release upload "$TAG" Blablador-* --clobber
+
+  store:
+    needs: attach
+    if: vars.MSSTORE_PRODUCT_ID != ''
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: xbox
       # Submitting needs a Partner Center API login (Account settings → User management → Microsoft Entra
       # applications, role Manager) in the four PARTNER_CENTER_* secrets, and the app's Store ID (9N…) in the
       # MSSTORE_PRODUCT_ID variable. One submission carries both packages: the Windows desktop
@@ -119,20 +142,22 @@ jobs:
       # talks to the Store submission API itself: older packages are marked PendingDelete, both new ones uploaded
       # in one zip, the submission committed.
       - name: Submit to the Microsoft Store
-        if: (github.event_name == 'release' || inputs.tag != '') && env.STORE != '' && vars.MSSTORE_PRODUCT_ID != ''
         env:
           TENANT: ${{ secrets.PARTNER_CENTER_TENANT_ID }}
           CLIENT: ${{ secrets.PARTNER_CENTER_CLIENT_ID }}
           SECRET: ${{ secrets.PARTNER_CENTER_CLIENT_SECRET }}
           PRODUCT: ${{ vars.MSSTORE_PRODUCT_ID }}
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ github.event.release.tag_name || inputs.tag }}
         shell: pwsh
         run: |
           if (-not $env:SECRET) { Write-Host "No Partner Center login yet; the packages are on the release for a manual submission."; exit 0 }
           $ErrorActionPreference = "Stop"
           try {
-            $version = (Select-String -Path xbox/Cargo.toml -Pattern '^version = "(.+)"').Matches[0].Groups[1].Value
+            $env:STORE = (Get-ChildItem Blablador-*-xbox.appxupload | Select-Object -First 1).Name
+            if (-not $env:STORE) { throw "the build made no Store package" }
+            $version = $env:STORE -replace '^Blablador-(.+)-xbox\.appxupload$', '$1'
             $windows = "Blablador-$version-windows.msixupload"
             # The desktop workflow builds for longer; wait up to 90 minutes for its package on the release.
             for ($i = 0; $i -lt 90; $i++) {

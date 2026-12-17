@@ -545,7 +545,17 @@ mod tests {
         std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
         std::fs::set_permissions(&fake, perms).unwrap();
 
-        Store::App(fake).forget_all().unwrap();
+        // Linux refuses to run a file another test's child, forked while it was being written, still holds open.
+        let store = Store::App(fake);
+        let mut result = store.forget_all();
+        for _ in 0..100 {
+            if !result.as_ref().is_err_and(|e| e.contains("Text file busy")) {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            result = store.forget_all();
+        }
+        result.unwrap();
         assert_eq!(std::fs::read_to_string(&log).unwrap().trim(), "--memory forget-all");
         let _ = std::fs::remove_dir_all(dir);
     }

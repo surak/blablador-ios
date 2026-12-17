@@ -1,17 +1,27 @@
 #!/bin/bash
 # Builds the Blablador apt repository from a GitHub release: .deb packages of bla and of the desktop app for amd64
 # and arm64, made from the release's own Linux builds (nothing is rebuilt, so the packages hold the very programs
-# the release has), then the apt metadata, signed.
+# the release has), then the apt metadata. Signing is a step of its own, so the key isn't there while the release's
+# files are unpacked.
 #
-#   scripts/apt-repo.sh VERSION ASSETS_DIR REPO_DIR
+#   scripts/apt-repo.sh build VERSION ASSETS_DIR REPO_DIR
+#   scripts/apt-repo.sh sign REPO_DIR
 #
 # ASSETS_DIR holds Blablador-VERSION-linux-{x86_64,arm64}.tar.gz. REPO_DIR is a checkout of surak/blablador-apt; its
-# pool keeps the last KEEP versions. The signing key must be in gpg already (APT_KEY_ID names it).
+# pool keeps the last KEEP versions. To sign, the key must be in gpg already (APT_KEY_ID names it).
 # Needs dpkg-deb, apt-ftparchive (apt-utils) and gpg.
 set -euo pipefail
-version=$1; assets=$(realpath "$2"); repo=$(realpath "$3")
+if [ "$1" = sign ]; then
+  key=${APT_KEY_ID:?the signing key id}
+  cd "$2"
+  gpg --batch --yes --local-user "$key" --clearsign -o dists/stable/InRelease dists/stable/Release
+  gpg --batch --yes --local-user "$key" -abs -o dists/stable/Release.gpg dists/stable/Release
+  gpg --batch --yes --export "$key" > blablador-archive-keyring.gpg
+  exit
+fi
+[ "$1" = build ] || { echo "usage: $0 build VERSION ASSETS_DIR REPO_DIR | sign REPO_DIR" >&2; exit 2; }
+version=$2; assets=$(realpath "$3"); repo=$(realpath "$4")
 here=$(cd "$(dirname "$0")/.." && pwd)
-key=${APT_KEY_ID:?the signing key id}
 keep=${KEEP:-3}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -109,7 +119,4 @@ apt-ftparchive \
   -o APT::FTPArchive::Release::Architectures="amd64 arm64" -o APT::FTPArchive::Release::Components="main" \
   -o APT::FTPArchive::Release::Description="Blablador apps for Debian and Ubuntu" \
   release dists/stable > dists/stable/Release
-gpg --batch --yes --local-user "$key" --clearsign -o dists/stable/InRelease dists/stable/Release
-gpg --batch --yes --local-user "$key" -abs -o dists/stable/Release.gpg dists/stable/Release
-gpg --batch --yes --export "$key" > blablador-archive-keyring.gpg
 echo "apt repository: $(ls pool/main | wc -l) packages, version $version"
