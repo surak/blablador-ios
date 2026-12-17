@@ -388,6 +388,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** Knowledge bases picked before the first message of a new chat. */
     private var pendingKnowledge by mutableStateOf<List<String>>(emptyList())
 
+    /** The next chat starts memory-locked: its first text came from outside the app (a link). */
+    private var pendingMemoryLocked = false
+
     /** Knowledge bases searched for the current chat. */
     val activeKnowledge: List<String>
         get() = (if (currentId == null) pendingKnowledge else current?.knowledge.orEmpty()).filter { knowledge.base(it) != null }
@@ -461,6 +464,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         deleteEphemeral()
         currentId = null
         pendingKnowledge = emptyList()
+        pendingMemoryLocked = false
+    }
+
+    /** The next chat starts with memory changes refused, until the user lifts the lock. */
+    fun lockNewChat() {
+        pendingMemoryLocked = true
     }
 
     /**
@@ -612,8 +621,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 documents.isNotEmpty() -> documents.first().name
                 else -> "Image"
             }
-            val conversation = Conversation(title = title, model = selectedModel, knowledge = pendingKnowledge)
+            val conversation = Conversation(title = title, model = selectedModel, knowledge = pendingKnowledge,
+                memoryLocked = pendingMemoryLocked)
             pendingKnowledge = emptyList()
+            pendingMemoryLocked = false
             conversations.add(0, conversation)
             currentId = conversation.id
             if (trimmed.isNotEmpty() && !conversation.isEphemeral) nameChat(conversation.id, trimmed, selectedModel)
