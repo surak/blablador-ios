@@ -4,9 +4,15 @@
 
 ## Updates
 
-At the start of an interactive chat, standalone builds periodically check for updates. The updater
-downloads the matching binary, checks it against `SHA256SUMS.txt` and runs `--version` before
-restarting. Use `bla update --check` to check manually or `bla update` to install.
+At the start of an interactive chat, standalone builds periodically check for updates. The first time
+a newer version is out, bla asks whether to install it and later updates by itself. The answer is
+kept in `~/.bla/auto-update` (`yes` or `no`); delete the file to be asked again. Without a terminal
+to ask in, nothing is installed.
+
+The updater installs only a release whose `SHA256SUMS.txt` carries the project's signature
+(`SHA256SUMS.txt.sig`). It downloads the matching binary, checks it against that list and runs
+`--version` before restarting. Use `bla update --check` to check manually or `bla update` to
+install.
 Homebrew, Cargo and Mac app builds use their own installation method for updates.
 
 - `BLA_NO_UPDATE_CHECK=1` disables the GitHub check.
