@@ -69,6 +69,7 @@ flowchart LR
 - [CLI](../../cli/Cargo.toml), [desktop](../../desktop/Cargo.toml) and [Xbox](../../xbox/Cargo.toml) depend on
   the local [Rust library](../../shared/src/lib.rs). The library also contains
   [key handoff](../../shared/src/handoff.rs), [shell classification](../../shared/src/shell.rs),
+  [when outside content makes a chat ask](../../shared/src/outside.rs),
   [audit rules](../../shared/src/audit.rs) and [molecular job definitions](../../shared/src/molecular.rs).
   Each client uses a subset.
 - Swift and Kotlin implement model selection and tool handling independently. Changing a Rust alias cannot

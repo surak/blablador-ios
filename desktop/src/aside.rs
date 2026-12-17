@@ -99,6 +99,12 @@ pub async fn run(turn: Turn, events: Events) {
     let mut tools_used = Vec::new();
     let mut error: Option<String> = None;
     let mut answer = String::new();
+    // Nobody is asked here, so only pages that were named or found may be opened: see blablador_models::outside.
+    let mut seen = blablador_models::outside::Seen::default();
+    for m in turn.context.iter().filter(|m| m["role"] == "user") {
+        seen.user(m["content"].as_str().unwrap_or_default());
+    }
+    seen.user(&aside.question);
 
     let tool_list = if turn.web { vec![tools::web_search_tool(), tools::read_page_tool()] } else { Vec::new() };
     for round in 0..MAX_ROUNDS {
@@ -143,7 +149,8 @@ pub async fn run(turn: Turn, events: Events) {
             aside.status = status(&call.name, &arguments);
             aside.answer = answer.clone();
             events.send(chat::Event::Aside(aside.clone()));
-            let (output, state) = execute(&call.name, &arguments).await;
+            let (output, state) = execute(&call.name, &arguments, &seen).await;
+            seen.result(&call.name, &call.arguments, &output);
             tools_used.push(crate::model::Step {
                 id: Uuid::new_v4(),
                 tool: call.name.clone(),
@@ -178,10 +185,13 @@ fn status(tool: &str, arguments: &Value) -> Option<String> {
 }
 
 /// An aside may only look things up: nothing that changes anything.
-async fn execute(tool: &str, arguments: &Value) -> (String, crate::model::StepState) {
+async fn execute(tool: &str, arguments: &Value, seen: &blablador_models::outside::Seen) -> (String, crate::model::StepState) {
     use crate::model::StepState;
     let result = match tool {
         "web_search" => tools::web_search(arguments).await,
+        "read_page" if !seen.knows(arguments["url"].as_str().unwrap_or_default()) => {
+            return ("A question asked aside can only open addresses the user wrote or a search found. Search for the page first.".into(), StepState::Denied);
+        }
         "read_page" => tools::read_page(arguments).await,
         _ => return (format!("A question asked aside can't use {tool}. Answer with what you know."), StepState::Denied),
     };

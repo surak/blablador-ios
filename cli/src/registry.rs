@@ -303,6 +303,13 @@ pub struct Message {
     pub from_name: String,
     pub text: String,
     pub at: u64,
+    /// It may carry content from outside. Assumed of one that doesn't say, as an older bla wrote it.
+    #[serde(default = "yes")]
+    pub outside: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// How long ago, in the fewest words that are still true.
@@ -327,12 +334,30 @@ fn ago(at: u64) -> String {
 pub fn quoted(message: &Message) -> String {
     let who = if message.from_name.trim().is_empty() { "a bla session" } else { message.from_name.trim() };
     format!(
-        "<message from=\"{}\" id=\"{}\" when=\"{}\">\n{}\n</message>",
+        "<message from=\"{}\" id=\"{}\" when=\"{}\"{}>\n{}\n</message>",
         attribute(crate::util::clip(who, 60)),
         attribute(&message.from),
         ago(message.at),
+        if message.outside { OUTSIDE } else { "" },
         inside(message.text.trim())
     )
+}
+
+/// On the frame of a message that may carry content from outside.
+const OUTSIDE: &str = " outside=\"yes\"";
+
+/// A user message without the framed ones in it, and whether one of those may carry content from outside.
+pub fn without_framed(text: &str) -> (String, bool) {
+    let (mut own, mut outside, mut rest) = (String::new(), false, text);
+    while let Some(at) = rest.find("<message from=\"") {
+        own.push_str(&rest[..at]);
+        own.push('\n');
+        let frame = &rest[at..];
+        outside |= frame.split('>').next().is_some_and(|head| head.contains(OUTSIDE));
+        rest = frame.split_once("</message>").map(|(_, after)| after).unwrap_or_default();
+    }
+    own.push_str(rest);
+    (own, outside)
 }
 
 /// Makes text safe to sit in an attribute: a name is chosen by whoever sent the message, and a quote in it
@@ -374,11 +399,18 @@ pub fn unquoted(text: &str) -> Option<(String, String)> {
 
 /// Leaves a message for an agent. Append-only, like everything else here, so two senders cannot lose each
 /// other's words.
+///
+/// What another agent wrote may carry content from outside; a job's or a timer's note is bla's own.
 pub fn send(to: &str, from: &str, from_name: &str, text: &str) -> Result<(), String> {
+    deliver(to, from, from_name, text, !from.starts_with("job-") && !from.starts_with("timer-"))
+}
+
+/// `send`, by one who knows whether the text may carry content from outside.
+pub fn deliver(to: &str, from: &str, from_name: &str, text: &str, outside: bool) -> Result<(), String> {
     if text.trim().is_empty() {
         return Err("Write something to send.".into());
     }
-    let message = Message { from: from.to_string(), from_name: from_name.to_string(), text: text.trim().to_string(), at: now() };
+    let message = Message { from: from.to_string(), from_name: from_name.to_string(), text: text.trim().to_string(), at: now(), outside };
     let mut line = serde_json::to_string(&message).map_err(|e| e.to_string())?;
     line.push('\n');
     std::fs::create_dir_all(agent_dir(to)).map_err(|e| e.to_string())?;

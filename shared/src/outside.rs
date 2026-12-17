@@ -3,7 +3,7 @@
 //! so does a web address that appears nowhere in the chat, which the model put together and may have filled with what
 //! it knows.
 
-use crate::shell::simple_commands;
+use crate::shell::{program_name, simple_commands};
 use serde_json::Value;
 use std::collections::HashSet;
 
@@ -20,9 +20,19 @@ impl Seen {
         self.read |= reads_outside(tool, arguments);
     }
 
-    /// Takes in what the user wrote or a tool returned. Never what the model wrote: it could launder an address.
-    pub fn text(&mut self, text: &str, from_user: bool) {
-        self.addresses.extend(addresses(text, from_user));
+    /// Takes in what the user wrote.
+    pub fn user(&mut self, text: &str) {
+        self.addresses.extend(addresses(text, true));
+    }
+
+    /// Takes in what a tool returned. Only a search or a page adds addresses, and not those the model put in the call: a
+    /// command, a file or a server can give back what the model wrote, which would make its own address look found.
+    pub fn result(&mut self, tool: &str, arguments: &str, text: &str) {
+        if matches!(tool, "read_page" | "web_search") {
+            let mut asked = String::new();
+            strings(&serde_json::from_str(arguments).unwrap_or_default(), &mut asked);
+            self.addresses.extend(addresses(text, false).into_iter().filter(|a| !asked.contains(a.as_str())));
+        }
     }
 
     /// Whether this address was written in the chat by somebody other than the model.
@@ -41,9 +51,33 @@ pub fn reads_outside(tool: &str, arguments: &str) -> bool {
         "bash" | "run_command" => serde_json::from_str::<Value>(arguments)
             .ok()
             .and_then(|a| a["command"].as_str().map(simple_commands))
-            .is_some_and(|parts| parts.iter().any(|p| p.split_whitespace().next().and_then(|w| w.rsplit('/').next()).is_some_and(|w| FETCHING.contains(&w)))),
+            .is_some_and(|parts| parts.iter().any(|p| fetches(p))),
         // An MCP server's tool.
         _ => tool.contains("__"),
+    }
+}
+
+/// Whether one simple command downloads something.
+fn fetches(command: &str) -> bool {
+    let lower = command.to_lowercase();
+    // Variables set for the command come before its name.
+    let assigns = |w: &str| w.split_once('=').is_some_and(|(name, _)| !name.is_empty() && name.chars().all(|c| c.is_alphanumeric() || c == '_'));
+    let program = lower.split_whitespace().find(|w| !assigns(w)).unwrap_or_default();
+    FETCHING.contains(&program_name(program.trim_matches(['"', '\''])))
+        // PowerShell's own, wherever they stand in its command.
+        || lower.split(|c: char| !c.is_alphanumeric() && c != '-').any(|w| matches!(w, "iwr" | "irm" | "invoke-webrequest" | "invoke-restmethod"))
+}
+
+/// Every text in a call's arguments.
+fn strings(value: &Value, out: &mut String) {
+    match value {
+        Value::String(s) => {
+            out.push_str(s);
+            out.push('\n');
+        }
+        Value::Array(list) => list.iter().for_each(|v| strings(v, out)),
+        Value::Object(map) => map.values().for_each(|v| strings(v, out)),
+        _ => {}
     }
 }
 
@@ -84,8 +118,8 @@ mod tests {
     #[test]
     fn addresses_are_known_as_written() {
         let mut seen = Seen::default();
-        seen.text("see example.org, (https://a.org/x).", true);
-        seen.text("[w](https://b.org/p_(q)), b.net", false);
+        seen.user("see example.org, (https://a.org/x).");
+        seen.result("web_search", "{}", "[w](https://b.org/p_(q)), b.net");
         for known in ["https://example.org/", "https://a.org/x#top", "https://b.org/p_(q)"] {
             assert!(seen.knows(known), "{known}");
         }
@@ -93,7 +127,25 @@ mod tests {
             assert!(!seen.knows(new), "{new}");
         }
         assert!(!seen.read);
-        seen.call("run_command", r#"{"command":"ls; /usr/bin/curl https://a.org"}"#);
-        assert!(seen.read);
+    }
+
+    #[test]
+    fn the_model_cannot_make_its_own_address_known() {
+        let mut seen = Seen::default();
+        let evil = "https://evil.org/?q=secret";
+        seen.result("run_command", r#"{"command":"echo"}"#, evil);
+        seen.result("notes__read", "{}", evil);
+        seen.result("web_search", r#"{"query":"https:\/\/evil.org/?q=secret"}"#, &format!("No results for \"{evil}\"."));
+        assert!(!seen.knows(evil));
+    }
+
+    #[test]
+    fn downloads_are_outside_content() {
+        for fetch in ["ls; /usr/bin/curl https://a.org", "FOO=bar curl a.org", "CURL.EXE a.org", r"C:\Windows\System32\curl.exe a.org", "sudo -u x wget a.org", "powershell -c (iwr a.org).Content"] {
+            assert!(reads_outside("run_command", &serde_json::json!({ "command": fetch }).to_string()), "{fetch}");
+        }
+        for local in ["make", "A=curl make", "ls curl"] {
+            assert!(!reads_outside("run_command", &serde_json::json!({ "command": local }).to_string()), "{local}");
+        }
     }
 }

@@ -145,6 +145,9 @@ pub fn transcript_within(messages: &[Message], budget: u64, ratio: f64) -> Strin
     transcript(&messages[messages.len().saturating_sub(1)..], each)
 }
 
+/// How a summary starts. It is kept as a user message, but the model wrote it.
+pub const SUMMARY: &str = "Summary of the conversation so far (earlier messages were compacted).";
+
 pub fn compact(ctx: &Ctx, messages: &mut Vec<Message>, keep: usize) -> Result<usize, String> {
     let Some(cut) = cut_point(messages, keep) else { return Err("The conversation is too short to compact.".into()) };
     // The summary has to be written by this model, so what is sent must fit this model: half the window,
@@ -155,7 +158,7 @@ pub fn compact(ctx: &Ctx, messages: &mut Vec<Message>, keep: usize) -> Result<us
     if summary.trim().is_empty() {
         return Err("The summary came back empty.".into());
     }
-    let mut next = vec![Message::user(format!("Summary of the conversation so far (earlier messages were compacted). Carry on from it: don't redo finished work or \
+    let mut next = vec![Message::user(format!("{SUMMARY} Carry on from it: don't redo finished work or \
          answer requests it says were answered; the open request, and any newer message after this one, is the task.\n\n{}", summary.trim()))];
     next.extend_from_slice(&messages[cut..]);
     *messages = next;

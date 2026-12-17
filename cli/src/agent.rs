@@ -883,10 +883,28 @@ mod prefix_tests {
 /// The tool a model meant: open models write `Read`, `functions.read`, `default_api:read` or Claude
 /// Code's names (`str_replace`, `Bash`) as often as the exact one.
 pub fn find_tool(tools: &[Arc<dyn Tool>], name: &str) -> Option<Arc<dyn Tool>> {
-    let bare = name.trim().rsplit(['.', ':', '/']).next().unwrap_or(name).trim();
+    let bare = bare_name(name);
     let exact = |n: &str| tools.iter().find(|t| t.name() == n).cloned();
     let folded = |n: &str| tools.iter().find(|t| t.name().eq_ignore_ascii_case(n)).cloned();
-    let alias = match bare.to_ascii_lowercase().as_str() {
+    let alias = alias(bare);
+    exact(name).or_else(|| exact(bare)).or_else(|| folded(bare)).or_else(|| if alias.is_empty() { None } else { exact(alias) })
+}
+
+fn bare_name(name: &str) -> &str {
+    name.trim().rsplit(['.', ':', '/']).next().unwrap_or(name).trim()
+}
+
+/// The name of the tool `find_tool` would run, for judging a call in the history without the tools at hand.
+pub fn meant_tool(name: &str) -> String {
+    let bare = bare_name(name);
+    match alias(bare) {
+        "" => bare.to_ascii_lowercase(),
+        known => known.to_string(),
+    }
+}
+
+fn alias(bare: &str) -> &'static str {
+    match bare.to_ascii_lowercase().as_str() {
         "str_replace" | "str_replace_editor" | "multiedit" | "edit_file" | "replace" => "edit",
         "read_file" | "view" | "cat" | "open" => "read",
         "write_file" | "create_file" | "create" => "write",
@@ -897,8 +915,7 @@ pub fn find_tool(tools: &[Arc<dyn Tool>], name: &str) -> Option<Arc<dyn Tool>> {
         "websearch" => "web_search",
         "webfetch" | "fetch" => "read_page",
         _ => "",
-    };
-    exact(name).or_else(|| exact(bare)).or_else(|| folded(bare)).or_else(|| if alias.is_empty() { None } else { exact(alias) })
+    }
 }
 
 /// Tool arguments as a JSON object, forgiving what open models get wrong: an empty string, a code

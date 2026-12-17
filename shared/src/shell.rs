@@ -362,7 +362,7 @@ fn part_is_interpreter(part: &str) -> bool {
 /// The program a word runs: its last path part, without `.exe`. Windows spells the whole path
 /// (`C:\\Windows\\system32\\taskkill.exe`), Unix lets `./rm` or `/bin/rm` through, and both have to be judged as the
 /// name a rule and these tables use.
-fn program_name(word: &str) -> &str {
+pub(crate) fn program_name(word: &str) -> &str {
     let base = word.rsplit(['/', '\\']).next().unwrap_or(word);
     base.strip_suffix(".exe").or_else(|| base.strip_suffix(".EXE")).or_else(|| base.strip_suffix(".com")).unwrap_or(base)
 }

@@ -265,11 +265,11 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
     for m in &turn.history {
         seen.read |= !m.attachments.is_empty() || !m.citations.is_empty();
         if m.role == Role::User {
-            seen.text(&m.content, true);
+            seen.user(&m.content);
         }
         for step in &m.steps {
             seen.call(&step.tool, &step.arguments);
-            seen.text(&step.result, false);
+            seen.result(&step.tool, &step.arguments, &step.result);
         }
     }
     seen.read |= !reply.citations.is_empty();
@@ -424,7 +424,7 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
                 execute(turn, &call.name, &arguments, folder.as_ref(), &mut outside, &seen, events).await
             };
             seen.call(&call.name, &call.arguments);
-            seen.text(&output, false);
+            seen.result(&call.name, &call.arguments, &output);
             if connected.iter().any(|t| t.qualified == call.name) {
                 seen.read = true;
             }

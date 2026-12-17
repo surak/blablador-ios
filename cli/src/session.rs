@@ -182,6 +182,21 @@ impl Session {
         Ok(session)
     }
 
+    /// Every message a session ever held, also those compaction has since replaced.
+    pub fn logged(id: &str) -> Vec<Message> {
+        let Some(file) = valid_id(id).then(|| File::open(dir().join(format!("{id}.jsonl"))).ok()).flatten() else { return Vec::new() };
+        let mut all = Vec::new();
+        for line in BufReader::new(file).lines().map_while(Result::ok) {
+            let Ok(mut entry) = serde_json::from_str::<Value>(&line) else { continue };
+            match entry["type"].as_str() {
+                Some("message") => all.extend(serde_json::from_value::<Message>(entry["message"].take()).ok()),
+                Some("replace") => all.extend(serde_json::from_value::<Vec<Message>>(entry["messages"].take()).unwrap_or_default()),
+                _ => {}
+            }
+        }
+        all
+    }
+
     /// A session that ended mid-tool (a crash, a kill) has calls without results; answer them so the history is valid.
     fn repair(&mut self) {
         let answered: std::collections::HashSet<String> = self.messages.iter().filter_map(|m| m.tool_call_id.clone()).collect();

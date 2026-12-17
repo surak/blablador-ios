@@ -514,7 +514,7 @@ impl Tool for AgentTool {
                     (None, true) => format!("Agent @{told} finished without an answer. {}", outcome.errors.last().cloned().unwrap_or_default()),
                     (None, false) => format!("Agent @{told} finished {}:\n\n{}", outcome.tally(), outcome.answer.trim()),
                 };
-                let _ = crate::registry::send(parent, &agent_id, &told, note.trim());
+                let _ = crate::registry::deliver(parent, &agent_id, &told, note.trim(), outcome.outside);
             }
             let _ = done.send((outcome, session, stopped));
             how

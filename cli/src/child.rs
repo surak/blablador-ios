@@ -68,6 +68,8 @@ pub struct Outcome {
     pub tools: usize,
     pub tokens: u64,
     pub errors: Vec<String>,
+    /// It read something from outside, or worked with other agents, which may have.
+    pub outside: bool,
 }
 
 impl Outcome {
@@ -82,7 +84,12 @@ impl Outcome {
                 }
                 reply.clear();
             }
-            "tool_start" => self.tools += 1,
+            "tool_start" => {
+                self.tools += 1;
+                let name = v["name"].as_str().unwrap_or_default();
+                self.outside |= matches!(name, "agent" | "send_message" | "read_messages" | "board_read" | "board_ask")
+                    || blablador_models::outside::reads_outside(name, &serde_json::json!({ "command": v["summary"] }).to_string());
+            }
             "usage" => self.tokens += v["input"].as_u64().unwrap_or(0) + v["output"].as_u64().unwrap_or(0),
             "error" => self.errors.push(v["text"].as_str().unwrap_or_default().to_string()),
             _ => {}

@@ -52,8 +52,8 @@ way round only after `/yolo`. Use `/undo` for checkpointed file edits. It cannot
 
 After the chat has read something from outside, that text may be trying to steer the model. Outside means a web page,
 a search, an MCP server's answer, a download such as `curl`, or the `AGENTS.md` or `CLAUDE.md` of a project you have
-not trusted. From then on default mode asks before each shell command that does more than look, and before reading a
-web address that appears nowhere in the chat. Your allow rules and earlier **Always** answers still hold. A new chat
+not trusted. From then on default mode asks before each shell command that does more than look, before starting or
+messaging an agent, and before reading a web address that neither you wrote nor a search or page contained. Your allow rules and earlier **Always** answers still hold. A new chat
 starts afresh, and `bla trust` ends the questions an untrusted project's own instructions cause.
 
 The **Always** approval is remembered for the project (in `~/.bla/approvals.json`) and covers the program and its
