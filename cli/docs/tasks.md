@@ -12,7 +12,7 @@
 ```text
 /proof the sum of the first n odd numbers is n²
 /proof theorem foo (a b : ℝ) (h : 0 < a) : a / (a + b^2 + 1) < 1
-/proof swarm STATEMENT    # several provers and a verifier on one board
+/swarm recipe proof STATEMENT   # several provers and a verifier on one board
 /proof paper SLUG         # a refereed LaTeX paper about a settled project (add `tex` for the source only)
 /proof list               # projects and their verdicts
 /proof continue SLUG      # back to one
@@ -25,11 +25,14 @@ it, and `/proof setup` installs it in the background (`/proof status` shows how 
 | What | How |
 |---|---|
 | Lean 4 (elan, lean, lake) | `brew install elan-init` when Homebrew is there, otherwise elan's own installer (`elan-init.sh`, `elan-init.ps1` on Windows) into `~/.elan` |
-| Mathlib, prebuilt (about 5 GB) | `lake +leanprover-community/mathlib4:lean-toolchain new base math` in `~/.bla/proof`, then `lake exe cache get`, so nothing is compiled |
-| Python for `math_python` (optional) | a virtual environment in `~/.bla/proof/venv` with sympy, numpy, scipy, mpmath and z3-solver, made by `uv` (installed with Homebrew or astral's installer when missing), else `python3 -m venv` + pip |
+| Mathlib, prebuilt | `lake +leanprover-community/mathlib4:lean-toolchain new base math` in `~/.bla/proof`, then `lake exe cache get`, so nothing is compiled. Measured at **7.6 GB** in `~/.bla/proof/base`, plus about 3 GB of Lean toolchain in `~/.elan`: keep 12 GB free |
+| Python for `math_python` (optional) | a virtual environment in `~/.bla/proof/venv` (about 340 MB) with sympy, numpy, scipy, mpmath and z3-solver, made with `uv` when you already have it, otherwise `python3 -m venv` and pip. Setting up Lean does not install a Python package manager for you |
 
 The log is `~/.bla/proof/setup.log`; setup ends with a first `import Mathlib` check. `BLA_PROOF_HOME` moves the
-whole folder. To remove it all: `rm -rf ~/.bla/proof` (and `elan self uninstall` or `brew uninstall elan-init`).
+whole folder, and **`BLA_PROOF_BASE` points at a Mathlib project you already have** instead of bla building a
+second one — Lean has no system-wide library install, so a project has to exist somewhere, but there is no
+reason it has to be bla's. A project of yours is only ever read: bla compiles in it and never creates, fills or
+deletes it, so you build it with `lake exe cache get` yourself and `/proof status` says which project is in use. To remove it all: `rm -rf ~/.bla/proof` (and `elan self uninstall` or `brew uninstall elan-init`).
 
 How a proof goes (the prompt `/proof` sends walks the model through it):
 
@@ -49,11 +52,14 @@ How a proof goes (the prompt `/proof` sends walks the model through it):
    proofs that declare axioms, notation, macros, syntax, `unsafe` or `implemented_by`. The accepted file is
    saved as `Proof.lean` or `Disproof.lean`.
 
-**Hard problems on the swarm.** proof-finder runs Kanban rounds; here `/proof swarm` does it with the
-[swarm](plugins.md#subagents-and-swarms): the chat locks the statement itself, then coordinates 2–4 provers with different strategies
-(automation and library search, induction or a construction, a lemma decomposition, a counterexample hunt) and a
-verifier on alias-large who runs `proof_verify`. Proved lemmas go on the board for the others; dead ends go in
-the ledger. `/proof swarm continue SLUG` puts a team on an existing project.
+**Hard problems on the swarm.** proof-finder runs Kanban rounds; here the `proof`
+[recipe](plugins.md#teams-written-down) does it: `/swarm recipe proof STATEMENT` raises two provers on
+deliberately different strategies (automation and library search; induction or a construction), a reviewer on
+alias-large that gates both and runs `proof_verify`, and a writer that may not edit anything. The chat locks the
+statement itself first, so every prover works on the same claim. Proved lemmas go on the board for the others;
+dead ends go in the ledger. The team is checked before anything starts, so a reviewer that guards nobody is
+refused rather than quietly guarding nothing. `/proof swarm` says the same thing, since the roster lives in the
+recipe rather than in two places.
 
 **A paper afterwards.** Once a project is settled, the model offers `/proof paper SLUG` (proof-finder's Phase C).
 The chat's own model drafts it first, without waiting for a team — `paper/paper.tex` and a plain `README.md` with

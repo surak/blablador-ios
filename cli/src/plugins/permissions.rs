@@ -457,9 +457,17 @@ mod tests {
         let _ = std::fs::remove_dir_all(&repo);
         for bad in ["ls; rm x", "cat /etc/passwd", "cat ../secret", "git push", "echo $HOME", "rg --pre ./x pattern",
                     "rg --pre=./evil x", "tree -oout.txt", "file -C -m x", "grep -R key", "rg -L key", "git branch -D main",
-                    "git remote add o https://x", "du --files-from=list", "rg --hostname-bin ./evil x", "tree -l", "grep -S -r key ."] {
+                    "git remote add o https://x", "du --files-from=list", "rg --hostname-bin ./evil x", "tree -l", "grep -S -r key .",
+                    // Harness cases: programs that run code from their script argument, options that write or run a
+                    // program, and quoted paths (the path and secret checks apply to quoted words too).
+                    "awk 'BEGIN{system(\"id\")}'", "sed -n '1e id' x", "sed 'w /tmp/x' f", "man -P 'sh -c id' ls",
+                    "sort --compress-program=./x f", "cat '/etc/passwd'", "cat \"/etc/passwd\"", "head -n1 'a/../../../etc/hosts'",
+                    "less /etc/passwd", "more f", "xxd f", "jq . f", "yq . f", "gawk '{print}' f"] {
             assert!(!looks_only(bad, &cwd, true), "{bad}");
         }
+        // Only the harmless sed form still looks: `-n` with an address/command script.
+        assert!(looks_only("sed -n '1,40p' src/main.rs", &cwd, true));
+        assert!(looks_only("sort f", &cwd, true));
         assert_eq!(simple_commands("a && b; c | d $(e)"), ["a", "b", "c", "d", "e"]);
         assert!(simple_commands("sudo -u x rm -rf /").contains(&"rm -rf /".to_string()));
         assert!(simple_commands("bash -c 'rm -rf /'").contains(&"rm -rf /".to_string()));

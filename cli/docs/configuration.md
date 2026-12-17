@@ -51,8 +51,16 @@ Choose a mode with `/mode`. Use `/undo` for checkpointed file edits. It cannot r
 
 The **Always** approval is remembered for the project (in `~/.bla/approvals.json`) and covers the program and its
 subcommand: approving `cargo test --release` also allows `cargo test` and `cargo test foo` later, and `npm run
-build` allows `npm run lint`. For anything that deletes, escalates, reaches the network or runs a script
-(`rm`, `sudo`, `curl`, `git push`, `python3 x.py`…) it covers only that exact command.
+build` allows `npm run lint`. Three things stay narrower than that:
+
+- Anything that deletes, escalates, reaches the network or runs a script (`rm`, `sudo`, `curl`, `git push`,
+  `python3 x.py`…) covers **only that exact command**. This is every program that can't be undone, not a short
+  list of examples, so `crontab -l` does not also allow `crontab jobs.txt`, and `git remote -v` does not allow
+  `git remote set-url`.
+- A **read** that asked is remembered for that one path. Approving a look at `~/.ssh/config` allows nothing
+  else to be read.
+- An **MCP tool** asks the first time it is used, whatever the server claims about it, until a rule or Always
+  covers it. See [connected servers](plugins.md#connected-servers).
 
 | Mode | Reads | File changes | Commands |
 |---|---|---|---|
@@ -62,6 +70,16 @@ build` allows `npm run lint`. For anything that deletes, escalates, reaches the 
 | yolo | allowed | allowed | allowed, deny rules aside |
 
 `/yolo` switches to yolo mode for the rest of the session, `/safe` back to default.
+
+"Can't be undone" is decided by [the shared check](../../shared/src/shell.rs), which reads the whole command
+line rather than its first word. It asks when a program that deletes, overwrites or changes the machine is
+given an argument a shell would expand (`$VAR`, backquotes, `*`, `?`) or no path at all, since neither can be
+judged from the text; for `find` with `-delete` or `-exec`; for a redirection that would overwrite a file that
+already exists; and for `sed -i` or `awk -i inplace`, which rewrite a file where it is. Global options do not
+hide a subcommand (`git -C other push` is still a push), wrappers are looked past (`env`, `nice`, `time`,
+`command`, `nohup`, `exec` before an interpreter), and a command reached through a pipe counts (`curl … | sh`).
+Deleting your own scratch files outside the project does not ask, and `launchctl list` and `print` only report.
+A shell can still hide a command in ways no check catches.
 
 Rules in `settings.json` take precedence in the order deny, ask, allow. Yolo skips ask rules.
 
@@ -91,9 +109,15 @@ Other safeguards:
 - **Read before change:** files have to be read before they are changed, and the change is refused if the file
   changed on disk since. Writes go through a temporary file and a rename, so a file is never half-written.
 - **`/undo`:** puts back the files the last turn changed (the checkpoints plugin).
-- **Secrets:** the API key never reaches commands, hooks or plugins (it is removed from their environment) and is
-  never sent over plain http except to this computer.
-- **Session files:** sessions are written readable only by you.
+- **Secrets:** the API key and the Telegram bot tokens never reach commands, hooks or plugins (they are removed
+  from their environment) and the key is never sent over plain http except to this computer. Reading a file that
+  holds credentials asks in every mode but yolo: the usual places (`.ssh`, `.aws`, `.netrc`, `.env`, `*.pem`,
+  `*.key`…), bla's and the apps' own (`~/.bla/.apikey`, `telegram.json`, `mcp.json`, the desktop's `.apiKey` and
+  `.storageKey`) and shell history, which holds every key ever typed at a prompt. A symlink is judged by where it
+  leads, not by its name.
+- **Private files:** sessions, `telegram.json`, `mcp.json` and the key file are created `0600`, readable only by
+  you, and an existing file is narrowed before it is written to (no effect on Windows, where the file inherits
+  your profile's permissions).
 
 ## Settings and trust
 
@@ -116,13 +140,53 @@ the settings below that are lists rather than choices, are edited by hand.
 | `autoCompactWindow` | the budget it may fill, in **tokens**, or `"auto"` to follow whichever model is in use (`"auto"`) |
 | `autoCompactRatio` | what `auto` means: this share of the model's own window, the rest being room for the system prompt, the tools and the reply (`0.85`) |
 | `onModelSwitch` | when a switch leaves the conversation too big for the new model: `"trunc"` drops the oldest messages, `"compact"` summarises them into one. Both say what they did, and the session log keeps everything either way (`"trunc"`) |
+| `maxAgents` | agents alive at once, this conversation included (8). The real governor is requests a minute, which is why this is a setting: many small fast workers and a couple of strong ones draw on different models' limits |
+| `maxAgentDepth` | how far agents may nest (1). 1 lets this conversation start agents; 2 would let those start their own. A tree of agents multiplies requests against one key |
+| `previewLines` | how many lines of something long are shown before the rest is folded away — a tool's output, an agent's answer, a message from another session (3). Raise it when you would rather see more without clicking |
 | `compactAt` | **superseded** by `autoCompactWindow`. It counted bytes and ignored the model, so the same number meant "never compact" on a small model and "compact constantly" on a large one. Still read, and converted as the bytes it was |
 | `permissions` | above |
 | `hooks` | [Hook events](plugins.md#hooks) |
 | `plugins` | `{"disabled": ["memory"], "external": [{"name": "x", "command": ["python3", "x.py"]}]}` |
 
-CLI settings and sessions live in `~/.bla` (or `BLA_HOME`): `settings.json`, `sessions/`, `skills/`, `memory/`, `plugins/`,
-`AGENTS.md` (instructions for every project), `history`, `stats.jsonl` and `tokens.json`.
+CLI settings and sessions live in `~/.bla` (or `BLA_HOME`): `settings.json`, `sessions/`, `agents/`, `jobs/`,
+`skills/`, `memory/`, `plugins/`, `AGENTS.md` (instructions for every project), `history`, `stats.jsonl` and
+`tokens.json`. See [what each holds](../../docs/architecture/storage.md#agents-mailboxes-and-jobs).
+
+## Running without internet
+
+Besides the model endpoint, bla reaches the network in four places, and each can be turned off:
+
+- `web`: `web_search` asks Blablador's SearXNG and `read_page` fetches any public address.
+- `blablador`: asks the endpoint which models it serves, then looks up each one it does not know on huggingface.co
+  and through the same SearXNG. Against your own server that would send your model names out. Turning it off also
+  drops `look_at_image`, `ocr_image`, `generate_image` and `transcribe_audio`, which need Blablador's own models.
+- `mcp`: servers of type `http` are remote, and a `stdio` server is a program that can do anything. Leave it on
+  only if every server in `mcp.json` is local.
+- the update check at the start of a chat, which is not a plugin: set `BLA_NO_UPDATE_CHECK=1` (or start with
+  `--quiet`).
+
+`proof` downloads Lean and Mathlib when you run `/proof setup`; turn it off too if it must never do that. To use a
+model server on this machine or your network:
+
+```json
+{
+  "endpoint": "http://localhost:8000/v1",
+  "model": "the-name-your-server-uses",
+  "plugins": {"disabled": ["web", "blablador", "mcp", "proof"]}
+}
+```
+
+and start with `BLABLADOR_API_KEY=anything BLA_NO_UPDATE_CHECK=1 bla`. The key is still sent with each request, so
+give any value a server that does not check keys. Plain http is accepted for `localhost`; another machine needs
+`allowInsecureHttp`.
+
+Put this in `~/.bla/settings.json`, not in a project: until you run `bla trust` a project's `plugins` are ignored.
+Agents started with the `agent` tool read the same file, so they are offline too. A separate `BLA_HOME` keeps the
+offline setup apart from your normal one.
+
+This covers what bla itself sends. A command the model runs in `bash` (`curl`, `git push`, `npm install`) is not
+bla's call, and a deny rule cannot promise to catch every spelling of one. For a test that must not reach the network,
+also cut it at the operating system: no network on the machine, a firewall, or a container started without one.
 
 ## Counting the context
 
