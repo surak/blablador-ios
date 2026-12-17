@@ -103,7 +103,7 @@ pub fn run_command_tool() -> Value {
     let shell = if cfg!(windows) { "cmd.exe" } else { "sh" };
     function(
         "run_command",
-        &format!("Run a shell command ({shell}) in the user's chosen folder and get its output. The user approves each command first."),
+        &format!("Run a shell command ({shell}) in the user's chosen folder and get its output. The user is asked before some commands, such as ones that can't be undone."),
         json!({ "command": { "type": "string", "description": "The command line to run." } }),
         &["command"],
     )

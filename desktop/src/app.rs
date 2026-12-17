@@ -2311,6 +2311,7 @@ impl App {
         let title = self.chats.iter().find(|c| c.id == pending.chat).map(|c| c.title.clone()).unwrap_or_default();
         let heading = match &pending.ask {
             Ask::Command { .. } => "Run this command?".to_string(),
+            Ask::Page { .. } => "Open this page?".to_string(),
             Ask::Server { name, .. } => format!("Allow MCP calls to {name}?"),
         };
         egui::Window::new(heading).id(egui::Id::unique("approval")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -2318,7 +2319,16 @@ impl App {
                 Ask::Command { command, folder } => (
                     format!("Blablador wants to run a command for “{title}” in {folder}:"),
                     command,
-                    &[("Allow", Approval::Allow), ("Allow for this chat", Approval::AllowForChat), ("Don't allow", Approval::Deny)],
+                    if blablador_models::shell::dangerous(command, std::path::Path::new(folder)) {
+                        &[("Allow", Approval::Allow), ("Don't allow", Approval::Deny)]
+                    } else {
+                        &[("Allow", Approval::Allow), ("Allow for this chat", Approval::AllowForChat), ("Don't allow", Approval::Deny)]
+                    },
+                ),
+                Ask::Page { url } => (
+                    format!("“{title}” has read content from outside, and this address appears nowhere in it. Opening it can tell that site something from the chat:"),
+                    url,
+                    &[("Open", Approval::Allow), ("Don't open", Approval::Deny)],
                 ),
                 Ask::Server { name, tool, arguments, .. } => (
                     format!("For “{title}”, Blablador wants to use {tool}. Allowing covers every tool of {name}, in every chat."),

@@ -25,8 +25,8 @@
 use crate::plugin::{CommandResult, CommandSpec, Ctx, Decision, Kind, Plugin, Session, Tool};
 use crate::llm::Message;
 use crate::util;
+use blablador_models::outside::Seen;
 use serde_json::Value;
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -113,58 +113,11 @@ impl Rule {
 pub use blablador_models::shell::{dangerous, looks_only, simple_commands};
 use blablador_models::shell::{scratch, secret, OPERATORS};
 
-/// What the chat has read from outside, and the web addresses that have appeared in it.
+/// What this chat has read from outside.
 #[derive(Default)]
 struct Outside {
     session: String,
-    read: bool,
-    addresses: HashSet<String>,
-}
-
-/// Programs whose output comes from another machine.
-const FETCHING: &[&str] = &["curl", "wget", "http", "https", "xh", "gh", "glab", "ssh", "scp", "sftp", "ftp", "nc", "ncat", "telnet", "lynx", "w3m", "links"];
-
-/// Whether what this tool call returned was written by somebody outside.
-fn reads_outside(tool: &str, arguments: &str) -> bool {
-    match tool {
-        "read_page" | "web_search" => true,
-        "bash" => serde_json::from_str::<Value>(arguments)
-            .ok()
-            .and_then(|a| a["command"].as_str().map(simple_commands))
-            .is_some_and(|parts| parts.iter().any(|p| p.split_whitespace().next().and_then(|w| w.rsplit('/').next()).is_some_and(|w| FETCHING.contains(&w)))),
-        // An MCP server's tool.
-        _ => tool.contains("__"),
-    }
-}
-
-/// An address as compared: without its fragment, which is never sent, and without a closing slash.
-fn address(url: &str) -> String {
-    url.split('#').next().unwrap_or_default().trim_end_matches('/').to_string()
-}
-
-/// The web addresses written in a text. Where one ends is a guess in prose and Markdown, so each reading counts.
-fn addresses(text: &str, bare: bool) -> Vec<String> {
-    let mut out = Vec::new();
-    for word in text.split(|c: char| c.is_whitespace() || "<>\"`|".contains(c)) {
-        let mut found = false;
-        for (at, _) in word.match_indices("http").filter(|(at, _)| word[*at..].starts_with("http://") || word[*at..].starts_with("https://")) {
-            found = true;
-            let url = &word[at..];
-            let end = |c: char| ".,;:!?)]}'*_".contains(c);
-            out.push(address(url.split([')', ']']).next().unwrap_or(url)));
-            let mut rest = url;
-            out.push(address(rest));
-            while let Some(shorter) = rest.strip_suffix(end) {
-                rest = shorter;
-                out.push(address(rest));
-            }
-        }
-        // People write example.org for https://example.org.
-        if bare && !found && word.contains('.') {
-            out.push(address(&format!("https://{}", word.trim_matches(|c: char| ".,;:!?()[]'".contains(c)))));
-        }
-    }
-    out
+    seen: Seen,
 }
 
 pub struct Permissions {
@@ -199,9 +152,11 @@ impl Permissions {
             *outside = Outside { session: session.to_string(), ..Outside::default() };
         }
         for m in messages {
-            outside.read |= m.tool_calls.iter().any(|c| reads_outside(&c.name, &c.arguments));
+            for c in &m.tool_calls {
+                outside.seen.call(&c.name, &c.arguments);
+            }
             if m.role == "user" || m.role == "tool" {
-                outside.addresses.extend(addresses(&m.content, m.role == "user"));
+                outside.seen.text(&m.content, m.role == "user");
             }
         }
     }
@@ -209,16 +164,16 @@ impl Permissions {
     /// Why a call that default mode would let through asks after outside content was read.
     fn steered(&self, tool: &str, subject: Option<&str>, cwd: &Path) -> Option<String> {
         let outside = self.outside.lock().unwrap();
-        if !outside.read && !self.foreign_instructions {
+        if !outside.seen.read && !self.foreign_instructions {
             return None;
         }
         match (tool, subject) {
-            ("bash", Some(c)) if !looks_only(c, cwd, self.trusted) => Some(if outside.read {
+            ("bash", Some(c)) if !looks_only(c, cwd, self.trusted) => Some(if outside.seen.read {
                 "this chat has read content from outside, which may be steering it".into()
             } else {
                 "this project isn't trusted and brings its own instructions; `bla trust` stops this question".into()
             }),
-            ("read_page", Some(url)) if !outside.addresses.contains(&address(url.trim())) => {
+            ("read_page", Some(url)) if !outside.seen.knows(url) => {
                 Some("this address appears nowhere in the chat, so it may carry something from it to that site".into())
             }
             _ => None,

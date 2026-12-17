@@ -52,6 +52,8 @@ pub enum Approval {
 /// What the user is asked to allow.
 pub enum Ask {
     Command { command: String, folder: String },
+    /// A web address that appears nowhere in a chat that has read outside content.
+    Page { url: String },
     /// Every tool of an MCP server; `tool` and `arguments` are the call that made it ask.
     Server { id: Uuid, name: String, tool: String, arguments: String },
 }
@@ -258,6 +260,20 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
         }
     }
 
+    // What earlier replies read, as bla judges it: see blablador_models::outside.
+    let mut seen = blablador_models::outside::Seen::default();
+    for m in &turn.history {
+        seen.read |= !m.attachments.is_empty() || !m.citations.is_empty();
+        if m.role == Role::User {
+            seen.text(&m.content, true);
+        }
+        for step in &m.steps {
+            seen.call(&step.tool, &step.arguments);
+            seen.text(&step.result, false);
+        }
+    }
+    seen.read |= !reply.citations.is_empty();
+
     let mut messages = vec![json!({ "role": "system", "content": &system })];
     messages.extend(turn.history.iter().filter(|m| m.error.is_none() || m.role == Role::User).map(wire));
 
@@ -405,8 +421,13 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
                 events.send(Event::Reply { chat, message: reply.clone() });
                 call_connected(&turn.mcp, chat, tool, &arguments, &mut outside, events).await
             } else {
-                execute(turn, &call.name, &arguments, folder.as_ref(), &mut outside, events).await
+                execute(turn, &call.name, &arguments, folder.as_ref(), &mut outside, &seen, events).await
             };
+            seen.call(&call.name, &call.arguments);
+            seen.text(&output, false);
+            if connected.iter().any(|t| t.qualified == call.name) {
+                seen.read = true;
+            }
             if let Some(step) = reply.steps.iter_mut().find(|s| s.id == step_id) {
                 step.result = output.chars().take(4_000).collect();
                 step.state = state;
@@ -457,13 +478,21 @@ async fn call_connected(library: &crate::mcp::Library, chat: Uuid, tool: &crate:
     }
 }
 
-async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<&PathBuf>, outside: &mut bool, events: &Events) -> (String, StepState) {
+async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<&PathBuf>, outside: &mut bool, seen: &blablador_models::outside::Seen, events: &Events) -> (String, StepState) {
     let result = match tool {
         "web_search" => {
             *outside = true;
             tools::web_search(arguments).await
         }
         "read_page" => {
+            let url = arguments["url"].as_str().unwrap_or("").trim().to_string();
+            if seen.read && turn.settings.ask_mode != "yolo" && !seen.knows(&url) {
+                let (sender, receiver) = oneshot::channel();
+                events.send(Event::Approval { chat: turn.chat, ask: Ask::Page { url }, reply: sender });
+                if receiver.await.unwrap_or(Approval::Deny) == Approval::Deny {
+                    return ("The user declined to open this page. Go on without it.".into(), StepState::Denied);
+                }
+            }
             *outside = true;
             tools::read_page(arguments).await
         }
@@ -490,17 +519,17 @@ async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<
             };
             let command = arguments["command"].as_str().unwrap_or("").to_string();
             // The same rules as bla: default asks only before what can't be undone, careful lets only looking through.
-            let asks = match turn.settings.ask_mode.as_str() {
-                "yolo" => false,
-                "careful" => !blablador_models::shell::looks_only(&command, folder, false),
-                _ => blablador_models::shell::dangerous(&command, folder),
-            };
-            if asks && !turn.commands_allowed {
+            // Once the chat has read outside content, default asks like careful.
+            let yolo = turn.settings.ask_mode == "yolo";
+            let dangerous = !yolo && blablador_models::shell::dangerous(&command, folder);
+            let changes = !yolo && (turn.settings.ask_mode == "careful" || seen.read) && !blablador_models::shell::looks_only(&command, folder, false);
+            // "Allow for this chat" never covers what can't be undone.
+            if dangerous || (changes && !turn.commands_allowed) {
                 let (sender, receiver) = oneshot::channel();
                 events.send(Event::Approval { chat: turn.chat, ask: Ask::Command { command: command.clone(), folder: folder.display().to_string() }, reply: sender });
                 match receiver.await.unwrap_or(Approval::Deny) {
                     Approval::Deny => return ("The user declined to run this command.".into(), StepState::Denied),
-                    Approval::AllowForChat => turn.commands_allowed = true,
+                    Approval::AllowForChat if !dangerous => turn.commands_allowed = true,
                     _ => {}
                 }
             }
@@ -599,26 +628,7 @@ mod tests {
         });
         let library = crate::mcp::Library::with(vec![crate::mcp::Server { name: "x".into(), command: crate::mcp::tests::FAKE.into(), always_allow: true, ..Default::default() }]);
         let (sender, receiver) = std::sync::mpsc::channel();
-        let turn = Turn {
-            api: Api::new(&endpoint, "k", 1),
-            model: "m".into(),
-            effort: None,
-            candidates: vec![],
-            settings: Settings { memory: false, ..Default::default() },
-            chat: Uuid::new_v4(),
-            history: vec![Message::new(Role::User, "Echo, please")],
-            other_chats: vec![],
-            knowledge: vec![],
-            memory: Default::default(),
-            commands_allowed: false,
-            mcp: library,
-            needs_title: false,
-            ephemeral: false,
-            memory_locked: false,
-            aside_questions: Default::default(),
-            spoken: false,
-            reply: Message::new(Role::Assistant, ""),
-        };
+        let turn = test_turn(Api::new(&endpoint, "k", 1), library);
         run(turn, Events { sender, context: Default::default() }).await;
         let events: Vec<Event> = receiver.try_iter().collect();
         let done = events.iter().find_map(|e| if let Event::Done { message, .. } = e { Some(message) } else { None }).unwrap();
@@ -629,5 +639,67 @@ mod tests {
         assert!(asked[0]["messages"][0]["content"].as_str().unwrap().ends_with(crate::mcp::PROMPT));
         assert!(asked[0]["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "x__echo"));
         assert_eq!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"], "key=[]");
+    }
+
+    fn test_turn(api: Api, mcp: crate::mcp::Library) -> Turn {
+        Turn {
+            api,
+            model: "m".into(),
+            effort: None,
+            candidates: vec![],
+            settings: Settings { memory: false, ..Default::default() },
+            chat: Uuid::new_v4(),
+            history: vec![Message::new(Role::User, "Echo, please")],
+            other_chats: vec![],
+            knowledge: vec![],
+            memory: Default::default(),
+            commands_allowed: false,
+            mcp,
+            needs_title: false,
+            ephemeral: false,
+            memory_locked: false,
+            aside_questions: Default::default(),
+            spoken: false,
+            reply: Message::new(Role::Assistant, ""),
+        }
+    }
+
+    /// After outside content, a command that changes something and an address nobody wrote ask; "Allow for this chat"
+    /// covers the first and never what can't be undone.
+    #[tokio::test]
+    async fn outside_content_makes_the_next_calls_ask() {
+        let folder = std::env::temp_dir();
+        let mut turn = test_turn(Api::new("http://127.0.0.1:9", "k", 1), crate::mcp::Library::with(vec![]));
+        turn.settings.commands = true;
+        let mut seen = blablador_models::outside::Seen::default();
+        // Runs one call, giving `answer` if it asks; returns whether it asked and how it ended.
+        async fn call(turn: &mut Turn, seen: &blablador_models::outside::Seen, tool: &str, arguments: Value, answer: Approval) -> (bool, StepState) {
+            let folder = std::env::temp_dir();
+            let (sender, receiver) = std::sync::mpsc::channel();
+            let user = std::thread::spawn(move || {
+                let mut asked = false;
+                for event in receiver {
+                    if let Event::Approval { reply, .. } = event {
+                        asked = true;
+                        let _ = reply.send(answer);
+                    }
+                }
+                asked
+            });
+            let events = Events { sender, context: Default::default() };
+            let (_, state) = execute(turn, tool, &arguments, Some(&folder), &mut false, seen, &events).await;
+            drop(events);
+            (user.join().unwrap(), state)
+        }
+        let make = json!({"command": "mkdir -p bla-outside-test"});
+        let remove = json!({"command": "rm -r bla-outside-test"});
+        assert_eq!(call(&mut turn, &seen, "run_command", make.clone(), Approval::Deny).await, (false, StepState::Done));
+        seen.call("web_search", "{}");
+        assert_eq!(call(&mut turn, &seen, "run_command", make.clone(), Approval::Deny).await, (true, StepState::Denied));
+        assert_eq!(call(&mut turn, &seen, "read_page", json!({"url": "https://example.org/?q=secret"}), Approval::Deny).await, (true, StepState::Denied));
+        assert_eq!(call(&mut turn, &seen, "run_command", make.clone(), Approval::AllowForChat).await.0, true);
+        assert_eq!(call(&mut turn, &seen, "run_command", make, Approval::Deny).await, (false, StepState::Done));
+        assert_eq!(call(&mut turn, &seen, "run_command", remove, Approval::Deny).await, (true, StepState::Denied));
+        let _ = std::fs::remove_dir_all(folder.join("bla-outside-test"));
     }
 }
