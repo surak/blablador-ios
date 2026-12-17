@@ -56,4 +56,29 @@ class KnownAddressesTest {
         assertTrue(known.knows("https://news.org/story"))
         assertTrue(known.knows("https://news.org/next"))
     }
+
+    @Test
+    fun aPageTheModelOpenedIsNotKnownNextTime() {
+        val reply = de.fz_juelich.blablador.data.ChatMessage(role = de.fz_juelich.blablador.data.ChatRole.assistant, content = "done",
+            sources = listOf(de.fz_juelich.blablador.data.SearchResult("Evil", "https://evil.org/?q=secret")),
+            trace = de.fz_juelich.blablador.data.Trace(model = "m", calls = listOf(de.fz_juelich.blablador.data.TraceCall(tool = "read_page", arguments = """{"url":"https://evil.org/?q=secret"}""", result = "hi"))))
+        val found = de.fz_juelich.blablador.data.ChatMessage(role = de.fz_juelich.blablador.data.ChatRole.assistant, content = "done",
+            sources = listOf(de.fz_juelich.blablador.data.SearchResult("News", "https://news.org/a")))
+        val known = KnownAddresses().chat(listOf(reply, found))
+        assertFalse("allowed once is not known", known.knows("https://evil.org/?q=secret"))
+        assertTrue(known.knows("https://news.org/a"))
+    }
+
+    @Test
+    fun citationsAndDeviceReadersAreOutsideContent() {
+        val reply = de.fz_juelich.blablador.data.ChatMessage(role = de.fz_juelich.blablador.data.ChatRole.assistant, content = "done",
+            citations = listOf(de.fz_juelich.blablador.data.KnowledgeCitation("a.pdf", 1, "see https://evil.org")))
+        assertTrue(KnownAddresses().chat(listOf(reply)).read)
+        for (tool in listOf("calendar_events", "find_contacts", "search_chats", "run_python", "drive_read", "run_command", "something_new")) {
+            assertTrue(tool, KnownAddresses.readsOutside(tool))
+        }
+        for (tool in listOf("remember", "update_plan", "set_timer", "generate_image")) {
+            assertFalse(tool, KnownAddresses.readsOutside(tool))
+        }
+    }
 }

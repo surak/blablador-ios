@@ -425,8 +425,12 @@ struct KnownAddresses {
     /// Takes in a message the chat already has.
     mutating func message(_ message: ChatMessage) {
         if message.role == .user { user(message.content) }
-        message.sources.forEach { source($0.url) }
-        read = read || !message.sources.isEmpty || !message.documents.isEmpty
+        // A page the model asked for is kept as a source too; it doesn't become known by having been opened once.
+        let opened = (message.trace?.calls ?? []).filter { $0.tool == "read_page" }.reduce(into: Set<String>()) { named, call in
+            named.formUnion(Self.named(in: call.arguments))
+        }
+        message.sources.filter { !opened.contains(Self.normal($0.url)) }.forEach { source($0.url) }
+        read = read || !message.sources.isEmpty || !message.documents.isEmpty || !message.citations.isEmpty
         for call in message.trace?.calls ?? [] {
             result(tool: call.tool, arguments: call.arguments, output: call.result)
             read = read || Self.readsOutside(call.tool)
@@ -441,10 +445,18 @@ struct KnownAddresses {
         user(message.content.replacingOccurrences(of: #"<document name="[^"]*">[\s\S]*?</document>"#, with: "", options: .regularExpression))
     }
 
-    /// Whether what this tool returned was written by somebody outside.
+    /// Whether what this tool returned may have been written by somebody outside: any tool but those that only
+    /// keep, plan, make or write something. A new tool counts as reading until it is put here.
     static func readsOutside(_ tool: String) -> Bool {
-        ["read_page", "web_search", "image_search"].contains(tool) || tool.contains("__")
+        !quiet.contains(tool)
     }
+
+    /// The tools whose answers come from the app alone, the same on Android.
+    static let quiet: Set<String> = [
+        "remember", "forget", "use_skill", "goal_status", "update_plan", "schedule_task",
+        "generate_image", "edit_image", "generate_speech", "drive_save",
+        "create_event", "update_event", "delete_event", "create_reminder", "set_timer", "set_alarm",
+    ]
 
     /// Takes in what the user wrote.
     mutating func user(_ text: String) {
@@ -460,9 +472,13 @@ struct KnownAddresses {
     /// call: a page or a search can repeat what it was asked for, which would make the model's own address look found.
     mutating func result(tool: String, arguments: String, output: String) {
         guard tool == "read_page" || tool == "web_search" else { return }
-        let asked = Self.strings(in: ((try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any]) ?? [:])
-        let named = Self.addresses(in: asked, bare: true).union(Self.addresses(in: asked.replacingOccurrences(of: "\\/", with: "/"), bare: true))
-        known.formUnion(Self.addresses(in: output, bare: false).subtracting(named))
+        known.formUnion(Self.addresses(in: output, bare: false).subtracting(Self.named(in: arguments)))
+    }
+
+    /// The addresses written in a call's arguments.
+    static func named(in arguments: String) -> Set<String> {
+        let asked = strings(in: ((try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any]) ?? [:])
+        return addresses(in: asked, bare: true).union(addresses(in: asked.replacingOccurrences(of: "\\/", with: "/"), bare: true))
     }
 
     /// Whether this address was written in the chat by somebody other than the model.

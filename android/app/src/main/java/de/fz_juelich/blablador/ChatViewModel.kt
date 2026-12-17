@@ -713,7 +713,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             var errorText: String? = null
             var trace = Trace(model = model)
             // Whatever the chat read is in the aside's context, so the same rule holds for new addresses.
-            val known = KnownAddresses().chat(conversation?.messages.orEmpty()).apply { user(question) }
+            val known = KnownAddresses().context(conversation?.context.orEmpty()).chat(conversation?.messages.orEmpty()).apply { user(question) }
             val messages = AsideTools.prompt(question, context).toMutableList()
             try {
                 for (round in 0 until AsideTools.MAX_ROUNDS) {

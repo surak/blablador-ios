@@ -33,10 +33,7 @@ class KnownAddresses {
      */
     fun result(tool: String, arguments: String, output: String) {
         if (tool != "read_page" && tool != "web_search") return
-        val asked = StringBuilder()
-        runCatching { strings(Json.parseToJsonElement(arguments), asked) }
-        val named = addresses(asked.toString(), bare = true) + addresses(asked.toString().replace("\\/", "/"), bare = true)
-        known += addresses(output, bare = false) - named
+        known += addresses(output, bare = false) - named(arguments)
     }
 
     /** Whether this address was written in the chat by somebody other than the model. */
@@ -46,8 +43,10 @@ class KnownAddresses {
     fun chat(messages: List<ChatMessage>) = apply {
         for (message in messages) {
             if (message.role == ChatRole.user) user(message.content)
-            message.sources.forEach { source(it.url) }
-            if (message.sources.isNotEmpty() || message.documents.isNotEmpty()) read = true
+            // A page the model asked for is kept as a source too; it doesn't become known by having been opened once.
+            val opened = message.trace?.calls.orEmpty().filter { it.tool == "read_page" }.flatMap { named(it.arguments) }.toSet()
+            message.sources.filter { normal(it.url) !in opened }.forEach { source(it.url) }
+            if (message.sources.isNotEmpty() || message.documents.isNotEmpty() || message.citations.isNotEmpty()) read = true
             message.trace?.calls?.forEach {
                 result(it.tool, it.arguments, it.result)
                 if (readsOutside(it.tool)) read = true
@@ -66,8 +65,25 @@ class KnownAddresses {
     }
 
     companion object {
-        /** Whether what this tool returned was written by somebody outside. */
-        fun readsOutside(tool: String) = tool in setOf("read_page", "web_search", "image_search") || "__" in tool
+        /**
+         * Whether what this tool returned may have been written by somebody outside: any tool but those that only keep,
+         * plan, make or write something. A new tool counts as reading until it is put here.
+         */
+        fun readsOutside(tool: String) = tool !in quiet
+
+        /** The tools whose answers come from the app alone, the same on Apple. */
+        val quiet = setOf(
+            "remember", "forget", "use_skill", "goal_status", "update_plan", "schedule_task",
+            "generate_image", "edit_image", "generate_speech", "drive_save",
+            "create_event", "update_event", "delete_event", "create_reminder", "set_timer", "set_alarm",
+        )
+
+        /** The addresses written in a call's arguments. */
+        fun named(arguments: String): Set<String> {
+            val asked = StringBuilder()
+            runCatching { strings(Json.parseToJsonElement(arguments), asked) }
+            return addresses(asked.toString(), bare = true) + addresses(asked.toString().replace("\\/", "/"), bare = true)
+        }
 
         /** An address as compared: without its fragment, which is never sent, and without a closing slash. */
         fun normal(url: String) = url.substringBefore('#').trimEnd('/')

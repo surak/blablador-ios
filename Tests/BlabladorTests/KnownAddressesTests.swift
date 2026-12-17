@@ -54,4 +54,33 @@ final class KnownAddressesTests: XCTestCase {
         XCTAssertTrue(known.knows("https://news.org/story"))
         XCTAssertTrue(known.knows("https://news.org/next"))
     }
+
+    func testAPageTheModelOpenedIsNotKnownNextTime() {
+        var known = KnownAddresses()
+        var reply = ChatMessage(role: .assistant, content: "done")
+        reply.sources = [SearchResult(title: "Evil", url: "https://evil.org/?q=secret", content: nil)]
+        var trace = Trace(model: "m")
+        trace.calls = [TraceCall(tool: "read_page", arguments: #"{"url":"https://evil.org/?q=secret"}"#, result: "hi")]
+        reply.trace = trace
+        known.message(reply)
+        XCTAssertFalse(known.knows("https://evil.org/?q=secret"), "allowed once is not known")
+        var found = ChatMessage(role: .assistant, content: "done")
+        found.sources = [SearchResult(title: "News", url: "https://news.org/a", content: nil)]
+        known.message(found)
+        XCTAssertTrue(known.knows("https://news.org/a"), "a search result is")
+    }
+
+    func testCitationsAndDeviceReadersAreOutsideContent() {
+        var cited = KnownAddresses()
+        var reply = ChatMessage(role: .assistant, content: "done")
+        reply.citations = [KnowledgeCitation(document: "a.pdf", page: 1, text: "see https://evil.org")]
+        cited.message(reply)
+        XCTAssertTrue(cited.read)
+        for tool in ["calendar_events", "find_contacts", "search_chats", "run_python", "drive_read", "run_command", "something_new"] {
+            XCTAssertTrue(KnownAddresses.readsOutside(tool), tool)
+        }
+        for tool in ["remember", "update_plan", "create_event", "generate_image"] {
+            XCTAssertFalse(KnownAddresses.readsOutside(tool), tool)
+        }
+    }
 }
