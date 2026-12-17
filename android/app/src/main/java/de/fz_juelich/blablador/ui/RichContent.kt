@@ -1,12 +1,14 @@
 package de.fz_juelich.blablador.ui
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -25,11 +27,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.SaveAlt
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -48,6 +52,10 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import de.fz_juelich.blablador.data.WebViewNetwork
+import java.util.UUID
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonPrimitive
 
@@ -68,11 +76,25 @@ object MathDetection {
     fun hasInlineMath(text: String) = parens.containsMatchIn(text) || dollars.containsMatchIn(text)
 }
 
-private const val SCRIPTS_MARKDOWN = """<link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
-<script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>"""
-private const val SCRIPTS_MERMAID = """<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.0/dist/mermaid.min.js"></script>"""
+/** Whether this phone's WebView can keep a document the model wrote offline; without it only the code is shown. */
+fun canPreviewDocuments() = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && WebViewNetwork.canLimit()
+
+/**
+ * The model's document behind the policy that keeps it offline. Its scripts are marked as the ones that may run, so a
+ * `javascript:` address can't: in a frame that would start with a clean window.
+ */
+fun documentPage(policy: String, content: String): String {
+    val nonce = UUID.randomUUID().toString()
+    return policy.replace("%NONCE%", nonce) + content.replace(Regex("<script(?=[\\s>/])", RegexOption.IGNORE_CASE), "<script nonce=$nonce")
+}
+
+/** Where a document is served from: by the app itself, so it can come with a header. */
+private const val DOCUMENT_URL = "https://document.invalid/"
+
+/** A sandbox can only be set by a header: with it a document can't reach into a frame it made and use what is missing in its own. */
+private const val DOCUMENT_SANDBOX = "sandbox allow-scripts allow-modals"
+
+private fun Context.asset(name: String) = assets.open(name).use { it.readBytes().decodeToString() }
 
 /** Keeps track of what the web view shows, so streaming text is pushed in with JavaScript instead of reloading. */
 private class WebBlockState {
@@ -80,13 +102,16 @@ private class WebBlockState {
     var loaded = false
     var pageLoaded = false
     var pending: String? = null
+    /** Read on the web view's own thread. */
+    @Volatile var document = ""
 }
 
 private fun hex(color: Color) = String.format("#%06X", 0xFFFFFF and color.toArgb())
 
 /**
- * Maths, diagrams and HTML previews in a web view sized to its content. Links open in the browser, only
- * http(s) and mailto; the web view has no file access and keeps no storage.
+ * Maths, diagrams and HTML previews in a web view sized to its content. The model writes what is shown, so nothing here
+ * reaches the network: the libraries come with the app (shared/web). Links open in the browser, only http(s) and mailto;
+ * the web view has no file access and keeps no storage.
  */
 @SuppressLint("SetJavaScriptEnabled")
 @Composable
@@ -94,6 +119,7 @@ fun WebBlock(kind: WebBlockKind, content: String, modifier: Modifier = Modifier)
     val context = LocalContext.current
     var height by remember { mutableIntStateOf(24) }
     val state = remember { WebBlockState() }
+    var asked by remember { mutableStateOf<String?>(null) }
     val dark = isSystemInDarkTheme()
     val textColor = hex(MaterialTheme.colorScheme.onSurface)
     val fontSize = (MaterialTheme.typography.bodyLarge.fontSize.value).toInt().coerceAtLeast(12)
@@ -101,6 +127,18 @@ fun WebBlock(kind: WebBlockKind, content: String, modifier: Modifier = Modifier)
     fun run(view: WebView, text: String) {
         val json = JsonArray(listOf(JsonPrimitive(text))).toString()
         view.evaluateJavascript("render($json[0], '${if (kind == WebBlockKind.Mermaid) "mermaid" else "markdown"}')", null)
+    }
+
+    fun open(url: String) { runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) } }
+
+    asked?.let { url ->
+        AlertDialog(
+            onDismissRequest = { asked = null },
+            title = { Text("Open this address in the browser?") },
+            text = { Text(url.take(1_000)) },
+            confirmButton = { TextButton(onClick = { asked = null; open(url) }) { Text("Open") } },
+            dismissButton = { TextButton(onClick = { asked = null }) { Text("Cancel") } },
+        )
     }
 
     AndroidView(
@@ -112,6 +150,9 @@ fun WebBlock(kind: WebBlockKind, content: String, modifier: Modifier = Modifier)
                 settings.allowContentAccess = false
                 settings.domStorageEnabled = false
                 settings.databaseEnabled = false
+                // A document comes from shouldInterceptRequest, which this would stop too; there every other request is refused.
+                settings.blockNetworkLoads = kind != WebBlockKind.Document
+                if (canPreviewDocuments()) WebViewCompat.addDocumentStartJavaScript(this, WebViewNetwork.NO_PEERS, setOf("*"))
                 setBackgroundColor(if (kind == WebBlockKind.Document) android.graphics.Color.WHITE else android.graphics.Color.TRANSPARENT)
                 isVerticalScrollBarEnabled = kind == WebBlockKind.Document
                 val main = Handler(Looper.getMainLooper())
@@ -121,11 +162,19 @@ fun WebBlock(kind: WebBlockKind, content: String, modifier: Modifier = Modifier)
                 }, "Bridge")
                 webViewClient = object : WebViewClient() {
                     override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean {
-                        // Only the page itself loads in place; links open in the browser.
+                        // Only the page itself loads in place. Links open in the browser after a tap, and a document's are
+                        // shown first: its scripts can turn any tap into a link that carries what the document knows.
                         val url = request.url.toString()
-                        if (isSafeLink(url)) runCatching { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }
+                        if (isSafeLink(url) && request.hasGesture()) { if (kind == WebBlockKind.Document) asked = url else open(url) }
                         return true
                     }
+
+                    override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse? =
+                        if (kind == WebBlockKind.Document && request.isForMainFrame && request.url.toString() == DOCUMENT_URL)
+                            WebResourceResponse("text/html", "utf-8", 200, "OK", mapOf("Content-Security-Policy" to DOCUMENT_SANDBOX, "Cache-Control" to "no-store"),
+                                documentPage(view.context.asset("document.html"), state.document).byteInputStream())
+                        else if (request.url.scheme?.lowercase() in setOf("data", "blob", "about")) null
+                        else WebResourceResponse("text/plain", "utf-8", 403, "Blocked", emptyMap(), "".byteInputStream())
 
                     override fun onPageFinished(view: WebView, url: String?) {
                         state.pageLoaded = true
@@ -140,18 +189,27 @@ fun WebBlock(kind: WebBlockKind, content: String, modifier: Modifier = Modifier)
             if (content == state.shown) return@AndroidView
             state.shown = content
             when {
-                kind == WebBlockKind.Document -> { state.pageLoaded = false; view.loadDataWithBaseURL(null, content, "text/html", "utf-8", null) }
+                kind == WebBlockKind.Document -> {
+                    state.pageLoaded = false
+                    state.document = content
+                    WebViewNetwork.limit { view.loadUrl(DOCUMENT_URL) }
+                }
                 !state.loaded -> {
                     state.loaded = true
                     state.pending = content
-                    val template = view.context.assets.open("webblock.html").use { it.readBytes().decodeToString() }
-                        .replace("%SCRIPTS%", if (kind == WebBlockKind.Mermaid) SCRIPTS_MERMAID else SCRIPTS_MARKDOWN)
+                    val nonce = UUID.randomUUID().toString()
+                    val libraries = if (kind == WebBlockKind.Mermaid) listOf("mermaid.min.js")
+                        else listOf("katex.min.js", "auto-render.min.js", "marked.min.js", "purify.min.js")
+                    val scripts = libraries.joinToString("\n") { "<script nonce=\"$nonce\">${view.context.asset(it)}</script>" }
+                    val style = if (kind == WebBlockKind.Markdown) "<style>${view.context.asset("katex.min.css")}</style>\n" else ""
+                    val template = view.context.asset("webblock.html")
+                        .replace("%NONCE%", nonce)
                         .replace("%FONT%", fontSize.toString())
                         .replace("%COLOR%", textColor)
                         .replace("%LINK%", hex(Brand.blue))
                         .replace("%SCHEME%", if (dark) "dark" else "light")
-                        .replace("%DARK%", dark.toString())
-                    view.loadDataWithBaseURL("https://blablador.local/", template, "text/html", "utf-8", null)
+                        .replace("%SCRIPTS%", style + scripts)
+                    view.loadDataWithBaseURL(null, template, "text/html", "utf-8", null)
                 }
                 state.pageLoaded -> run(view, content)
                 else -> state.pending = content
@@ -164,19 +222,22 @@ fun WebBlock(kind: WebBlockKind, content: String, modifier: Modifier = Modifier)
 @Composable
 fun ArtifactBlock(language: String, code: String) {
     var showCode by remember { mutableStateOf(false) }
+    val previews = language == "mermaid" || canPreviewDocuments()
     val kind = if (language == "mermaid") WebBlockKind.Mermaid else WebBlockKind.Document
     val document = if (language == "svg" && !code.contains("<html", ignoreCase = true))
         "<!doctype html><html><head><meta name=viewport content='width=device-width'><style>body{margin:0}svg{max-width:100%;height:auto}</style></head><body>$code</body></html>"
     else code
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).background(MaterialTheme.colorScheme.surfaceVariant)) {
         Row(Modifier.fillMaxWidth().padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            FilterChip(selected = !showCode, onClick = { showCode = false }, label = { Text("Preview") })
-            androidx.compose.foundation.layout.Spacer(Modifier.padding(4.dp))
-            FilterChip(selected = showCode, onClick = { showCode = true }, label = { Text("Code") })
+            if (previews) {
+                FilterChip(selected = !showCode, onClick = { showCode = false }, label = { Text("Preview") })
+                androidx.compose.foundation.layout.Spacer(Modifier.padding(4.dp))
+            }
+            FilterChip(selected = showCode || !previews, onClick = { showCode = true }, label = { Text("Code") })
             androidx.compose.foundation.layout.Spacer(Modifier.weight(1f))
             CodeActions(language, code)
         }
-        if (showCode) {
+        if (showCode || !previews) {
             Text(code, fontFamily = FontFamily.Monospace, fontSize = 13.sp,
                 modifier = Modifier.horizontalScroll(rememberScrollState()).padding(start = 12.dp, end = 12.dp, bottom = 12.dp))
         } else {

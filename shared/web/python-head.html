@@ -1,0 +1,54 @@
+<!doctype html><html><head><meta charset="utf-8">
+<!-- The start of the page that runs Python (PythonRunner in the Apple and Android apps). Code the model wrote runs here, with the
+     user's data files: it may load Pyodide and packages from PyPI, and reach nothing else. What the app loads itself is checked
+     against the hashes below; Pyodide checks its own packages against its lock file. To update Pyodide, change the version
+     everywhere in this file and recompute: openssl dgst -sha384 -binary FILE | base64. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-%NONCE%' 'strict-dynamic' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; connect-src https://cdn.jsdelivr.net/pyodide/v0.29.0/full/ https://pypi.org https://files.pythonhosted.org; base-uri 'none'; form-action 'none'">
+<meta http-equiv="x-dns-prefetch-control" content="off">
+<script nonce="%NONCE%">
+const pyodideURL = 'https://cdn.jsdelivr.net/pyodide/v0.29.0/full/';
+const hashes = {
+  [pyodideURL + 'pyodide.asm.wasm']: 'sha384-dNuP/qbAebACerkAy9ze2scAkjDyh4EdwW/M+Bg045JEGHo10nYCEMzy5Wy1kN/6',
+  [pyodideURL + 'python_stdlib.zip']: 'sha384-oa6Q+KDuJ1rwWXBzkExpOcmJuBMQU4AVou2EyfOx9qlOfokyTAp8ODdvSkoFy8EV',
+  [pyodideURL + 'pyodide-lock.json']: 'sha384-Z2TAKMhz+cbLtPAuDMu5/scZVWk2FUq5DAPt8hlFAqKbAKKkKpLMssrfltaIXx7o',
+};
+// Office formats aren't part of Pyodide; these come from PyPI on first use.
+const office = {
+  'openpyxl': ['https://files.pythonhosted.org/packages/c0/da/977ded879c29cbd04de313843e76868e6e13408a94ed6b987245dc7c8506/openpyxl-3.1.5-py2.py3-none-any.whl',
+    'sha256-UoLBKxB7/+74JfRhfcApr69B0Opggju7Zl7zB53HneI='],
+  'et-xmlfile': ['https://files.pythonhosted.org/packages/c1/8b/5fe2cc11fee489817272089c4203e679c63b570a5aaeb18d852ae3cbba6a/et_xmlfile-2.0.0-py3-none-any.whl',
+    'sha256-epFyC8dWhDUCw7dQTHe4/kQhfIXFN9hQN/D1NhUbLKo='],
+  'python-pptx': ['https://files.pythonhosted.org/packages/d9/4f/00be2196329ebbff56ce564aa94efb0fbc828d00de250b1980de1a34ab49/python_pptx-1.0.2-py3-none-any.whl',
+    'sha256-Fgg44LhWWosfZ5R2dYhun+oYql55XbeuUxYG1o54XLo='],
+  'python-docx': ['https://files.pythonhosted.org/packages/d0/00/1e03a4989fa5795da308cd774f05b704ace555a70f9bf9d3be057b680bcf/python_docx-1.2.0-py3-none-any.whl',
+    'sha256-P9R48yUPu7/TuU/h6YWVVzfBRWJ0mIlqimv4H0uvZsc='],
+  'xlsxwriter': ['https://files.pythonhosted.org/packages/37/50/eb5f73b3291f1ef6a66b670e2f2dc3f091e419585ba3c0be7520c9ee50fc/xlsxwriter-3.3.6-py3-none-any.whl',
+    'sha256-aFeXSJ4KiEcO+pbEM/9GPgmR7dE2yoX5mBH1SZR+/gs='],
+};
+for (const [url, hash] of Object.values(office)) hashes[url] = hash;
+// Refused at once: WebKit leaves a request the policy blocks waiting for ever.
+const reachable = [pyodideURL, 'https://pypi.org/', 'https://files.pythonhosted.org/'];
+const allowed = url => { try { const u = new URL(url, location.href).href; return reachable.some(r => u.startsWith(r)); } catch (e) { return false; } };
+const refusal = url => new TypeError('No internet access from Python here: ' + String(url).slice(0, 200) + ' is not reachable. Packages install with micropip.');
+const plainFetch = window.fetch.bind(window);
+window.fetch = (what, options) => {
+  const url = String(what && what.url || what);
+  if (!allowed(url)) return Promise.reject(refusal(url));
+  const hash = hashes[url];
+  return plainFetch(what, hash ? { ...options, integrity: hash } : options);
+};
+const plainOpen = XMLHttpRequest.prototype.open;
+XMLHttpRequest.prototype.open = function (method, url, ...rest) {
+  if (!allowed(url)) throw refusal(url);
+  return plainOpen.call(this, method, url, ...rest);
+};
+async function installOffice(py, names) {
+  const needed = { 'openpyxl': ['et-xmlfile'], 'python-pptx': ['xlsxwriter'] };
+  const all = new Set(names.flatMap(n => [...(needed[n] || []), n]));
+  const bundled = names.some(n => n.startsWith('python-')) ? ['lxml', 'pillow', 'typing-extensions'] : [];
+  await py.loadPackage([...bundled, ...[...all].map(n => office[n][0])], { messageCallback: () => {} });
+}
+</script>
+<script nonce="%NONCE%" src="https://cdn.jsdelivr.net/pyodide/v0.29.0/full/pyodide.js" crossorigin="anonymous" integrity="sha384-l95tshxQlbjf4kdyWZf10uUL5Dw8/iN9q16SQ+ttOEWA8SN0cLG6BGDGY17GxToh"></script>
+<script nonce="%NONCE%" src="https://cdn.jsdelivr.net/pyodide/v0.29.0/full/pyodide.asm.js" crossorigin="anonymous" integrity="sha384-1f96lrZKk67dKvd6QqPEidTMRyy9+sTf+QYg91tq5t5PDb1SpXr90OVGvzrKEzIT"></script>
+</head>

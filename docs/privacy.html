@@ -49,6 +49,8 @@
     <li><strong>Web search.</strong> Only when web search is on and the model decides to search: the search words go to Blablador's search service (search.blablador.fz-juelich.de), and pages it reads are fetched directly. Page thumbnails and Google Drive or Docs exports you open go to their own hosts (image hosts, docs.google.com).</li>
     <li><strong>Updates.</strong> The apps ask GitHub whether a new version exists. The version installed from the Microsoft Store is updated by the Store instead, and the Mac app updates itself after checking the download's signature and checksum. <code>bla</code> asks once whether it may install updates by itself, and installs only a release whose checksums are signed with the project's release key; set <code>BLA_NO_AUTO_UPDATE=1</code> to turn that off.</li>
     <li><strong>Services you connect.</strong> Tools you connect yourself (MCP servers, a Telegram bot for <code>bla</code>, which sends the whole conversation and tool summaries to api.telegram.org) receive what you send them. <code>bla</code>'s <code>/proof</code> tools may fetch from PyPI, and the web apps load scripts from cdn.jsdelivr.net.</li>
+    <li><strong>Python.</strong> The first time a chat runs Python on your iPhone, iPad, Mac or Android device, the app downloads Pyodide from cdn.jsdelivr.net, and the packages the code uses from there or from PyPI (pypi.org, files.pythonhosted.org). Your data files stay on the device: the code can reach no other host.</li>
+    <li><strong>Maths, diagrams and previews</strong> are drawn with libraries that come with the apps, and contact nobody.</li>
   </ul>
 
   <h2>Microphone and camera</h2>

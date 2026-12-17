@@ -1,3 +1,4 @@
+import Network
 import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
@@ -13,93 +14,87 @@ enum WebBlockKind: Equatable {
 }
 
 /// Maths, diagrams and HTML previews in a web view sized to its content. Content changes are pushed in with
-/// JavaScript, so streaming text doesn't reload the page. Links open in the browser, only http(s) and mailto.
+/// JavaScript, so streaming text doesn't reload the page. The model writes what is shown, so nothing here reaches the
+/// network: the libraries come with the app (shared/web), and links open in the browser, only http(s) and mailto.
 struct WebBlock: View {
     let kind: WebBlockKind
     let content: String
     var fixedHeight: CGFloat?
     @Environment(\.textScale) private var textScale
     @State private var height: CGFloat = 40
+    @State private var asked: URL?
 
     var body: some View {
-        WebBlockView(kind: kind, content: content, fontSize: 15 * textScale, height: $height)
+        WebBlockView(kind: kind, content: content, fontSize: 15 * textScale, height: $height, asked: $asked)
             .frame(height: fixedHeight ?? max(height, 24))
+            .alert("Open this address in the browser?", isPresented: Binding(get: { asked != nil }, set: { if !$0 { asked = nil } }), presenting: asked) { url in
+                Button("Open") { SafeLinks.open(url) }
+                Button("Cancel", role: .cancel) {}
+            } message: { Text($0.absoluteString.prefix(1_000)) }
+    }
+
+    /// shared/web, copied into the app.
+    static var assets = Bundle.main.resourceURL?.appendingPathComponent("web")
+
+    static func asset(_ name: String) -> String {
+        assets.flatMap { try? String(contentsOf: $0.appendingPathComponent(name), encoding: .utf8) } ?? ""
     }
 
     static func page(kind: WebBlockKind, fontSize: CGFloat) -> String {
-        let scripts: String
-        switch kind {
-        case .markdown:
-            scripts = """
-            <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.css">
-            <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/katex.min.js"></script>
-            <script src="https://cdn.jsdelivr.net/npm/katex@0.16.11/dist/contrib/auto-render.min.js"></script>
-            <script src="https://cdn.jsdelivr.net/npm/marked@12.0.2/marked.min.js"></script>
-            """
-        case .mermaid:
-            scripts = #"<script src="https://cdn.jsdelivr.net/npm/mermaid@11.4.0/dist/mermaid.min.js"></script>"#
-        case .document:
-            scripts = ""
+        let nonce = UUID().uuidString
+        let libraries = kind == .mermaid ? ["mermaid.min.js"] : ["katex.min.js", "auto-render.min.js", "marked.min.js", "purify.min.js"]
+        var scripts = libraries.map { "<script nonce=\"\(nonce)\">\(asset($0))</script>" }.joined(separator: "\n")
+        if kind == .markdown { scripts = "<style>\(asset("katex.min.css"))</style>\n" + scripts }
+        return [("%NONCE%", nonce), ("%SCHEME%", "light dark"), ("%FONT%", "\(Int(fontSize))"), ("%COLOR%", "CanvasText"), ("%LINK%", "#8b5cf6"), ("%SCRIPTS%", scripts)]
+            .reduce(asset("webblock.html")) { $0.replacingOccurrences(of: $1.0, with: $1.1) }
+    }
+
+    /// The model's document behind the policy that keeps it offline. Without the policy nothing is shown. Its scripts are
+    /// marked as the ones that may run, so a `javascript:` address can't: in a frame that would start with a clean window.
+    static func document(_ content: String) -> String {
+        let policy = asset("document.html")
+        let nonce = UUID().uuidString
+        return policy.isEmpty ? "" : policy.replacingOccurrences(of: "%NONCE%", with: nonce)
+            + content.replacingOccurrences(of: "<script(?=[\\s>/])", with: "<script nonce=\(nonce)", options: [.regularExpression, .caseInsensitive])
+    }
+}
+
+/// Blocks every network load of a web view; a second lock beside the page's own policy.
+@MainActor
+enum OfflineRules {
+    private static let json = """
+    [{"trigger": {"url-filter": ".*"}, "action": {"type": "block"}},
+     {"trigger": {"url-filter": "^about:"}, "action": {"type": "ignore-previous-rules"}},
+     {"trigger": {"url-filter": "^data:"}, "action": {"type": "ignore-previous-rules"}},
+     {"trigger": {"url-filter": "^blob:"}, "action": {"type": "ignore-previous-rules"}}]
+    """
+    private static var compiled: WKContentRuleList?
+
+    static func list() async throws -> WKContentRuleList {
+        if let compiled { return compiled }
+        guard let list = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "offline", encodedContentRuleList: json) else {
+            throw CocoaError(.featureUnsupported)
         }
-        return """
-        <!doctype html><html><head><meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        \(scripts)
-        <style>
-        :root { color-scheme: light dark; }
-        html, body { margin: 0; padding: 0; background: transparent; }
-        html { overflow-y: hidden; }
-        /* flow-root keeps children's margins (e.g. .katex-display) inside the measured box. */
-        #content { display: flow-root; }
-        body { font: \(Int(fontSize))px -apple-system, system-ui, sans-serif; line-height: 1.45; color: CanvasText; overflow-x: auto; }
-        #content > :first-child { margin-top: 0; } #content > :last-child { margin-bottom: 0; }
-        a { color: #8b5cf6; }
-        pre, code { font-family: ui-monospace, Menlo, monospace; font-size: 0.9em; }
-        table { border-collapse: collapse; } td, th { border: 1px solid #8884; padding: 4px 8px; }
-        .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
-        .mermaid { text-align: center; }
-        </style></head><body><div id="content"></div>
-        <script>
-        function reportSize() {
-          const h = Math.ceil(document.getElementById('content').getBoundingClientRect().height) + 2;
-          window.webkit.messageHandlers.size.postMessage(h);
-        }
-        new ResizeObserver(reportSize).observe(document.getElementById('content'));
-        // KaTeX's fonts are taller than the body font; measure again once they arrive.
-        if (document.fonts) { document.fonts.ready.then(reportSize); document.fonts.addEventListener('loadingdone', reportSize); }
-        let mermaidReady = false;
-        async function render(text, kind) {
-          const box = document.getElementById('content');
-          if (kind === 'markdown') {
-            // Keep maths away from the Markdown parser, then typeset it.
-            const maths = [];
-            const hold = s => { maths.push(s); return '@@MATH' + (maths.length - 1) + '@@'; };
-            // Inline $…$ is rewritten to the backslash-paren form, so prices like "$5 and $10" are never read as maths.
-            let source = text.replace(/\\$\\$[\\s\\S]+?\\$\\$|\\\\\\[[\\s\\S]+?\\\\\\]|\\\\\\([\\s\\S]+?\\\\\\)/g, hold)
-              .replace(/(?<![\\\\$\\w])\\$(?![\\s\\d])([^$\\n]+?)(?<![\\s\\\\])\\$(?![\\w$])/g, (_, m) => hold('\\\\(' + m + '\\\\)'));
-            let html = window.marked ? marked.parse(source) : source.replace(/</g, '&lt;');
-            html = html.replace(/@@MATH(\\d+)@@/g, (_, i) => maths[i].replace(/&/g, '&amp;').replace(/</g, '&lt;'));
-            box.innerHTML = html;
-            if (window.renderMathInElement) renderMathInElement(box, { delimiters: [
-              { left: '$$', right: '$$', display: true }, { left: '\\\\[', right: '\\\\]', display: true },
-              { left: '\\\\(', right: '\\\\)', display: false }],
-              throwOnError: false });
-          } else if (kind === 'mermaid') {
-            if (!window.mermaid) { box.textContent = text; reportSize(); return; }
-            if (!mermaidReady) {
-              mermaid.initialize({ startOnLoad: false, securityLevel: 'strict',
-                theme: matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'default' });
-              mermaidReady = true;
-            }
-            try {
-              const { svg } = await mermaid.render('diagram' + Date.now(), text);
-              box.innerHTML = '<div class="mermaid">' + svg + '</div>';
-            } catch (e) { box.textContent = 'Diagram error: ' + e.message; }
-          }
-          reportSize();
-        }
-        </script></body></html>
-        """
+        compiled = list
+        return list
+    }
+
+    /// A connection that isn't a page load (WebRTC) passes rules and policy alike, so pages don't get it.
+    static let noPeers = WKUserScript(source: "for (const n of ['RTCPeerConnection', 'webkitRTCPeerConnection', 'WebTransport']) { try { Object.defineProperty(window, n, { value: undefined, configurable: false, writable: false }); } catch (e) {} }",
+                                      injectionTime: .atDocumentStart, forMainFrameOnly: false)
+
+    /// Looking names up ahead and connecting early pass the rules too: send them to a proxy that isn't there.
+    static func store() -> WKWebsiteDataStore {
+        let store = WKWebsiteDataStore.nonPersistent()
+        store.proxyConfigurations = [nowhere()]
+        return store
+    }
+
+    static func nowhere(except hosts: [String] = []) -> ProxyConfiguration {
+        var proxy = ProxyConfiguration(httpCONNECTProxy: .hostPort(host: "127.0.0.1", port: 9))
+        proxy.allowFailover = false
+        proxy.excludedDomains = hosts
+        return proxy
     }
 }
 
@@ -114,15 +109,17 @@ private struct WebBlockView: PlatformViewRepresentable {
     let content: String
     let fontSize: CGFloat
     @Binding var height: CGFloat
+    @Binding var asked: URL?
 
-    func makeCoordinator() -> Coordinator { Coordinator(height: $height) }
+    func makeCoordinator() -> Coordinator { Coordinator(height: $height, asked: $asked) }
 
     private func makeWebView(context: Context) -> WKWebView {
         let configuration = WKWebViewConfiguration()
-        configuration.websiteDataStore = .nonPersistent()
+        configuration.websiteDataStore = OfflineRules.store()
+        configuration.userContentController.addUserScript(OfflineRules.noPeers)
         configuration.userContentController.add(context.coordinator, name: "size")
         if kind == .document {
-            // Report the document's height; scripts in it run, but can't reach the app or other sites' data.
+            // Report the document's height; scripts in it run, but reach neither the app nor the network.
             let script = "new ResizeObserver(() => window.webkit.messageHandlers.size.postMessage(Math.ceil(document.documentElement.scrollHeight))).observe(document.documentElement);"
             configuration.userContentController.addUserScript(WKUserScript(source: script, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         }
@@ -137,6 +134,7 @@ private struct WebBlockView: PlatformViewRepresentable {
         webView.scrollView.backgroundColor = .clear
 #endif
         context.coordinator.webView = webView
+        context.coordinator.lock()
         return webView
     }
 
@@ -154,6 +152,7 @@ private struct WebBlockView: PlatformViewRepresentable {
 
     final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
         @Binding var height: CGFloat
+        @Binding var asked: URL?
         weak var webView: WKWebView?
         private var loaded = false
         private var pageLoaded = false
@@ -161,21 +160,46 @@ private struct WebBlockView: PlatformViewRepresentable {
         private var pending: String?
         private var kind = WebBlockKind.markdown
 
-        init(height: Binding<CGFloat>) { _height = height }
+        /// Nothing loads before the network rules are in place.
+        private var locked = false
+        private var waiting: (() -> Void)?
+        /// Page loads the app started itself; any other is the page's own doing and refused.
+        private var expected = 0
+
+        init(height: Binding<CGFloat>, asked: Binding<URL?>) { _height = height; _asked = asked }
+
+        @MainActor func lock() {
+            Task { @MainActor [weak self] in
+                guard let list = try? await OfflineRules.list(), let self, let webView = self.webView else { return }
+                webView.configuration.userContentController.add(list)
+                self.locked = true
+                self.waiting?()
+                self.waiting = nil
+            }
+        }
+
+        private func load(_ html: String) {
+            expected += 1
+            webView?.loadHTMLString(html, baseURL: nil)
+        }
 
         func show(_ content: String, kind: WebBlockKind, fontSize: CGFloat) {
-            guard content != shown, let webView else { return }
+            guard locked else {
+                waiting = { [weak self] in self?.show(content, kind: kind, fontSize: fontSize) }
+                return
+            }
+            guard content != shown else { return }
             shown = content
             self.kind = kind
             if kind == .document {
                 pageLoaded = false
-                webView.loadHTMLString(content, baseURL: nil)
+                load(WebBlock.document(content))
                 return
             }
             if !loaded {
                 loaded = true
                 pending = content
-                webView.loadHTMLString(WebBlock.page(kind: kind, fontSize: fontSize), baseURL: URL(string: "https://blablador.local/"))
+                load(WebBlock.page(kind: kind, fontSize: fontSize))
             } else if pageLoaded {
                 run(content)
             } else {
@@ -202,16 +226,18 @@ private struct WebBlockView: PlatformViewRepresentable {
             // Only the page itself loads in place; links open in the browser.
             if action.navigationType == .linkActivated, let url = action.request.url {
                 decisionHandler(.cancel)
+                // A script in a document can press its own links, and an address can carry what the document knows.
                 if SafeLinks.allows(url) {
-#if os(macOS)
-                    NSWorkspace.shared.open(url)
-#else
-                    UIApplication.shared.open(url)
-#endif
+                    if kind == .document { asked = url } else { SafeLinks.open(url) }
                 }
                 return
             }
-            decisionHandler(action.targetFrame?.isMainFrame == false || action.navigationType == .other || action.navigationType == .reload ? .allow : .cancel)
+            guard action.request.url?.scheme == "about", let frame = action.targetFrame else { return decisionHandler(.cancel) }
+            if frame.isMainFrame {
+                guard expected > 0 else { return decisionHandler(.cancel) }
+                expected -= 1
+            }
+            decisionHandler(.allow)
         }
 
         func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {

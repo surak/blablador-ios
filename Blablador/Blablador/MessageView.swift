@@ -1519,5 +1519,13 @@ enum SafeLinks {
         ["http", "https", "mailto"].contains(url.scheme?.lowercased() ?? "")
     }
 
+    @MainActor static func open(_ url: URL) {
+#if os(macOS)
+        NSWorkspace.shared.open(url)
+#else
+        UIApplication.shared.open(url)
+#endif
+    }
+
     static let action = OpenURLAction { url in allows(url) ? .systemAction : .discarded }
 }

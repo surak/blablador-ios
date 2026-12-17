@@ -1,1 +1,4 @@
 *.bat whitespace=cr-at-eol
+# Libraries as their authors publish them (scripts/web-assets.py): not ours to reformat.
+shared/web/*.min.js -whitespace linguist-vendored
+shared/web/*.min.css -whitespace linguist-vendored

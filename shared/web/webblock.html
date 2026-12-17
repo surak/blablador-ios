@@ -1,10 +1,15 @@
-<!-- Generated from Blablador/Blablador/RichContent.swift (WebBlock.page); keep the two in sync. -->
 <!doctype html><html><head><meta charset="utf-8">
+<!-- Maths, Markdown and diagrams in a reply, for the Apple and Android apps (WebBlock). Nothing here may reach the network: the
+     apps put the libraries beside this file into the page, and the policy stops everything that isn't in it. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-%NONCE%'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'">
+<meta http-equiv="x-dns-prefetch-control" content="off">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-%SCRIPTS%
 <style>
 :root { color-scheme: %SCHEME%; }
 html, body { margin: 0; padding: 0; background: transparent; }
+html { overflow-y: hidden; }
+/* flow-root keeps children's margins (e.g. .katex-display) inside the measured box. */
+#content { display: flow-root; }
 body { font: %FONT%px -apple-system, system-ui, sans-serif; line-height: 1.45; color: %COLOR%; overflow-x: auto; }
 #content > :first-child { margin-top: 0; } #content > :last-child { margin-bottom: 0; }
 a { color: %LINK%; }
@@ -13,13 +18,21 @@ table { border-collapse: collapse; } td, th { border: 1px solid #8884; padding: 
 .katex-display { overflow-x: auto; overflow-y: hidden; padding: 4px 0; }
 .mermaid { text-align: center; }
 </style></head><body><div id="content"></div>
-<script>
+%SCRIPTS%
+<script nonce="%NONCE%">
 function reportSize() {
   const h = Math.ceil(document.getElementById('content').getBoundingClientRect().height) + 2;
-  Bridge.size(h);
+  if (window.webkit && webkit.messageHandlers) webkit.messageHandlers.size.postMessage(h);
+  else if (window.Bridge) Bridge.size(h);
 }
 new ResizeObserver(reportSize).observe(document.getElementById('content'));
+// KaTeX's fonts are taller than the body font; measure again once they are ready.
+if (document.fonts) { document.fonts.ready.then(reportSize); document.fonts.addEventListener('loadingdone', reportSize); }
 let mermaidReady = false;
+const dark = '%SCHEME%' === 'dark' || ('%SCHEME%' !== 'light' && matchMedia('(prefers-color-scheme: dark)').matches);
+const escaped = s => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+// A reply may hold HTML of any kind: only what shows text stays.
+const clean = html => DOMPurify.sanitize(html, { FORBID_TAGS: ['style', 'form', 'button', 'textarea', 'select'], FORBID_ATTR: ['id', 'name'] });
 async function render(text, kind) {
   const box = document.getElementById('content');
   if (kind === 'markdown') {
@@ -27,20 +40,16 @@ async function render(text, kind) {
     const maths = [];
     const hold = s => { maths.push(s); return '@@MATH' + (maths.length - 1) + '@@'; };
     // Inline $…$ is rewritten to the backslash-paren form, so prices like "$5 and $10" are never read as maths.
-    let source = text.replace(/\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)/g, hold)
+    const source = text.replace(/\$\$[\s\S]+?\$\$|\\\[[\s\S]+?\\\]|\\\([\s\S]+?\\\)/g, hold)
       .replace(/(?<![\\$\w])\$(?![\s\d])([^$\n]+?)(?<![\s\\])\$(?![\w$])/g, (_, m) => hold('\\(' + m + '\\)'));
-    let html = window.marked ? marked.parse(source) : source.replace(/</g, '&lt;');
-    html = html.replace(/@@MATH(\d+)@@/g, (_, i) => maths[i].replace(/&/g, '&amp;').replace(/</g, '&lt;'));
-    box.innerHTML = html;
-    if (window.renderMathInElement) renderMathInElement(box, { delimiters: [
+    box.innerHTML = clean(marked.parse(source).replace(/@@MATH(\d+)@@/g, (whole, i) => i in maths ? escaped(maths[i]) : whole));
+    renderMathInElement(box, { delimiters: [
       { left: '$$', right: '$$', display: true }, { left: '\\[', right: '\\]', display: true },
       { left: '\\(', right: '\\)', display: false }],
       throwOnError: false });
   } else if (kind === 'mermaid') {
-    if (!window.mermaid) { box.textContent = text; reportSize(); return; }
     if (!mermaidReady) {
-      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict',
-        theme: %DARK% ? 'dark' : 'default' });
+      mermaid.initialize({ startOnLoad: false, securityLevel: 'strict', theme: dark ? 'dark' : 'default' });
       mermaidReady = true;
     }
     try {

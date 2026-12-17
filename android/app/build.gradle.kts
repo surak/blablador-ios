@@ -7,6 +7,8 @@ plugins {
 android {
     // Built-in skills, the same files bla reads (shared/skills/<name>/SKILL.md), as assets skills/<name>/SKILL.md.
     sourceSets["main"].assets.srcDir("../../shared/skills-assets")
+    // The previews' page and libraries, the same files the Apple apps use.
+    sourceSets["main"].assets.srcDir("../../shared/web")
     namespace = "de.fz_juelich.blablador"
     compileSdk { version = release(37) { minorApiLevel = 1 } }
 
@@ -56,6 +58,7 @@ dependencies {
 
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("androidx.activity:activity-compose:1.9.3")
+    implementation("androidx.webkit:webkit:1.14.0")
     implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")
     implementation("androidx.lifecycle:lifecycle-runtime-compose:2.8.7")
     implementation("androidx.security:security-crypto:1.1.0")
@@ -67,6 +70,9 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")
+    androidTestImplementation(composeBom)
+    androidTestImplementation("androidx.compose.ui:ui-test-junit4")
+    debugImplementation("androidx.compose.ui:ui-test-manifest")
     testImplementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
     testImplementation("com.squareup.okhttp3:mockwebserver:4.12.0")
     implementation("io.coil-kt:coil-compose:2.7.0")

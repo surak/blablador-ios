@@ -7,12 +7,18 @@ import android.os.Looper
 import android.util.Base64
 import android.webkit.JavascriptInterface
 import android.webkit.WebSettings
+import android.webkit.WebResourceRequest
 import android.webkit.WebView
+import android.webkit.WebViewClient
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import java.util.UUID
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.buildJsonObject
@@ -33,17 +39,13 @@ class PythonRunner(context: Context) {
                       val files: List<Pair<String, ByteArray>> = emptyList())
 
     companion object {
-        /** 0.29: 0.26 and 0.27 hang forever in WebKit on a dashed matplotlib line; kept the same as the Mac and iPhone. */
-        const val PYODIDE_URL = "https://cdn.jsdelivr.net/pyodide/v0.29.0/full/"
         /** Longest run, including the first download of Pyodide and packages. */
         const val TIMEOUT_MS = 600_000L
 
-        const val SYSTEM_PROMPT = "You can run Python with run_python for calculations, data analysis and plots; use it instead of computing by hand. Files the user attached are in /data: data files (CSV, Excel, JSON…) as they are, PDFs and other documents as .txt text. Figures you create with matplotlib are shown to the user automatically, so don't save them to files or include image links. Documents you save (PowerPoint, Word, Excel, PDF, CSV…) in the current folder or /out are given to the user as attachments, so say their name rather than a path; files stay in the folder for later runs in this session but variables don't; python-pptx, python-docx, openpyxl and xlsxwriter are installed when imported. There is no internet access from the code except sites that allow it."
+        const val SYSTEM_PROMPT = "You can run Python with run_python for calculations, data analysis and plots; use it instead of computing by hand. Files the user attached are in /data: data files (CSV, Excel, JSON…) as they are, PDFs and other documents as .txt text. Figures you create with matplotlib are shown to the user automatically, so don't save them to files or include image links. Documents you save (PowerPoint, Word, Excel, PDF, CSV…) in the current folder or /out are given to the user as attachments, so say their name rather than a path; files stay in the folder for later runs in this session but variables don't; python-pptx, python-docx, openpyxl and xlsxwriter are installed when imported. The code has no internet access, except to install packages with micropip."
 
         private val PAGE = """
-<!doctype html><html><head><meta charset="utf-8">
-<script src="${PYODIDE_URL}pyodide.js"></script>
-</head><body><script>
+<body><script nonce="%NONCE%">
 let pyodideReady = null;
 const handedBack = {};
 // python-pptx adds a notes master for speaker notes but never lists it in presentation.xml; PowerPoint shrugs,
@@ -117,7 +119,7 @@ def _blablador_fix_xlsx(path):
 `;
 function boot() {
   if (!pyodideReady) {
-    pyodideReady = loadPyodide({ indexURL: '${PYODIDE_URL}' }).then(py => {
+    pyodideReady = loadPyodide({ indexURL: pyodideURL }).then(py => {
       py.runPython(xlsxFix);
       py.runPython("import os, warnings; os.environ['MPLBACKEND'] = 'AGG'; warnings.filterwarnings('ignore', message='The NumPy module was reloaded')");
       return py;
@@ -167,10 +169,7 @@ async function runPython(code, files) {
     if (/^\s*(from|import)\s+pptx\b/m.test(code)) wanted.push('python-pptx');
     if (/^\s*(from|import)\s+docx\b/m.test(code)) wanted.push('python-docx');
     if (/^\s*(from|import)\s+xlsxwriter\b/m.test(code)) wanted.push('xlsxwriter');
-    if (wanted.length) {
-      await py.loadPackage('micropip', { messageCallback: () => {} });
-      await py.pyimport('micropip').install(py.toPy(wanted));
-    }
+    if (wanted.length) await installOffice(py, wanted);
     out = ''; // installing prints "Loading …" lines that aren't the code's output
     if (wanted.includes('python-pptx')) py.runPython(pptxFix);
     const value = await py.runPythonAsync(code, { globals });
@@ -267,7 +266,9 @@ boot();
         )))
         withContext(Dispatchers.Main) {
             // Waits for the page to load: the script runs once pyodide.js and start() exist.
-            webView().evaluateJavascript("(function wait(){ if (typeof start === 'function') { const a = $args; start($id, a[0], a[1]); } else setTimeout(wait, 100); })();", null)
+            val view = webView()
+            withTimeoutOrNull(TIMEOUT_MS) { pageLoaded.await() }
+            if (webView === view) view.evaluateJavascript("(function wait(){ if (typeof start === 'function') { const a = $args; start($id, a[0], a[1]); } else setTimeout(wait, 100); })();", null)
         }
         val json = try {
             withTimeout(TIMEOUT_MS) { answer.await() }
@@ -311,9 +312,21 @@ boot();
             mixedContentMode = WebSettings.MIXED_CONTENT_NEVER_ALLOW
         }
         view.addJavascriptInterface(Bridge(), "Bridge")
-        view.loadDataWithBaseURL("https://blablador.local/", PAGE, "text/html", "utf-8", null)
+        val finished = CompletableDeferred<Unit>()
+        pageLoaded = finished
+        // Only the page itself loads: an address the code goes to could carry what it knows.
+        view.webViewClient = object : WebViewClient() {
+            override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+            override fun onPageFinished(view: WebView, url: String?) { finished.complete(Unit) }
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) WebViewCompat.addDocumentStartJavaScript(view, WebViewNetwork.NO_PEERS, setOf("*"))
+        val head = appContext.assets.open("python-head.html").use { it.readBytes().decodeToString() }
+        val page = (head + PAGE).replace("%NONCE%", UUID.randomUUID().toString())
         webView = view
+        WebViewNetwork.limit { if (webView === view) view.loadDataWithBaseURL("https://blablador.local/", page, "text/html", "utf-8", null) }
     }
+
+    private var pageLoaded = CompletableDeferred<Unit>()
 
     private fun reset() {
         webView?.destroy()

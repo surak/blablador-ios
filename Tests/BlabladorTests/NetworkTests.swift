@@ -181,6 +181,7 @@ final class StreamTests: XCTestCase {
 final class PythonTests: XCTestCase {
     func testPlotOutputAndErrors() async throws {
         try XCTSkipUnless(ProcessInfo.processInfo.environment["BLABLADOR_NETWORK_TESTS"] == "1", "set BLABLADOR_NETWORK_TESTS=1")
+        WebBlock.assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("shared/web")
         let result = try await PythonRunner.shared.run("""
         import matplotlib.pyplot as plt
         plt.plot([1, 2, 3], [1, 4, 9])
@@ -271,6 +272,23 @@ final class PythonTests: XCTestCase {
         let next = try await PythonRunner.shared.run("1")
         XCTAssertTrue(next.files.isEmpty)
 
+        // Packages of the model's choice install, and nothing else is reached.
+        let pip = try await PythonRunner.shared.run("import micropip\nawait micropip.install('cowsay')\nimport cowsay\ncowsay.__name__")
+        XCTAssertNil(pip.error)
+        let out = try await PythonRunner.shared.run("""
+        from js import fetch
+        import js
+        said = []
+        for url in ['https://example.org/?q=secret', 'https://cdn.jsdelivr.net/npm/marked@12.0.2/package.json']:
+            try:
+                await fetch(url)
+                said.append('reached')
+            except BaseException as e:
+                said.append('refused')
+        js.eval("location.href = 'https://example.org/?q=secret'")
+        ' '.join(said) + ' ' + str(js.eval("typeof RTCPeerConnection"))
+        """)
+        XCTAssertEqual(out.value, "refused refused undefined")
         let failing = try await PythonRunner.shared.run("1 / 0")
         XCTAssertTrue(failing.error?.contains("ZeroDivisionError") == true)
 

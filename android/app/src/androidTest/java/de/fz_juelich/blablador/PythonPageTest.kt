@@ -1,0 +1,42 @@
+package de.fz_juelich.blablador
+
+import androidx.test.ext.junit.runners.AndroidJUnit4
+import androidx.test.platform.app.InstrumentationRegistry
+import de.fz_juelich.blablador.data.PythonRunner
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Test
+import org.junit.runner.RunWith
+
+/** Downloads Pyodide, so it only runs when asked: -Pandroid.testInstrumentationRunnerArguments.live=1 */
+@RunWith(AndroidJUnit4::class)
+class PythonPageTest {
+    @Test fun pythonLoadsItsPackagesAndNothingElse() = runBlocking {
+        assumeTrue(InstrumentationRegistry.getArguments().getString("live") == "1")
+        val python = PythonRunner(InstrumentationRegistry.getInstrumentation().targetContext)
+        val office = python.run("from pptx import Presentation\nfrom docx import Document\nimport openpyxl\np = Presentation(); p.save('a.pptx')\nd = Document(); d.save('a.docx')\nw = openpyxl.Workbook(); w.save('a.xlsx')\n6*7")
+        assertNull(office.error)
+        assertEquals("42", office.value)
+        assertEquals(setOf("a.pptx", "a.docx", "a.xlsx"), office.files.map { it.first }.toSet())
+        val pip = python.run("import micropip\nawait micropip.install('cowsay')\nimport cowsay\ncowsay.__name__")
+        assertNull(pip.error)
+        val out = python.run("""
+            from js import fetch
+            import js
+            said = []
+            for url in ['https://example.org/?q=secret', 'https://cdn.jsdelivr.net/npm/marked@12.0.2/package.json']:
+                try:
+                    await fetch(url)
+                    said.append('reached')
+                except BaseException as e:
+                    said.append('refused')
+            js.eval("location.href = 'https://example.org/?q=secret'")
+            ' '.join(said) + ' ' + str(js.eval("typeof RTCPeerConnection"))
+        """.trimIndent())
+        assertEquals("refused refused undefined", out.value)
+        assertTrue(python.run("1").value == "1")
+    }
+}
