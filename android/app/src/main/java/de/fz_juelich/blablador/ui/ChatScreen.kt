@@ -259,7 +259,7 @@ fun ChatScreen(vm: ChatViewModel) {
     }
 
     // Shares, files opened with Blablador, blablador:// links and shortcuts: one new chat each, never sent by
-    // itself (except blablador://ask, which is a question to send).
+    // itself; links lock memory changes in the new chat as their text came from outside the app.
     var addingMemory by remember { mutableStateOf(false) }
 
     // What's new: once after an update, over the chat.
@@ -291,14 +291,10 @@ fun ChatScreen(vm: ChatViewModel) {
     }
     LaunchedEffect(vm.incoming) {
         when (val incoming = vm.claimIncoming()) {
-            is Incoming.Ask -> {
-                if (vm.apiKey.isNotEmpty()) pages.clear()
-                vm.newChat()
-                vm.send(incoming.question)
-            }
             is Incoming.Share -> {
                 if (vm.apiKey.isNotEmpty()) pages.clear()
                 vm.newChat()
+                if (incoming.locked) vm.lockNewChat()
                 draft = incoming.text
                 attachments.clear()
                 documents.clear()
