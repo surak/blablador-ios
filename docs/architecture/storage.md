@@ -140,7 +140,9 @@ parent's transcript.
 
 The [CLI memory plugin](../../cli/src/plugins/memory.rs) uses the native app on Mac when it is the `bla` built
 into that app. It then calls `Blablador --memory` to list, add, update, remove or forget facts. A `bla` from
-`install.sh` or cargo keeps its own memory, as on Linux and Windows.
+`install.sh` or cargo reads the desktop store instead. On a Mac with the native app, that store is in
+`~/Library/Application Support/de.fz-juelich.bla`. The default desktop folder `de.fz-juelich.Blablador` is the
+native app's own folder on a disk that ignores case.
 [MemoryCommand](../../Blablador/Blablador/Memory.swift) runs in the app process that can read the encryption
 key. Otherwise the CLI reads the Rust desktop store's encrypted `memories.json`, including on a Mac without
 the native app. The CLI snapshots facts for the session prompt. A new `BLA_HOME` alone does **not**

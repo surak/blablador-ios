@@ -47,7 +47,11 @@ impl Store {
             }
         }
         let dir = std::env::var_os("BLABLADOR_DATA_DIR").map(PathBuf::from).unwrap_or_else(|| {
-            directories::ProjectDirs::from("de", "fz-juelich", "Blablador").map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from(".blablador"))
+            // The Mac app's folder is ~/Library/Application Support/de.fz-juelich.blablador, the same folder as
+            // the desktop app's de.fz-juelich.Blablador on a disk that ignores case, with files in another format.
+            // So a bla from elsewhere on a Mac with the app keeps its memory in a folder of its own.
+            let application = if cfg!(target_os = "macos") && mac_app_installed() { "bla" } else { "Blablador" };
+            directories::ProjectDirs::from("de", "fz-juelich", application).map(|d| d.data_dir().to_path_buf()).unwrap_or_else(|| PathBuf::from(".blablador"))
         });
         Store::Files { dir, keyring: std::env::var_os("BLABLADOR_NO_KEYRING").is_none() }
     }
@@ -55,6 +59,7 @@ impl Store {
     pub fn place(&self) -> String {
         match self {
             Store::App(app) => format!("the Blablador app's memory ({})", app.display()),
+            Store::Files { dir, .. } if dir.ends_with("de.fz-juelich.bla") => format!("bla's own memory ({})", dir.join("memories.json").display()),
             Store::Files { dir, .. } => format!("the Blablador desktop app's memory ({})", dir.join("memories.json").display()),
         }
     }
@@ -204,6 +209,12 @@ pub fn mac_app() -> Option<PathBuf> {
     let me = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok())?;
     let bundled = me.parent()?.parent()?.join("MacOS").join("Blablador");
     (me.parent()?.file_name()? == "Resources" && bundled.is_file()).then_some(bundled)
+}
+
+/// Whether the Mac app is installed, even when this bla isn't the one inside it.
+fn mac_app_installed() -> bool {
+    let home = crate::util::home().join("Applications/Blablador.app/Contents/MacOS/Blablador");
+    [PathBuf::from("/Applications/Blablador.app/Contents/MacOS/Blablador"), home].iter().any(|p| p.is_file())
 }
 
 fn run_app(app: &Path, args: &[&str]) -> Result<String, String> {
