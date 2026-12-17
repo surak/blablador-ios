@@ -67,6 +67,12 @@ fn ask() -> Vec<u8> {
         return got;
     }
     let was_raw = terminal::is_raw_mode_enabled().unwrap_or(false);
+    // Outside a chat there is no input box to put type-ahead in, so what is already waiting stays for whoever reads
+    // next. A key pressed in the few milliseconds of the question is dropped: it must not answer a later approval unseen.
+    let now = Timespec { tv_sec: 0, tv_nsec: 0 };
+    if !was_raw && !matches!(poll(&mut [PollFd::new(&stdin, PollFlags::IN)], Some(&now)), Ok(0)) {
+        return got;
+    }
     if !was_raw && terminal::enable_raw_mode().is_err() {
         return got;
     }
@@ -87,6 +93,10 @@ fn ask() -> Vec<u8> {
     }
     if !was_raw {
         let _ = terminal::disable_raw_mode();
+        // Raw mode turned Ctrl-C into a plain byte; it still means stop.
+        if got.contains(&3) {
+            let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::INT);
+        }
     }
     got
 }
