@@ -9,22 +9,26 @@ It is the Android counterpart of [blablador-ios](https://github.com/surak/blabla
 ## Installing the APK
 Download `Blablador-<version>-android.apk` from the
 [releases](https://github.com/surak/blablador-ios/releases), open it on the phone and allow installing from that
-source. It is signed with a development key, so installing a later build from another source may require
-uninstalling first.
+source. Releases from 3.24.1 on are signed with the project's release key; earlier ones used a development key.
+A phone with an earlier release updates without reinstalling: the new APK carries a signed record that hands the
+app over from the old key to the new one, and from then on the phone refuses APKs signed with the old key only.
+On Android 8 the APK is still checked against the old key.
 
 ### Verifying the APK
 
-Every release is signed with the same certificate. Before installing, you can check that an APK came from this
+Every release from 3.24.1 on is signed with this certificate. Before installing, you can check that an APK came from this
 project with [AppVerifier](https://github.com/soupslurpr/AppVerifier) or with `apksigner verify --print-certs`
 from the Android SDK build tools. You should see:
 
 <!-- signing-certificate: `make apk-release` checks this against the signed APK -->
 ```
 de.fz_juelich.blablador
-5D:1A:A0:C7:A7:9B:10:67:90:1F:BC:9D:1E:58:EA:28:04:6C:66:A3:23:78:56:F0:86:F2:1D:0B:54:08:6C:9E
+85:1E:41:ED:78:B1:C7:F9:5E:F5:5C:48:F1:10:09:11:C5:00:E7:28:F0:3A:78:7C:03:99:19:44:D9:BA:F7:49
 ```
 
-If the fingerprint differs, don't install the APK.
+If the fingerprint differs, don't install the APK. Releases up to 3.24.0 show
+`5D:1A:A0:C7:A7:9B:10:67:90:1F:BC:9D:1E:58:EA:28:04:6C:66:A3:23:78:56:F0:86:F2:1D:0B:54:08:6C:9E`, the
+old key, which also appears as the first signer in [the rotation record](signing/lineage).
 
 ## Requirements
 
@@ -101,7 +105,7 @@ echo "sdk.dir=$ANDROID_HOME" > local.properties
 ./gradlew assembleDebug        # app/build/outputs/apk/debug/app-debug.apk
 ./gradlew installDebug         # onto a connected device or emulator
 ./gradlew testDebugUnitTest    # unit tests (skills, memory, chat search, web pages, maths, history, MCP, streaming)
-./gradlew assembleRelease      # app/build/outputs/apk/release/app-release.apk (signed with the debug key)
+./gradlew assembleRelease      # app/build/outputs/apk/release/app-release-unsigned.apk; `make apk-release` signs it
 ```
 
 ## Project structure

@@ -55,7 +55,7 @@ comma       := ,
         run run-mac sim install-sim uninstall-sim log-sim deploy \
         phone install-phone uninstall-phone devices \
         lint test test-app test-android test-cli test-desktop test-all \
-        apk android release release-mac release-app apk-release apk-cert-check dmg zip \
+        apk android release release-mac release-app apk-release apk-sign apk-cert-check dmg zip \
         clean clean-mac clean-sim clean-device clean-xcode distclean
 
 .DEFAULT_GOAL := help
@@ -337,9 +337,25 @@ apk-release:
 	$(call guard,dist/Blablador-$(VERSION)-android.apk)
 	mkdir -p dist
 	cd android && ./gradlew :app:assembleRelease
-	cp android/app/build/outputs/apk/release/app-release.apk dist/Blablador-$(VERSION)-android.apk
+	@$(MAKE) --no-print-directory apk-sign IN=android/app/build/outputs/apk/release/app-release-unsigned.apk OUT=dist/Blablador-$(VERSION)-android.apk
 	@$(MAKE) --no-print-directory apk-cert-check APK=dist/Blablador-$(VERSION)-android.apk
 	@cd dist && shasum -a 256 Blablador-$(VERSION)-android.apk
+
+# Signs with the release key (Android 9 and later, through the rotation in android/signing/lineage) and with the
+# old debug key the first releases used (Android 8, and the proof for the rotation). The release key's password is
+# in the login Keychain as blablador-android-release. Neither key goes to CI.
+ANDROID_RELEASE_KS ?= $(HOME)/.config/blablador/android-release.jks
+ANDROID_OLD_KS     ?= $(HOME)/.android/debug.keystore
+apk-sign:
+	@test -n "$(APKSIGNER)" || { echo "apksigner not found; set APKSIGNER or ANDROID_HOME" >&2; exit 1; }
+	@test -f "$(ANDROID_RELEASE_KS)" || { echo "No release key at $(ANDROID_RELEASE_KS)" >&2; exit 1; }
+	@test -f "$(ANDROID_OLD_KS)" || { echo "No old signing key at $(ANDROID_OLD_KS)" >&2; exit 1; }
+	"$(dir $(APKSIGNER))zipalign" -p -f 4 "$(IN)" "$(OUT).aligned"
+	@BLA_KS_PASS=$$(security find-generic-password -a "$$USER" -s blablador-android-release -w) && export BLA_KS_PASS && \
+	"$(APKSIGNER)" sign --in "$(OUT).aligned" --out "$(OUT)" --lineage android/signing/lineage --rotation-min-sdk-version 28 \
+		--ks "$(ANDROID_OLD_KS)" --ks-pass pass:android --ks-key-alias androiddebugkey \
+		--next-signer --ks "$(ANDROID_RELEASE_KS)" --ks-pass env:BLA_KS_PASS --ks-key-alias release
+	@rm -f "$(OUT).aligned" "$(OUT).idsig"
 
 # The signing certificate published in android/README.md must be the one the APK is signed with.
 APKSIGNER ?= $(lastword $(sort $(wildcard $(or $(ANDROID_HOME),$(HOME)/Library/Android/sdk)/build-tools/*/apksigner)))

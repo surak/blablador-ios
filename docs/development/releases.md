@@ -34,8 +34,17 @@ tagline from the release name for their banners. Check [Swift](../../Tests/Blabl
   environment if necessary.
 - The release build verifies the app signature. Preserve the exact names `Blablador-<version>-macOS.dmg`,
   `Blablador-<version>-macOS.zip`, `Blablador-<version>-android.apk` and `SHA256SUMS.txt`. The Makefile prints
-  checksums. Ensure the manifest contains the matching entries before publishing. The Android release build
-  currently uses the Gradle debug signing configuration.
+  checksums. Ensure the manifest contains the matching entries before publishing.
+- Gradle builds the Android release unsigned. `make apk-sign` signs it with `apksigner` using two keys:
+  - the release key `~/.config/blablador/android-release.jks` (password in the login Keychain as
+    `blablador-android-release`) for Android 9 and later;
+  - the old debug key `~/.android/debug.keystore` for Android 8 and as the first signer in
+    [the rotation record](../../android/signing/lineage).
+
+  The record keeps the old key from signing updates once a phone has the new one, but lets it carry over the
+  installed data and the app's own permissions. `make apk-cert-check` compares the release key with
+  [android/README.md](../../android/README.md). Both keys stay on the release Mac. Back them up offline,
+  together with the Keychain password: a lost release key means every user has to reinstall.
 - Publish a new version for changed bytes. The local overwrite guard helps protect existing installers.
   [AppUpdater](../../Blablador/Blablador/AppUpdater.swift) verifies the Mac zip by exact asset name and
   checksum line, bundle ID, newer version and matching Apple developer team. On iOS the app links to the

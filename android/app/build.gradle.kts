@@ -25,7 +25,7 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            // Built unsigned: `make apk-release` signs it with the release key and its rotation from the old debug key.
         }
     }
 
