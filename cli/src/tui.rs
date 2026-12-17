@@ -1083,7 +1083,7 @@ impl Screen {
         if let Some(dir) = self.history_file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = std::fs::write(&self.history_file, text);
+        let _ = crate::util::write_private(&self.history_file, text);
         Some(line)
     }
 

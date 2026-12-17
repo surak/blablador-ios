@@ -573,12 +573,29 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
     let _ = stream.pause();
 }
 
-/// One line in ~/.bla/voice.log for every turn heard and every sentence said, so a turn that went
-/// wrong can be looked at afterwards (what Whisper wrote, whether bla was speaking, what was done).
+/// The most voice.log grows to before it starts again, the previous one kept as voice.log.1.
+const VOICE_LOG_LIMIT: u64 = 1024 * 1024;
+
+/// With BLA_VOICE_LOG=1, one line in ~/.bla/voice.log for every turn heard and every sentence said, so a turn that
+/// went wrong can be looked at afterwards (what Whisper wrote, whether bla was speaking, what was done). Off by
+/// default: it is a transcript of what was said in the room.
 fn log(line: &str) {
+    if std::env::var_os("BLA_VOICE_LOG").is_none_or(|v| v != "1") {
+        return;
+    }
+    write_log(&crate::util::bla_home().join("voice.log"), line);
+}
+
+fn write_log(path: &std::path::Path, line: &str) {
     use std::io::Write;
-    let path = crate::util::bla_home().join("voice.log");
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > VOICE_LOG_LIMIT) {
+        let _ = std::fs::rename(path, path.with_extension("log.1"));
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    if let Ok(mut f) = options.open(path) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let _ = writeln!(f, "{now} {line}");
     }
@@ -1300,4 +1317,27 @@ pub fn iso639_1(language: &str) -> String {
         other => other,
     };
     code.chars().take(3).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_voice_log_starts_again_past_its_limit() {
+        let dir = std::env::temp_dir().join(format!("bla-voice-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("voice.log");
+        std::fs::write(&path, vec![b'x'; VOICE_LOG_LIMIT as usize + 1]).unwrap();
+        write_log(&path, "heard: hello");
+        let kept = std::fs::read_to_string(&path).unwrap();
+        assert!(kept.ends_with(" heard: hello\n") && kept.len() < 100, "{kept}");
+        assert_eq!(std::fs::metadata(dir.join("voice.log.1")).unwrap().len(), VOICE_LOG_LIMIT + 1);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

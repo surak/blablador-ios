@@ -55,6 +55,52 @@ pub fn bla_home() -> PathBuf {
     std::env::var_os("BLA_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".bla"))
 }
 
+/// Makes ~/.bla (or BLA_HOME) a folder only this user can open. Everything bla keeps is in it — sessions with every
+/// tool result, the prompt history, memories, logs — so its mode alone keeps other users of the computer out, also
+/// of files written before with default permissions. Only group and other bits are taken away. Windows home
+/// folders are private already.
+pub fn secure_home() {
+    let home = bla_home();
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    if builder.create(&home).is_err() {
+        return;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Changing a folder somebody else owns fails, and is left at that.
+        if let Ok(meta) = std::fs::metadata(&home) {
+            let mode = meta.permissions().mode();
+            if mode & 0o077 != 0 {
+                let _ = std::fs::set_permissions(&home, std::fs::Permissions::from_mode(mode & 0o700));
+            }
+        }
+    }
+}
+
+/// Writes a file only this user can read (on Unix; Windows keeps a user's files to them).
+pub fn write_private(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // A file that was there before keeps its old mode through open, so it is set as well.
+        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+    }
+    file.write_all(contents.as_ref())
+}
+
 /// One home for the whole test run: tests run in parallel, so they must not change the environment.
 #[cfg(test)]
 pub fn test_home() -> PathBuf {
@@ -487,6 +533,25 @@ impl Style {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn bla_home_and_private_files_are_for_this_user_only() {
+        use std::os::unix::fs::PermissionsExt;
+        let home = bla_home();
+        std::fs::create_dir_all(&home).unwrap();
+        std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+        secure_home();
+        assert_eq!(std::fs::metadata(&home).unwrap().permissions().mode() & 0o777, 0o700);
+
+        let file = home.join(format!("private-{}", random_hex(6)));
+        std::fs::write(&file, "old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_private(&file, "new").unwrap();
+        assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "new");
+        let _ = std::fs::remove_file(file);
+    }
+
     use super::*;
 
     #[test]

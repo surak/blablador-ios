@@ -55,7 +55,7 @@ The [command map](../../docs/commands.md) shows which spellings work in graphica
 
 | To… | Use |
 | --- | --- |
-| Start fresh or return to a conversation | `/new`, `/resume` (a picker, or `/resume ID`); `bla sessions` prints the list for scripts |
+| Start fresh or return to a conversation | `/new`, `/resume` (a picker, or `/resume ID`); `bla sessions` prints the list for scripts, `bla sessions --delete ID…` or `--delete-all` removes saved sessions |
 | Name the session | `/rename NAME`, or `/rename --reset` for the automatic title |
 | See where the session stands | `/status` (session ID, agent ID, model, context and permissions, and on Blablador's own endpoint the account's group, such as internal or external, which sets each model's requests a minute), `/context` (how full the window is) |
 | See or change settings | `/config` — each setting and which file it came from; `/autocompact` opens the window size directly |

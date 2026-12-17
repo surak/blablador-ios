@@ -122,9 +122,14 @@ Other safeguards:
   `*.key`…), bla's and the apps' own (`~/.bla/.apikey`, `telegram.json`, `mcp.json`, the desktop's `.apiKey` and
   `.storageKey`) and shell history, which holds every key ever typed at a prompt. A symlink is judged by where it
   leads, not by its name.
-- **Private files:** sessions, `telegram.json`, `mcp.json` and the key file are created `0600`, readable only by
-  you, and an existing file is narrowed before it is written to (no effect on Windows, where the file inherits
-  your profile's permissions).
+- **Private files:** `~/.bla` (or `BLA_HOME`) is narrowed to `0700` at every start, so nothing in it is readable
+  by other users, whatever its own mode. Sessions, the prompt history, `voice.log`, `telegram.json`, `mcp.json`
+  and the key file are created `0600`, and an existing file is narrowed before it is written to (no effect on
+  Windows, where the files inherit your profile's permissions). Sessions are plain JSON lines, not encrypted:
+  `bla sessions --delete ID…` or `--delete-all` removes them.
+- **Voice log:** with `BLA_VOICE_LOG=1`, `/voice` writes what was heard and said to `~/.bla/voice.log`, for
+  looking into a turn that went wrong. It is off by default and starts again after 1 MB, keeping the previous
+  one as `voice.log.1`.
 
 ## Settings and trust
 

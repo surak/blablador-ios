@@ -194,6 +194,8 @@ fn main() {
     let mut argv: Vec<String> = argv.into_iter().filter(|a| a != "--cli").collect();
     let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     let cwd = cwd.canonicalize().unwrap_or(cwd);
+    // Sessions, history and memories live in ~/.bla: only this user may open it.
+    util::secure_home();
 
     // `bla update` and its `--check`, with a word after it for the one that only looks.
     if argv.first().is_some_and(|a| a == "update")
@@ -286,6 +288,11 @@ fn main() {
             fail(&e);
         }
         return;
+    }
+
+    // `bla sessions --delete ID…` and `--delete-all`: a session holds every message and tool result, so it can go.
+    if argv.first().is_some_and(|a| a == "sessions") && argv.len() > 1 {
+        return delete_sessions(&argv[1..]);
     }
 
     if argv.len() == 1 {
@@ -768,6 +775,51 @@ fn ago(t: std::time::SystemTime) -> String {
         60..=3599 => format!("{} min ago", s / 60),
         3600..=86_399 => format!("{} h ago", s / 3600),
         _ => format!("{} days ago", s / 86_400),
+    }
+}
+
+const SESSIONS_USAGE: &str = "usage: bla sessions [--delete ID… | --delete-all [--yes]]";
+
+fn delete_sessions(args: &[String]) {
+    match args.first().map(String::as_str) {
+        Some("--delete") if args.len() > 1 => {
+            for id in &args[1..] {
+                match session::delete(id) {
+                    Ok(()) => println!("Deleted {id}."),
+                    Err(e) => fail(&format!("{id}: {e}")),
+                }
+            }
+        }
+        Some("--delete-all") if args.len() <= 2 && args.get(1).is_none_or(|a| a == "--yes") => {
+            let all = Session::list();
+            if all.is_empty() {
+                println!("There are no saved sessions.");
+                return;
+            }
+            if args.get(1).is_none() {
+                use std::io::{IsTerminal, Write};
+                if !std::io::stdin().is_terminal() {
+                    fail("Deleting every session needs --yes when nobody can be asked.");
+                }
+                print!("Delete all {} saved sessions? There is no undo. [y/N] ", all.len());
+                let _ = std::io::stdout().flush();
+                let mut answer = String::new();
+                let _ = std::io::stdin().read_line(&mut answer);
+                if !matches!(answer.trim().to_lowercase().as_str(), "y" | "yes") {
+                    println!("Nothing was deleted.");
+                    return;
+                }
+            }
+            let mut failed = 0;
+            for s in &all {
+                if let Err(e) = session::delete(&s.id) {
+                    eprintln!("{}: {e}", s.id);
+                    failed += 1;
+                }
+            }
+            println!("Deleted {} of {} sessions.", all.len() - failed, all.len());
+        }
+        _ => fail(SESSIONS_USAGE),
     }
 }
 
