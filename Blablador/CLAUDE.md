@@ -19,6 +19,10 @@ an owned store and derive control state with modifiers like `.disabled(!store.ca
 - Keep platform APIs behind the appropriate OS and availability guards. Check both the app and share extension
   when changing [ShareInbox.swift](Blablador/ShareInbox.swift), App Groups, entitlements or usage
   descriptions.
+- The Mac app and its extension run with the hardened runtime. A new device, Apple Events or personal-data
+  feature on the Mac needs its entitlement in
+  [Blablador-macOS.entitlements](Blablador/Blablador-macOS.entitlements) as well as its usage description, or
+  macOS denies it without asking. Bundled code must be signed by the app's team.
 
 ## Where changes belong
 
