@@ -639,7 +639,7 @@ mod tests {
         let (own, other) = two_folders("review-work");
         let skills = Skills::new(own, vec![other]).with_context(&std::env::temp_dir(), false, Vec::new());
         let prompt = skills.typed("s-review-work", "review", "the parser change").unwrap().unwrap();
-        let folder = prompt.split("keeps this work's files in ").nth(1).and_then(|r| r.split(':').next()).expect("named in the prompt");
+        let folder = prompt.split("keeps this work's files in ").nth(1).and_then(|r| r.split(": write them there").next()).expect("named in the prompt");
         let folder = std::path::Path::new(folder);
         assert!(folder.starts_with(util::bla_home().join("work").join("review")) && folder.is_dir(), "{prompt}");
         assert!(std::fs::read_to_string(folder.join("conversation.json")).unwrap().contains("s-review-work"));

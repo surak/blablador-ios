@@ -1496,7 +1496,7 @@ mod tests {
             work_entries(scope, (&mine, &here))
                 .into_iter()
                 .filter_map(|r| match r {
-                    Row::Entry { id, .. } if id.contains(&tag) => Some(id.rsplit('/').next().unwrap_or_default().to_string()),
+                    Row::Entry { id, .. } if id.contains(&tag) => Some(id.rsplit(['/', '\\']).next().unwrap_or_default().to_string()),
                     _ => None,
                 })
                 .collect()

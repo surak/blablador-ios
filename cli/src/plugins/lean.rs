@@ -1084,7 +1084,7 @@ mod tests {
         assert!(matches!(allowed.decide(&tool, &install, &cwd), Decision::Ask(_)));
         let report = Permissions::new(Mode::Default, &[], &[], &[], false).decide(&tool, &json!({}), &cwd);
         assert!(matches!(report, Decision::Allow), "the report only reads");
-        assert!(tool.summary(&install).contains("about 5 GB") && tool.summary(&install).contains("/opt/lean"), "the question says what and where");
+        assert!(tool.summary(&install).contains("about 5 GB") && tool.summary(&install).contains("lean"), "the question says what and where");
     }
 
     /// Installing "into ~/Developer" goes into ~/Developer/bla-proof: setup replaces its own base/, so it must never be

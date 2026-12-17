@@ -15,7 +15,8 @@ on:
         description: Release tag to attach the package to (empty builds without attaching)
         required: false
 
-# The build runs other people's code (build scripts), so it may not write; the jobs after it build nothing.
+# The build runs other people's code (build scripts), so it may not write; the jobs after it build nothing. It can't
+# take --locked: building std from source adds std's own dependencies to the lock file.
 permissions:
   contents: read
 
@@ -44,7 +45,7 @@ jobs:
           key: xbox-${{ hashFiles('xbox/Cargo.toml', 'xbox/Cargo.lock') }}
       - name: Build
         working-directory: xbox
-        run: cargo build --release --locked -Z build-std=std,panic_abort --target x86_64-uwp-windows-msvc
+        run: cargo build --release -Z build-std=std,panic_abort --target x86_64-uwp-windows-msvc
       - name: Pack and sign
         shell: pwsh
         run: |
