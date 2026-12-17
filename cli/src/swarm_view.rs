@@ -304,7 +304,10 @@ pub fn run(id: Option<&str>) -> Result<(), String> {
     loop {
         let panes = load(&dir);
         selected = selected.min(panes.len().saturating_sub(1));
-        let _ = term.draw(|f| draw(f, &board, &panes, selected, zoom));
+        let _ = term.draw(|f| {
+            draw(f, &board, &panes, selected, zoom);
+            crate::colours::fit(f.buffer_mut());
+        });
         if event::poll(Duration::from_millis(400)).unwrap_or(false) {
             if let Ok(Event::Key(k)) = event::read() {
                 if k.kind == KeyEventKind::Release {
