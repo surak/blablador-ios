@@ -32,6 +32,13 @@ mod picker;
 mod tokens;
 mod stats;
 mod panel;
+mod registry;
+mod pace;
+mod profile;
+mod events;
+mod recipe;
+mod child;
+mod jobs;
 
 use agent::Agent;
 use config::Settings;
@@ -328,11 +335,22 @@ fn main() {
     };
     let mut disabled = args.disabled.clone();
     if args.no_tools {
-        disabled.extend(["core-tools", "skills", "memory", "checkpoints", "blablador", "mcp", "web", "agents", "swarm", "processes"].map(String::from));
+        // Every plugin that carries a tool. `agents` was in this list and is not a plugin — the `agent` tool
+        // belongs to `swarm` — so naming it did nothing, and `messages` and `timer` were missing, which left
+        // `--no-tools` handing the model five tools after it was told to have none.
+        disabled.extend(
+            [
+                "core-tools", "skills", "memory", "checkpoints", "blablador", "mcp", "web", "swarm", "processes", "messages", "timer", "artifacts",
+                "ask", "plan", "proof", "hermes",
+            ]
+            .map(String::from),
+        );
     }
     let (plugins, warnings) =
         plugins::load(plugins::Options { settings: &settings, cwd: &cwd, api_key: secret::api_key().unwrap_or_default(),
-        model: args.model.clone().unwrap_or_else(|| settings.model.clone()), mode, disabled: &disabled });
+        model: args.model.clone().unwrap_or_else(|| settings.model.clone()), mode, disabled: &disabled,
+        // A hook could never tell a fresh start from a conversation picked up again: this was always "startup".
+        source: if resumed.is_some() { "resume" } else { "startup" } });
     let host = Host::new(plugins);
     let style = Style::stderr();
     for w in warnings.iter().chain(&host.warnings) {
@@ -370,9 +388,55 @@ fn main() {
         fail(USAGE);
     }
 
-    let session = resumed.unwrap_or_else(|| Session::new(&cwd, args.model.as_deref().unwrap_or(&settings.model)));
+    // An agent is a conversation. When this process was started *as* an agent it was handed its id, and that
+    // id is the conversation's id — so it keeps its history under the name it is already known by, rather than
+    // inventing a second one. Without this a subagent answered to a `task-…` id on the board and to a quite
+    // different id in /resume, for one and the same conversation.
+    let model_now = args.model.as_deref().unwrap_or(&settings.model);
+    let session = match (resumed, registry::self_id()) {
+        (Some(s), _) => s,
+        (None, Some(mine)) => Session::named(&mine, &cwd, model_now),
+        (None, None) => Session::new(&cwd, model_now),
+    };
+
+    // This conversation is an agent too, so the registry has the parent of whatever it starts and a viewer can
+    // draw the whole tree. A child was given its own id on its command line, so it registers under that instead
+    // of claiming to be a new session.
+    // Held for as long as this conversation runs: dropping it records that the session is over. A child was
+    // handed its own id on its command line and registered itself, so it must not claim to be a new session.
+    let registered = registry::self_id().is_none().then(|| {
+        // A resumed conversation is the agent it already was. A new id each time would orphan its mailbox and
+        // show the same chat as several agents in the list.
+        let id = registry::id_for_session(&session.id);
+        // A conversation is the root of its own tree, and its record has to be filed there — so this is set
+        // before the record is written, not after.
+        std::env::set_var(registry::ENV_ROOT, &id);
+        // No name yet: a fresh session has no title until the first prompt, and its id would say nothing a
+        // viewer cannot already see. `name_from` fills it in once there is something to call it.
+        let mut handle =
+            registry::Handle::start(&id, registry::Kind::Session, None, "", args.model.as_deref().unwrap_or(&settings.model));
+        handle.session(&session.id);
+        handle.state(registry::State::Waiting);
+        std::env::set_var(registry::ENV_ID, &id);
+        // Anything this conversation's tree still claims to be running is a leftover: nothing from a
+        // previous run of bla can still be going, and a bla that was killed never got to say so. Swept now,
+        // so a resumed conversation never offers an agent that is not there.
+        registry::retire_tree();
+        std::sync::Arc::new(std::sync::Mutex::new(handle))
+    });
+    // Nothing registered here means this process was started as somebody's agent. It then has to notice when
+    // that somebody dies without being able to say so, or it carries on working for a conversation that no
+    // longer exists.
+    if registered.is_none() {
+        child::exit_when_orphaned();
+    }
 
     let mut agent = Agent::new(host, provider, session, args.model.clone().unwrap_or_else(|| settings.model.clone()));
+    // Moved, not cloned: the agent is the only holder, so when it lets go of the record — as it does on
+    // /new and /resume, taking up a different conversation — the old one is really closed. A second copy kept
+    // here left the previous conversation recorded as live for the rest of the session, counting against the
+    // agent cap and showing in listings as something still going on.
+    agent.registered = registered;
     agent.effort = args.effort.clone().or(settings.effort.clone());
     agent.max_steps = settings.max_steps.max(1);
     agent.goal_max_steps = settings.goal_max_steps.max(1);
@@ -421,6 +485,8 @@ fn main() {
         // prompt the question.
         plugins::proof::set_json_progress(args.json);
         let mut question = question;
+        // What the user actually asked, kept before a command replaces it with a briefing.
+        let asked = question.clone();
         if let Some(rest) = question.trim().strip_prefix('/') {
             let (name, rest) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
             let (name, rest) = (name.to_string(), rest.trim().to_string());
@@ -429,19 +495,29 @@ fn main() {
                     ui.text(&text);
                     ui.end_reply();
                     agent.finish();
+                    jobs::table().kill_all();
                     return;
                 }
                 Some(Ok(CommandResult::Prompt(prompt))) => question = prompt,
                 Some(Err(e)) => {
                     ui.error(&e);
                     agent.finish();
+                    jobs::table().kill_all();
                     std::process::exit(1);
                 }
                 None => {}
             }
         }
+        // Named by what the user asked, not by whatever a command put in front of the model: a slash command
+        // replaces the question with a briefing, and a conversation called "You are the coordinator of a swarm"
+        // is no use to anyone reading a list of agents.
+        if let Some(me) = &agent.registered {
+            me.lock().unwrap().name_from(&asked);
+        }
         let result = agent.turn(&question, ui.as_mut());
         agent.finish();
+        jobs::table().kill_all();
+        registry::retire_tree();
         if let Err(e) = result {
             ui.error(&e);
             std::process::exit(1);
@@ -712,6 +788,7 @@ const CHAT_HELP: &str = "/help         this list
 /autocompact  choose when the conversation is summarised
 /usage        rate limits bla has run into
 /stats        requests and tokens over time, by model
+/jobs         agents and background jobs: what is running, what it spent, and what it did
 /login        give or change the API key
 /model [ID [EFFORT]]  list the provider's models, or switch (shows its context size)
 /models       list the models
@@ -748,9 +825,20 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
     if !settings.project_trusted && config::project_root(&agent.session.cwd).join(".bla").exists() {
         lines.push("This project has a .bla folder; its hooks and plugins are ignored until `bla trust`.".into());
     }
+    // Anything an earlier session was asked to leave running. Offering to keep something and then never
+    // mentioning it again is how a forgotten dev server ends up holding a port for a day.
+    let left = jobs::left_running();
+    if !left.is_empty() {
+        // Names come from whoever started the job, the model included, so they are cleaned before they are
+        // drawn: nothing a name contains may write on the screen for itself.
+        let safe: Vec<String> = left.iter().map(|one| tui::clean(one)).collect();
+        lines.push(format!("Left running by an earlier session: {}.", safe.join(", ")));
+    }
     screen.welcome(lines);
     replay(&mut screen, &agent);
+    tui::set_preview(settings.preview_lines);
     screen.set_info(&agent.model, agent.effort.as_deref(), &cwd);
+    screen.set_session(&agent.session.title());
     screen.watch_pr(agent.session.cwd.clone());
     let mut commands: Vec<(String, String)> = CHAT_HELP
         .lines()
@@ -761,7 +849,11 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
         })
         .collect();
     for (_, c) in agent.host.commands() {
-        commands.push((c.name.to_string(), c.help.to_string()));
+        // A plugin may own a command this chat also answers for — /jobs is the processes plugin's, and the
+        // page that shows everything running answers it here. One entry, or the suggestions list it twice.
+        if !commands.iter().any(|(name, _)| name == &c.name) {
+            commands.push((c.name.to_string(), c.help.to_string()));
+        }
     }
     commands.sort();
     screen.set_commands(commands);
@@ -842,6 +934,7 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                 "new" | "clear" => {
                     agent.switch(Session::new(&agent.session.cwd.clone(), &agent.model));
                     screen.clear();
+                    screen.set_session(&agent.session.title());
                     screen.notice("New session.");
                 }
                 "sessions" => screen.say(&sessions_text()),
@@ -873,15 +966,43 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                             if name != "--reset" {
                                 app_chats::rename(&agent.session.id, &agent.session.title());
                             }
+                            // The name the user chose is what this conversation is called everywhere: on
+                            // the status line, in a listing, and on any message it sends.
+                            if let Some(me) = &agent.registered {
+                                me.lock().unwrap_or_else(|e| e.into_inner()).called(&agent.session.title());
+                            }
+                            screen.set_session(&agent.session.title());
                             screen.notice(&format!("Session: {}", agent.session.title()));
                         }
                         Err(e) => screen.error(&e),
                     }
                 }
-                "context" | "status" | "config" | "usage" | "stats" | "autocompact" => {
-                    // /context is plain output, so scripted and queued input never waits on a window.
+                "context" | "status" | "config" | "usage" | "stats" | "autocompact" | "jobs" => {
+                    // /context and /agents are plain output, so scripted and queued input never waits on a window.
                     if name == "context" {
                         screen.show_page(picker::Panel::simple("Context", panel::context_sections(agent, &settings)));
+                    } else if name == "jobs" {
+                        // A window rather than plain output: the point is to step into a task and read what it
+                        // did, which a printed list cannot do. Background scripts come from the plugin that owns
+                        // them, so one page answers "what is running" whatever kind of thing it is.
+                        let jobs = match (agent.host.immediate())("jobs", "") {
+                            Some(Ok(text)) => Some(text),
+                            _ => None,
+                        };
+                        let page = picker::Panel::tabbed(
+                            "Jobs",
+                            panel::job_tabs(jobs.as_deref(), &|id| match (agent.host.immediate())("jobs", &id.to_string()) {
+                                Some(Ok(text)) => Some(text),
+                                _ => None,
+                            }),
+                        );
+                        // `/jobs NAME` opens that page rather than the list, so stepping into a job from the
+                        // strip lands on it instead of making you hunt along a row.
+                        let picked = screen.session_dialog(picker::Dialog::panel(page.showing(args.trim())));
+                        // Picking an agent's page goes to that agent, the way picking a session resumes it.
+                        if let Some(id) = picked.as_deref().and_then(|p| p.strip_prefix("agent:")) {
+                            screen.view_agent(id);
+                        }
                     } else if name == "autocompact" {
                         screen.session_dialog(picker::Dialog::panel(panel::autocompact_page(agent, &settings)));
                     } else {
@@ -911,7 +1032,8 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                             agent.switch(s);
                             screen.clear();
                             replay(&mut screen, &agent);
-                            screen.notice(&format!("Resumed ({n} messages)."));
+                            screen.set_session(&agent.session.title());
+                            screen.notice(&format!("Resumed {} ({n} messages).", agent.session.title()));
                         }
                         Err(e) => screen.error(&e),
                     }
@@ -1081,6 +1203,10 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
             continue;
         }
 
+        // Named by what the user typed. A command's briefing goes to the model but never names the chat.
+        if let Some(me) = &agent.registered {
+            me.lock().unwrap().name_from(input);
+        }
         if let Err(e) = agent.turn(input, &mut screen) {
             screen.error(&e);
         }
@@ -1095,9 +1221,40 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
             agent.build_system();
         }
     }
+    // Something started here may still be going: a dev server, a long test run, an agent. Stopping it without
+    // asking throws away work the user asked for; leaving it without asking leaves processes behind they did
+    // not agree to. So the question is put while the screen is still up, and the answer is theirs.
+    let left = {
+        use crate::ui::Ui;
+        let running = jobs::table().still_running();
+        if running.is_empty() {
+            0
+        } else {
+            let what = util::clip(&running.join(", "), 120).to_string();
+            let question = format!("{} still running: {what}. Leave them, or stop them?", if running.len() == 1 { "1 background job is".into() } else { format!("{} background jobs are", running.len()) });
+            let options = ["Stop them".to_string(), "Leave them running".to_string()];
+            // No answer is the safe answer: stopping is what bla has always done at the end of a session.
+            match screen.choose(&question, &options).as_deref() {
+                Some("Leave them running") => jobs::table().detach_all(),
+                _ => 0,
+            }
+        }
+    };
     screen.stop_voice();
     screen.close();
     agent.finish();
+    // The program is ending, so everything it started ends too — except what the user just asked to keep.
+    jobs::table().kill_all();
+    // And the record says so. Agents die with bla, so one still written down as working is an orphan: it
+    // cannot be reached or stopped, and it is counted against the cap for ever. Not done when something was
+    // deliberately left running, because then it really is still going.
+    if left == 0 {
+        registry::retire_tree();
+    }
+    if left > 0 {
+        // Said after the screen is down, so it is still on the terminal once bla is gone.
+        println!("{left} background job{} left running.", if left == 1 { "" } else { "s" });
+    }
     println!("Session {} · bla -r {} to continue", agent.session.id, agent.session.id);
 }
 

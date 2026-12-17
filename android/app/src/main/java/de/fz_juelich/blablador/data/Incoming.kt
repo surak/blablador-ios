@@ -6,10 +6,12 @@ import java.net.URLDecoder
 
 /** Something handed to the app from outside: shared text and files, a blablador:// link, or a shortcut. */
 sealed interface Incoming {
-    /** blablador://ask?q=… sends the question in a new chat. */
-    data class Ask(val question: String) : Incoming
-    /** blablador://new?text=…&url=… and shares: a new chat with this in the composer, never sent by itself. */
-    data class Share(val text: String, val files: List<File> = emptyList(), val focus: Boolean = true) : Incoming
+    /**
+     * blablador://new?text=…&url=…, blablador://ask?q=… and shares: a new chat with this in the composer,
+     * never sent by itself. [locked] means the text came from a link outside the app, so the chat starts with
+     * memory changes refused.
+     */
+    data class Share(val text: String, val files: List<File> = emptyList(), val focus: Boolean = true, val locked: Boolean = false) : Incoming
     /** The "Add to memory" shortcut. */
     data object AddMemory : Incoming
     /** blablador://chat?id=… from a notification. */
@@ -27,7 +29,8 @@ sealed interface Incoming {
                 key to URLDecoder.decode(value, "UTF-8")
             }
             return when (uri.host) {
-                "ask" -> query["q"]?.takeIf { it.isNotBlank() }?.let(::Ask)
+                // A link's text is shown in the composer and never sent: any page or app can open the scheme.
+                "ask" -> query["q"]?.takeIf { it.isNotBlank() }?.let { Share(it, locked = true) }
                 "new" -> Share(listOfNotNull(query["text"], query["url"]).filter { it.isNotBlank() }.joinToString("\n"))
                 "memory" -> AddMemory
                 "chat" -> query["id"]?.takeIf { it.isNotBlank() }?.let(::OpenChat)
