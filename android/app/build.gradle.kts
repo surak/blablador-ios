@@ -39,10 +39,10 @@ android {
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 
-// Android's internal test platform tooling and the lint tool are not part of the app; keep them out of
+// Android's internal test platform tooling (also the Unified Test Platform) and the lint tool are not part of the app; keep them out of
 // gradle.lockfile so the advisory check sees only what ships.
 configurations.configureEach {
-    if (name.startsWith("_internal-") || name == "androidLintTool") resolutionStrategy.deactivateDependencyLocking()
+    if (name.startsWith("_internal-") || name == "androidLintTool" || name == "unified-test-platform-gradle-work-action") resolutionStrategy.deactivateDependencyLocking()
 }
 
 dependencies {
