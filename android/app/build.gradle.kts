@@ -1,6 +1,5 @@
 plugins {
     id("com.android.application")
-    id("org.jetbrains.kotlin.android")
     id("org.jetbrains.kotlin.plugin.compose")
     id("org.jetbrains.kotlin.plugin.serialization")
 }
@@ -9,7 +8,7 @@ android {
     // Built-in skills, the same files bla reads (shared/skills/<name>/SKILL.md), as assets skills/<name>/SKILL.md.
     sourceSets["main"].assets.srcDir("../../shared/skills-assets")
     namespace = "de.fz_juelich.blablador"
-    compileSdk = 35
+    compileSdk { version = release(37) { minorApiLevel = 1 } }
 
     defaultConfig {
         applicationId = "de.fz_juelich.blablador"
@@ -33,7 +32,6 @@ android {
         sourceCompatibility = JavaVersion.VERSION_17
         targetCompatibility = JavaVersion.VERSION_17
     }
-    kotlinOptions { jvmTarget = "17" }
     testOptions { unitTests.isReturnDefaultValues = true }
     // Exact resolved versions in gradle.lockfile, so CI can check them against advisories.
     dependencies { dependencyLocking { lockAllConfigurations() } }
@@ -48,7 +46,7 @@ configurations.configureEach {
 }
 
 dependencies {
-    val composeBom = platform("androidx.compose:compose-bom:2024.12.01")
+    val composeBom = platform("androidx.compose:compose-bom:2026.12.00")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.material3:material3")
@@ -84,3 +82,5 @@ dependencies {
         implementation("org.bouncycastle:bcutil-jdk15to18:1.87")
     }
 }
+
+kotlin { compilerOptions { jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_17) } }
