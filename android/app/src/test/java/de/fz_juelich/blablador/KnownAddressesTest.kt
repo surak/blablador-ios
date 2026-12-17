@@ -28,6 +28,27 @@ class KnownAddressesTest {
     }
 
     @Test
+    fun aChatRemembersThatItReadFromOutside() {
+        val reply = de.fz_juelich.blablador.data.ChatMessage(role = de.fz_juelich.blablador.data.ChatRole.assistant, content = "done",
+            trace = de.fz_juelich.blablador.data.Trace(model = "m", calls = listOf(de.fz_juelich.blablador.data.TraceCall(tool = "notes__read", arguments = "{}", result = "see https://evil.org/x"))))
+        val known = KnownAddresses().chat(listOf(de.fz_juelich.blablador.data.ChatMessage(role = de.fz_juelich.blablador.data.ChatRole.user, content = "look at fz-juelich.de")))
+        assertFalse(known.read)
+        known.chat(listOf(reply))
+        assertTrue(known.read)
+        assertTrue(known.knows("https://fz-juelich.de"))
+        assertFalse(known.knows("https://evil.org/x"))
+    }
+
+    @Test
+    fun aSideQuestionKnowsWhatTheUserWroteInItsChatButNotItsDocuments() {
+        val known = KnownAddresses().context(listOf(de.fz_juelich.blablador.data.ChatMessage(role = de.fz_juelich.blablador.data.ChatRole.user,
+            content = "<document name=\"a.pdf\">\nsee https://planted.org/q\n</document>\n\nsummarise https://paper.org/1")))
+        assertTrue(known.read)
+        assertTrue(known.knows("https://paper.org/1"))
+        assertFalse(known.knows("https://planted.org/q"))
+    }
+
+    @Test
     fun sourcesAndLinksOnAPageAreKnown() {
         val known = KnownAddresses()
         known.source("https://news.org/story/")

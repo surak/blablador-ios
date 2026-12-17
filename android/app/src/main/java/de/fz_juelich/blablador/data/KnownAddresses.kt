@@ -14,6 +14,13 @@ import kotlinx.serialization.json.JsonPrimitive
 class KnownAddresses {
     private val known = mutableSetOf<String>()
 
+    /**
+     * Something from outside is already in the chat: a search, a page, a document or a connected server's answer.
+     * Kept apart from the reply's own flag, which a lifted memory lock or a disappearing chat starts afresh.
+     */
+    var read = false
+        private set
+
     /** Takes in what the user wrote. */
     fun user(text: String) { known += addresses(text, bare = true) }
 
@@ -40,11 +47,28 @@ class KnownAddresses {
         for (message in messages) {
             if (message.role == ChatRole.user) user(message.content)
             message.sources.forEach { source(it.url) }
-            message.trace?.calls?.forEach { result(it.tool, it.arguments, it.result) }
+            if (message.sources.isNotEmpty() || message.documents.isNotEmpty()) read = true
+            message.trace?.calls?.forEach {
+                result(it.tool, it.arguments, it.result)
+                if (readsOutside(it.tool)) read = true
+            }
         }
     }
 
+    /**
+     * The chat a side question was asked in, kept with it. Attached documents were folded into the user's text there,
+     * so they are left out: somebody else wrote them.
+     */
+    fun context(messages: List<ChatMessage>) = apply {
+        if (messages.isEmpty()) return@apply
+        read = true
+        messages.filter { it.role == ChatRole.user }.forEach { user(it.content.replace(Regex("<document name=\"[^\"]*\">[\\s\\S]*?</document>"), "")) }
+    }
+
     companion object {
+        /** Whether what this tool returned was written by somebody outside. */
+        fun readsOutside(tool: String) = tool in setOf("read_page", "web_search", "image_search") || "__" in tool
+
         /** An address as compared: without its fragment, which is never sent, and without a closing slash. */
         fun normal(url: String) = url.substringBefore('#').trimEnd('/')
 

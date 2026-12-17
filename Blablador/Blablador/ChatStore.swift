@@ -1286,10 +1286,19 @@ final class ChatStore: ObservableObject {
             Notifier.notify(title: "Blablador needs your OK", body: title, chat: chat)
         }
         let approval = CommandApproval(chat: chat, kind: kind, title: title, detail: String(detail.prefix(2_000)), icon: icon, confirm: confirm)
-        let choice = await withCheckedContinuation { continuation in
-            approvalContinuations[approval.id] = continuation
-            approvals.append(approval)
+        guard !Task.isCancelled else { return false }
+        // A reply or side question stopped while it waits takes its question away: a card answered later must not
+        // start what was stopped.
+        let id = approval.id
+        let choice = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                approvalContinuations[id] = continuation
+                approvals.append(approval)
+            }
+        } onCancel: {
+            Task { @MainActor in self.answer(id, .deny) }
         }
+        guard !Task.isCancelled else { return false }
         switch choice {
         case .chat: chatAllowed.insert("\(chat)|\(kind)")
         case .always: permissions.set(kind, .allow)
@@ -1299,14 +1308,12 @@ final class ChatStore: ObservableObject {
     }
 
     /// The addresses this chat knows from somebody other than the model: what the user wrote (not the documents
-    /// attached to it), the sources shown and what searches and pages returned.
+    /// attached to it), the sources shown and what searches and pages returned; and whether it read from outside.
     private func knownAddresses(_ chatID: UUID) -> KnownAddresses {
         var known = KnownAddresses()
-        for message in chat(chatID)?.messages ?? [] {
-            if message.role == .user { known.user(message.content) }
-            message.sources.forEach { known.source($0.url) }
-            for call in message.trace?.calls ?? [] { known.result(tool: call.tool, arguments: call.arguments, output: call.result) }
-        }
+        // A side question kept as a chat carries the chat it was asked in.
+        chat(chatID)?.context?.forEach { known.context($0) }
+        chat(chatID)?.messages.forEach { known.message($0) }
         return known
     }
 
@@ -2279,7 +2286,7 @@ final class ChatStore: ObservableObject {
             outsideContent = true
             return await runMCPTool(tool, arguments, replyID: replyID, chatID: chatID)
         } else if name == "read_page", let address = arguments["url"] as? String {
-            if outsideContent, !known.knows(address) {
+            if outsideContent || known.read, !known.knows(address) {
                 updateMessage(replyID) { $0.status = "Waiting for approval…" }
                 guard await authorize("newAddress", chat: chatID, title: "Open an address that nobody wrote in this chat?",
                                       detail: address, icon: "link.badge.plus", confirm: "Open") else {

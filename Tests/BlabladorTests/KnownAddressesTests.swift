@@ -25,6 +25,28 @@ final class KnownAddressesTests: XCTestCase {
         XCTAssertFalse(known.knows(evil))
     }
 
+    func testAChatRemembersThatItReadFromOutside() {
+        var known = KnownAddresses()
+        known.message(ChatMessage(role: .user, content: "look at fz-juelich.de"))
+        XCTAssertFalse(known.read)
+        var reply = ChatMessage(role: .assistant, content: "done")
+        var trace = Trace(model: "m")
+        trace.calls = [TraceCall(tool: "notes__read", arguments: "{}", result: "see https://evil.org/x")]
+        reply.trace = trace
+        known.message(reply)
+        XCTAssertTrue(known.read, "a connected server's answer is outside content")
+        XCTAssertTrue(known.knows("https://fz-juelich.de"))
+        XCTAssertFalse(known.knows("https://evil.org/x"))
+    }
+
+    func testASideQuestionKnowsWhatTheUserWroteInItsChatButNotItsDocuments() {
+        var known = KnownAddresses()
+        known.context(ChatMessage(role: .user, content: "<document name=\"a.pdf\">\nsee https://planted.org/q\n</document>\n\nsummarise https://paper.org/1"))
+        XCTAssertTrue(known.read)
+        XCTAssertTrue(known.knows("https://paper.org/1"))
+        XCTAssertFalse(known.knows("https://planted.org/q"))
+    }
+
     func testSourcesAndLinksOnAPageAreKnown() {
         var known = KnownAddresses()
         known.source("https://news.org/story/")

@@ -418,6 +418,33 @@ enum PublicNet {
 /// it put together and filled with what it knows; one that appears nowhere in the chat asks first.
 struct KnownAddresses {
     private var known: Set<String> = []
+    /// Something from outside is already in the chat: a search, a page, a document or a connected server's answer.
+    /// Kept apart from the reply's own flag, which a lifted memory lock or a disappearing chat starts afresh.
+    var read = false
+
+    /// Takes in a message the chat already has.
+    mutating func message(_ message: ChatMessage) {
+        if message.role == .user { user(message.content) }
+        message.sources.forEach { source($0.url) }
+        read = read || !message.sources.isEmpty || !message.documents.isEmpty
+        for call in message.trace?.calls ?? [] {
+            result(tool: call.tool, arguments: call.arguments, output: call.result)
+            read = read || Self.readsOutside(call.tool)
+        }
+    }
+
+    /// Takes in a message from the chat a side question was asked in. Attached documents were folded into its text
+    /// there, so they are left out: somebody else wrote them.
+    mutating func context(_ message: ChatMessage) {
+        read = true
+        guard message.role == .user else { return }
+        user(message.content.replacingOccurrences(of: #"<document name="[^"]*">[\s\S]*?</document>"#, with: "", options: .regularExpression))
+    }
+
+    /// Whether what this tool returned was written by somebody outside.
+    static func readsOutside(_ tool: String) -> Bool {
+        ["read_page", "web_search", "image_search"].contains(tool) || tool.contains("__")
+    }
 
     /// Takes in what the user wrote.
     mutating func user(_ text: String) {
@@ -433,7 +460,7 @@ struct KnownAddresses {
     /// call: a page or a search can repeat what it was asked for, which would make the model's own address look found.
     mutating func result(tool: String, arguments: String, output: String) {
         guard tool == "read_page" || tool == "web_search" else { return }
-        let asked = Self.strings(in: (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) ?? [:])
+        let asked = Self.strings(in: ((try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) as? [String: Any]) ?? [:])
         let named = Self.addresses(in: asked, bare: true).union(Self.addresses(in: asked.replacingOccurrences(of: "\\/", with: "/"), bare: true))
         known.formUnion(Self.addresses(in: output, bare: false).subtracting(named))
     }

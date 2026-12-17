@@ -1341,7 +1341,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun runTurn(model: String, initial: List<JsonObject>, initialTools: List<JsonObject>, replyId: String, chatId: String, outside: Boolean, mcpTools: List<McpTool> = emptyList()): Boolean {
         val outsideContent = booleanArrayOf(outside)
-        val known = KnownAddresses().chat(conversations.firstOrNull { it.id == chatId }?.messages.orEmpty())
+        val known = conversations.firstOrNull { it.id == chatId }.let { KnownAddresses().context(it?.context.orEmpty()).chat(it?.messages.orEmpty()) }
         val messages = initial.toMutableList()
         var tools = initialTools
         var round = 0
@@ -1512,7 +1512,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val started = System.currentTimeMillis()
             // The user asked for this call again, address and all.
-            val known = KnownAddresses().chat(chat.messages).apply { user(call.arguments.replace("\\/", "/")) }
+            val known = KnownAddresses().context(chat.context).chat(chat.messages).apply { user(call.arguments.replace("\\/", "/")) }
             val (output, state) = execute(call.tool, arguments, messageId, chat.id, mcp.availableTools(), booleanArrayOf(true), known)
             write(call.copy(result = output.take(4_000), seconds = (System.currentTimeMillis() - started) / 1000.0, state = state))
             updateMessage(messageId) { it.copy(status = null) }
@@ -1652,7 +1652,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
             name == "read_page" && !jsonString(arguments?.get("url")).isNullOrBlank() -> {
                 val address = jsonString(arguments?.get("url")).orEmpty()
-                if (outsideContent[0] && !known.knows(address)) {
+                if ((outsideContent[0] || known.read) && !known.knows(address)) {
                     if (permissions.rule("newAddress") != ToolPermissions.Rule.allow) updateMessage(replyId) { it.copy(status = "Waiting for approval…") }
                     if (!authorize("newAddress", chatId, "Open an address that nobody wrote in this chat?", address)) {
                         return "The user declined to open this page. Go on without it." to StepState.denied
