@@ -588,17 +588,36 @@ fn log(line: &str) {
 
 fn write_log(path: &std::path::Path, line: &str) {
     use std::io::Write;
+    // The listening and the speaking thread both write: one at a time, so a log is rolled over once.
+    static WRITING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = WRITING.lock().unwrap_or_else(|e| e.into_inner());
     if std::fs::metadata(path).is_ok_and(|m| m.len() > VOICE_LOG_LIMIT) {
-        let _ = std::fs::rename(path, path.with_extension("log.1"));
+        let old = path.with_extension("log.1");
+        if std::fs::rename(path, &old).is_ok() {
+            narrow(&old);
+        }
     }
     let mut options = std::fs::OpenOptions::new();
     options.create(true).append(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    // A log from before keeps its old mode through open, so it is narrowed too.
+    narrow(path);
     if let Ok(mut f) = options.open(path) {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis()).unwrap_or(0);
         let _ = writeln!(f, "{now} {line}");
     }
+}
+
+/// Makes a file readable by its user only (on Unix; Windows keeps a user's files to them).
+fn narrow(path: &std::path::Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// A short sound so the user knows they were heard: `Heard` when a turn goes to the model, `Stopped` after a stop
@@ -1329,6 +1348,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("voice.log");
         std::fs::write(&path, vec![b'x'; VOICE_LOG_LIMIT as usize + 1]).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // As an older bla left it.
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         write_log(&path, "heard: hello");
         let kept = std::fs::read_to_string(&path).unwrap();
         assert!(kept.ends_with(" heard: hello\n") && kept.len() < 100, "{kept}");
@@ -1337,7 +1362,42 @@ mod tests {
         {
             use std::os::unix::fs::PermissionsExt;
             assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+            assert_eq!(std::fs::metadata(dir.join("voice.log.1")).unwrap().permissions().mode() & 0o777, 0o600);
         }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_old_voice_log_is_narrowed_when_written_to() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("bla-voice-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("voice.log");
+        std::fs::write(&path, "1 said: hi\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        write_log(&path, "heard: again");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(std::fs::read_to_string(&path).unwrap().starts_with("1 said: hi\n"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Both threads write at once: the log rolls over once, and no line is lost.
+    #[test]
+    fn writers_at_once_roll_the_log_over_once() {
+        let dir = std::env::temp_dir().join(format!("bla-voice-{}", crate::util::random_hex(6)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("voice.log");
+        std::fs::write(&path, vec![b'x'; VOICE_LOG_LIMIT as usize + 1]).unwrap();
+        let writers: Vec<_> = (0..8)
+            .map(|i| {
+                let path = path.clone();
+                std::thread::spawn(move || write_log(&path, &format!("line {i}")))
+            })
+            .collect();
+        writers.into_iter().for_each(|w| w.join().unwrap());
+        assert_eq!(std::fs::metadata(dir.join("voice.log.1")).unwrap().len(), VOICE_LOG_LIMIT + 1, "the full log is kept");
+        assert_eq!(std::fs::read_to_string(&path).unwrap().lines().count(), 8);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
