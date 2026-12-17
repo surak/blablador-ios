@@ -12,7 +12,7 @@ use crate::plugin::{CommandResult, CommandSpec, Ctx, Kind, Plugin, Session, Tool
 use aes_gcm::aead::{Aead, KeyInit};
 use aes_gcm::{Aes256Gcm, Nonce};
 use base64::Engine;
-use rand::RngCore;
+use rand::Rng;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -151,7 +151,7 @@ impl Store {
             None => {
                 // The first memory on this computer: make the key the desktop app will use too.
                 let mut key = vec![0u8; 32];
-                rand::thread_rng().fill_bytes(&mut key);
+                rand::rng().fill_bytes(&mut key);
                 let encoded = engine.encode(&key);
                 let kept = entry.as_ref().is_some_and(|e| e.set_password(&encoded).is_ok() && e.get_password().ok().as_deref() == Some(encoded.as_str()));
                 if !kept {
@@ -183,7 +183,7 @@ impl Store {
         };
         let cipher = self.cipher(true)?.ok_or("no key")?;
         let mut nonce = [0u8; 12];
-        rand::thread_rng().fill_bytes(&mut nonce);
+        rand::rng().fill_bytes(&mut nonce);
         let plain = serde_json::to_vec(all).map_err(|e| e.to_string())?;
         let sealed = cipher.encrypt(Nonce::from_slice(&nonce), plain.as_slice()).map_err(|_| "encryption failed")?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
