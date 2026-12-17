@@ -1,29 +1,44 @@
-name: Claude Code Review
+name: Blablador Code Review
 
+# Runs automatically on every pull request. Commenting /blablador-review on a
+# pull request runs it again; other comments do nothing.
 on:
   pull_request:
     types: [opened, synchronize, ready_for_review, reopened]
-    # Optional: Only run on specific file changes
-    # paths:
-    #   - "src/**/*.ts"
-    #   - "src/**/*.tsx"
-    #   - "src/**/*.js"
-    #   - "src/**/*.jsx"
+  issue_comment:
+    types: [created]
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: blablador-review-${{ github.event.pull_request.number || github.event.issue.number }}
+  cancel-in-progress: true
 
 jobs:
   claude-review:
-    # Optional: Filter by PR author
-    # if: |
-    #   github.event.pull_request.user.login == 'external-contributor' ||
-    #   github.event.pull_request.user.login == 'new-developer' ||
-    #   github.event.pull_request.author_association == 'FIRST_TIME_CONTRIBUTOR'
-
+    # The ruleset on main requires a check named claude-review.
+    if: >
+      (github.event_name == 'pull_request' && github.event.pull_request.draft == false) ||
+      (github.event_name == 'issue_comment' &&
+       github.event.issue.pull_request != null &&
+       contains(github.event.comment.body, '/blablador-review') &&
+       contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      pull-requests: read
-      issues: read
-      id-token: write
+    timeout-minutes: 30
+    # Claude Code talks the Anthropic Messages API to Blablador: it accepts
+    # Authorization: Bearer and rejects x-api-key. Every model role maps to the
+    # same Blablador model, because the Anthropic names do not exist there.
+    env:
+      ANTHROPIC_BASE_URL: https://api.blablador.fz-juelich.de
+      ANTHROPIC_AUTH_TOKEN: ${{ secrets.BLABLADOR_API_KEY }}
+      ANTHROPIC_MODEL: deepseek-v4.1-flash-at-hzdr
+      ANTHROPIC_DEFAULT_HAIKU_MODEL: deepseek-v4.1-flash-at-hzdr
+      ANTHROPIC_DEFAULT_SONNET_MODEL: deepseek-v4.1-flash-at-hzdr
+      ANTHROPIC_DEFAULT_OPUS_MODEL: deepseek-v4.1-flash-at-hzdr
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: "1048576"
 
     steps:
       - name: Checkout repository
@@ -31,17 +46,27 @@ jobs:
         with:
           fetch-depth: 1
 
-      - name: Run Claude Code Review
-        id: claude-review
+      - name: Run Blablador Code Review
+        id: blablador-review
         uses: anthropics/claude-code-action@bbf0250c9672175517039bce8e01e0ec1dfc7b23 # v1
         with:
-          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
-          # Dependabot PRs run the review too, but only that bot.
+          # Blablador accepts Authorization: Bearer and rejects x-api-key. Passing the
+          # key as anthropic_api_key would set ANTHROPIC_API_KEY, which Claude Code
+          # sends as x-api-key; the OAuth input sets CLAUDE_CODE_OAUTH_TOKEN instead.
+          claude_code_oauth_token: ${{ secrets.BLABLADOR_API_KEY }}
+          # The job token instead of the Anthropic App-token OIDC exchange.
+          github_token: ${{ github.token }}
+          # Dependabot PRs are reviewed too, but only that bot is allowed.
           allowed_bots: 'dependabot'
+          # rakkit contributes without write access; the review only reads.
+          allowed_non_write_users: 'rakkit'
+          # The classifier calls api.anthropic.com directly, so it is skipped.
+          classify_inline_comments: 'false'
           plugin_marketplaces: 'https://github.com/anthropics/claude-code.git'
           plugins: 'code-review@claude-code-plugins'
-          prompt: '/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number }}'
-          claude_args: '--allowedTools "mcp__github_inline_comment__create_inline_comment"'
-          # See https://github.com/anthropics/claude-code-action/blob/main/docs/usage.md
-          # or https://code.claude.com/docs/en/cli-reference for available options
-
+          prompt: '/code-review:code-review --comment ${{ github.repository }}/pull/${{ github.event.pull_request.number || github.event.issue.number }}'
+          claude_args: >-
+            --allowedTools "mcp__github_inline_comment__create_inline_comment"
+            "Bash(gh pr view:*)" "Bash(gh pr diff:*)" "Bash(gh pr list:*)"
+            "Bash(gh pr checks:*)" "Bash(gh pr comment:*)" "Bash(gh issue view:*)"
+            "Bash(gh issue list:*)" "Bash(gh search:*)" "Bash(gh api:*)"
