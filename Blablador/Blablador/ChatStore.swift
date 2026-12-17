@@ -434,6 +434,12 @@ final class ChatStore: ObservableObject {
         currentID = nil
         pendingKnowledge = []
         pendingWorkspace = nil
+        pendingMemoryLocked = false
+    }
+
+    /// The next chat starts with memory changes refused, until the user lifts the lock.
+    func lockNewChat() {
+        pendingMemoryLocked = true
     }
 
     /// Starts a chat that leaves no trace: nothing is saved, indexed for search_chats, sent to the memory as
@@ -486,6 +492,9 @@ final class ChatStore: ObservableObject {
 
     /// Knowledge bases picked before the first message of a new chat.
     @Published private var pendingKnowledge: [UUID] = []
+
+    /// The next chat starts memory-locked: its first text came from outside the app (a link).
+    private var pendingMemoryLocked = false
 
     /// Knowledge bases searched for the current chat.
     var activeKnowledge: [UUID] {
@@ -603,8 +612,10 @@ final class ChatStore: ObservableObject {
             var conversation = Conversation(title: title, model: selectedModel)
             conversation.knowledge = pendingKnowledge
             conversation.workspace = pendingWorkspace
+            if pendingMemoryLocked { conversation.memoryLocked = true }
             pendingKnowledge = []
             pendingWorkspace = nil
+            pendingMemoryLocked = false
             conversations.insert(conversation, at: 0)
             currentID = conversation.id
             if !trimmed.isEmpty, !conversation.isEphemeral { nameChat(conversation.id, from: trimmed, model: selectedModel) }

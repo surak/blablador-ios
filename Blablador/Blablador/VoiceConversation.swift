@@ -31,7 +31,7 @@ final class VoiceConversation: ObservableObject {
 
     /// Opens the conversation (blablador://talk).
     static let open = Notification.Name("BlabladorTalk")
-    /// Asked right away when the conversation opens (blablador://talk?q=…).
+    /// Asked right away when the conversation opens (from inside the app only; links never set this).
     static var firstQuestion: String?
     private static let log = Logger(subsystem: "de.fz-juelich.blablador", category: "talk")
 
