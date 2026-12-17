@@ -8,7 +8,7 @@ contains the clients, their shared assets, the [distribution site](../index.html
 ## Which program handles a message?
 
 Follow **solid arrows** for an ordinary text question. **Dashed arrows** show optional subprocess calls,
-including the memory and chat bridges to the native Mac app. The two Mac interfaces have different
+including the memory and chat bridges to the native Mac app, which only the `bla` built into it may use. The two Mac interfaces have different
 state, renderers and chat loops. Both can launch `bla` for selected operations.
 
 ```mermaid
@@ -20,7 +20,7 @@ flowchart LR
     terminal["Terminal"] --> bla
     desk["Rust desktop"] -. "proof, audit,<br/>Telegram setup" .-> bla
     bla --> api
-    bla -. "Mac storage" .-> mem["Blablador<br/>--memory or --chats"]
+    bla -. "Mac storage, built-in bla only" .-> mem["Blablador<br/>--memory or --chats"]
     desk --> rust["egui<br/>chat::run"]
     rust --> api
     android["Android"] --> compose["Compose<br/>ChatViewModel"]
