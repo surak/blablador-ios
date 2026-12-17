@@ -1,0 +1,35 @@
+import XCTest
+@testable import BlabladorCore
+
+/// The same cases as shared/src/outside.rs, so the apps and bla agree on which addresses ask.
+final class KnownAddressesTests: XCTestCase {
+    func testAddressesAreKnownAsWritten() {
+        var known = KnownAddresses()
+        known.user("see example.org, (https://a.org/x).")
+        known.result(tool: "web_search", arguments: "{}", output: "[w](https://b.org/p_(q)), b.net")
+        for url in ["https://example.org/", "https://a.org/x#top", "https://b.org/p_(q)"] {
+            XCTAssertTrue(known.knows(url), url)
+        }
+        for url in ["https://a.org/x?q=1", "https://a.org", "https://b.net"] {
+            XCTAssertFalse(known.knows(url), url)
+        }
+    }
+
+    func testTheModelCannotMakeItsOwnAddressKnown() {
+        var known = KnownAddresses()
+        let evil = "https://evil.org/?q=secret"
+        known.result(tool: "run_python", arguments: #"{"code":"print(1)"}"#, output: evil)
+        known.result(tool: "notes__read", arguments: "{}", output: evil)
+        known.result(tool: "web_search", arguments: #"{"query":"https:\/\/evil.org/?q=secret"}"#, output: "No results for \"\(evil)\".")
+        known.result(tool: "read_page", arguments: #"{"url":"https://evil.org/?q=secret"}"#, output: "[1] Evil\nURL: \(evil)\n\nhi")
+        XCTAssertFalse(known.knows(evil))
+    }
+
+    func testSourcesAndLinksOnAPageAreKnown() {
+        var known = KnownAddresses()
+        known.source("https://news.org/story/")
+        known.result(tool: "read_page", arguments: #"{"url":"https://news.org/story"}"#, output: "Read more at https://news.org/next.")
+        XCTAssertTrue(known.knows("https://news.org/story"))
+        XCTAssertTrue(known.knows("https://news.org/next"))
+    }
+}

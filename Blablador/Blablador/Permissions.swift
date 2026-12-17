@@ -29,6 +29,7 @@ final class ToolPermissions: ObservableObject {
 
     static let kinds: [Kind] = [
         Kind(id: "web", name: "Web search and pages", icon: "globe", detail: "Search the web, find pictures, read pages", defaultRule: .allow),
+        Kind(id: "newAddress", name: "Open addresses the model wrote", icon: "link.badge.plus", detail: "After the chat read the web or a file, open an address nobody wrote in it", defaultRule: .ask),
         Kind(id: "python", name: "Run Python", icon: "chevron.left.forwardslash.chevron.right", detail: "Code runs in a sandbox on this device", defaultRule: .allow),
         Kind(id: "memory", name: "Change memory", icon: "brain", detail: "Remember and forget facts", defaultRule: .allow),
         Kind(id: "chats", name: "Search earlier chats", icon: "text.magnifyingglass", detail: "Look up what was said before", defaultRule: .allow),

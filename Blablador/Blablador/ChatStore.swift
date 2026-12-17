@@ -1038,6 +1038,9 @@ final class ChatStore: ObservableObject {
             var answer = ""
             var trace = Trace(model: model)
             var errorText: String?
+            // Whatever the chat read is in the aside's context, so the same rule holds for new addresses.
+            var known = knownAddresses(chatID)
+            known.user(question)
             do {
                 for round in 0..<AsideTools.maxRounds {
                     var calls: [BlabladorAPI.ToolCall] = []
@@ -1063,7 +1066,8 @@ final class ChatStore: ObservableObject {
                         let arguments = (try? JSONSerialization.jsonObject(with: Data(call.arguments.utf8))) as? [String: Any] ?? [:]
                         let callStarted = Date()
                         var traced = TraceCall(tool: call.name, arguments: call.arguments)
-                        let (output, state) = await runAsideTool(call.name, arguments, aside: aside.id)
+                        let (output, state) = await runAsideTool(call.name, arguments, aside: aside.id, chatID: chatID, known: known)
+                        known.result(tool: call.name, arguments: call.arguments, output: output)
                         traced.result = String(output.prefix(4_000))
                         traced.seconds = Date().timeIntervalSince(callStarted)
                         traced.state = state
@@ -1150,7 +1154,7 @@ final class ChatStore: ObservableObject {
     }
 
     /// Runs one tool call for an aside: only looking things up, nothing that changes anything.
-    private func runAsideTool(_ name: String, _ arguments: [String: Any], aside: UUID) async -> (String, AgentStep.State) {
+    private func runAsideTool(_ name: String, _ arguments: [String: Any], aside: UUID, chatID: UUID, known: KnownAddresses) async -> (String, AgentStep.State) {
         updateAside(aside) { $0.status = nil }
         let query = arguments["query"] as? String ?? ""
         if name == "web_search", !query.isEmpty {
@@ -1165,6 +1169,12 @@ final class ChatStore: ObservableObject {
             }
         }
         if name == "read_page", let address = arguments["url"] as? String {
+            if !known.knows(address) {
+                guard await authorize("newAddress", chat: chatID, title: "Open an address that nobody wrote in this chat?",
+                                      detail: address, icon: "link.badge.plus", confirm: "Open") else {
+                    return ("The user declined to open this page. Answer with what you know.", .denied)
+                }
+            }
             updateAside(aside) { $0.status = "Reading \(URL(string: address)?.host() ?? address)…" }
             do {
                 let page = try await WebPage.read(address)
@@ -1286,6 +1296,18 @@ final class ChatStore: ObservableObject {
         default: break
         }
         return choice != .deny
+    }
+
+    /// The addresses this chat knows from somebody other than the model: what the user wrote (not the documents
+    /// attached to it), the sources shown and what searches and pages returned.
+    private func knownAddresses(_ chatID: UUID) -> KnownAddresses {
+        var known = KnownAddresses()
+        for message in chat(chatID)?.messages ?? [] {
+            if message.role == .user { known.user(message.content) }
+            message.sources.forEach { known.source($0.url) }
+            for call in message.trace?.calls ?? [] { known.result(tool: call.tool, arguments: call.arguments, output: call.result) }
+        }
+        return known
     }
 
     /// Runs Python with Pyodide, recording it as a step; figures are added to the reply as images.
@@ -1874,6 +1896,7 @@ final class ChatStore: ObservableObject {
     @discardableResult
     private func runTurn(model: String, messages: [[String: Any]], tools: [[String: Any]], replyID: UUID, chatID: UUID, workspace: URL? = nil, outsideContent: Bool = false, mcp: [MCPTool] = []) async throws -> Bool {
         var outsideContent = outsideContent
+        var known = knownAddresses(chatID)
         var messages = messages
         var tools = tools
         var round = 0
@@ -2033,7 +2056,8 @@ final class ChatStore: ObservableObject {
                 let started = Date()
                 var traced = TraceCall(tool: call.name, arguments: call.arguments)
                 updateMessage(replyID) { $0.trace?.calls.append(traced) }
-                let (output, state) = await execute(call.name, arguments, replyID: replyID, chatID: chatID, workspace: workspace, mcp: mcp, outsideContent: &outsideContent)
+                let (output, state) = await execute(call.name, arguments, replyID: replyID, chatID: chatID, workspace: workspace, mcp: mcp, outsideContent: &outsideContent, known: known)
+                known.result(tool: call.name, arguments: call.arguments, output: output)
                 traced.result = String(output.prefix(4_000))
                 traced.seconds = Date().timeIntervalSince(started)
                 traced.state = state
@@ -2069,7 +2093,10 @@ final class ChatStore: ObservableObject {
             let mcp = await MCPLibrary.shared.availableTools()
             var outside = true
             let started = Date()
-            let (output, state) = await execute(call.tool, arguments, replyID: messageID, chatID: conversation.id, workspace: workspace, mcp: mcp, outsideContent: &outside)
+            // The user asked for this call again, address and all.
+            var known = knownAddresses(conversation.id)
+            known.user(call.arguments.replacingOccurrences(of: "\\/", with: "/"))
+            let (output, state) = await execute(call.tool, arguments, replyID: messageID, chatID: conversation.id, workspace: workspace, mcp: mcp, outsideContent: &outside, known: known)
             call.result = String(output.prefix(4_000))
             call.seconds = Date().timeIntervalSince(started)
             call.state = state
@@ -2080,12 +2107,12 @@ final class ChatStore: ObservableObject {
     }
 
     /// Runs one tool call after checking its permission, and returns what goes back to the model.
-    private func execute(_ name: String, _ arguments: [String: Any], replyID: UUID, chatID: UUID, workspace: URL?, mcp: [MCPTool], outsideContent: inout Bool) async -> (String, AgentStep.State) {
+    private func execute(_ name: String, _ arguments: [String: Any], replyID: UUID, chatID: UUID, workspace: URL?, mcp: [MCPTool], outsideContent: inout Bool, known: KnownAddresses) async -> (String, AgentStep.State) {
         let started = Date()
         let shown = (try? JSONSerialization.data(withJSONObject: arguments)).map { String(decoding: $0, as: UTF8.self) } ?? ""
         AppLog.tools.info("\(name, privacy: .public) started, \(shown.count) characters of arguments")
         AppLog.tools.debug("\(name, privacy: .public) arguments: \(shown.prefix(4000), privacy: .private)")
-        let (output, state) = await executeTool(name, arguments, replyID: replyID, chatID: chatID, workspace: workspace, mcp: mcp, outsideContent: &outsideContent)
+        let (output, state) = await executeTool(name, arguments, replyID: replyID, chatID: chatID, workspace: workspace, mcp: mcp, outsideContent: &outsideContent, known: known)
         let seconds = String(format: "%.1f", Date().timeIntervalSince(started))
         if state == .failed {
             AppLog.tools.error("\(name, privacy: .public) failed after \(seconds, privacy: .public) s: \(output.suffix(600), privacy: .public)")
@@ -2095,7 +2122,7 @@ final class ChatStore: ObservableObject {
         return (output, state)
     }
 
-    private func executeTool(_ name: String, _ arguments: [String: Any], replyID: UUID, chatID: UUID, workspace: URL?, mcp: [MCPTool], outsideContent: inout Bool) async -> (String, AgentStep.State) {
+    private func executeTool(_ name: String, _ arguments: [String: Any], replyID: UUID, chatID: UUID, workspace: URL?, mcp: [MCPTool], outsideContent: inout Bool, known: KnownAddresses) async -> (String, AgentStep.State) {
         let query = arguments["query"] as? String ?? ""
         let prompt = arguments["prompt"] as? String ?? ""
         let script = arguments["script"] as? String ?? ""
@@ -2252,6 +2279,13 @@ final class ChatStore: ObservableObject {
             outsideContent = true
             return await runMCPTool(tool, arguments, replyID: replyID, chatID: chatID)
         } else if name == "read_page", let address = arguments["url"] as? String {
+            if outsideContent, !known.knows(address) {
+                updateMessage(replyID) { $0.status = "Waiting for approval…" }
+                guard await authorize("newAddress", chat: chatID, title: "Open an address that nobody wrote in this chat?",
+                                      detail: address, icon: "link.badge.plus", confirm: "Open") else {
+                    return ("The user declined to open this page. Go on without it.", .denied)
+                }
+            }
             outsideContent = true
             updateMessage(replyID) { $0.status = "Reading \(URL(string: address)?.host() ?? address)…" }
             do {

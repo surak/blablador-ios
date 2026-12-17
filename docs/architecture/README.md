@@ -74,7 +74,11 @@ flowchart LR
   [audit rules](../../shared/src/audit.rs) and [molecular job definitions](../../shared/src/molecular.rs).
   Each client uses a subset.
 - Swift and Kotlin implement model selection and tool handling independently. Changing a Rust alias cannot
-  update either client. See [shared definitions](../../shared/CLAUDE.md) for paired changes.
+  update either client. See [shared definitions](../../shared/CLAUDE.md) for paired changes. The address rule in
+  `outside.rs` has Swift and Kotlin copies, `KnownAddresses` in
+  [WebSearch.swift](../../Blablador/Blablador/WebSearch.swift) and
+  [KnownAddresses.kt](../../android/app/src/main/java/de/fz_juelich/blablador/data/KnownAddresses.kt), with the
+  same test cases.
 - Android packages [skill assets](../../android/app/build.gradle.kts), the CLI
   [embeds Markdown](../../cli/src/plugins/skills.rs) and
   [a Swift test](../../Tests/BlabladorTests/BuiltInSkillsTests.swift) checks the native copy. These are

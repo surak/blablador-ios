@@ -412,3 +412,79 @@ enum PublicNet {
         }.value
     }
 }
+
+/// The web addresses a chat knows from somebody other than the model, as in `bla` and the desktop app
+/// (shared/src/outside.rs). Once a chat has read something from outside, the model may be steered into an address
+/// it put together and filled with what it knows; one that appears nowhere in the chat asks first.
+struct KnownAddresses {
+    private var known: Set<String> = []
+
+    /// Takes in what the user wrote.
+    mutating func user(_ text: String) {
+        known.formUnion(Self.addresses(in: text, bare: true))
+    }
+
+    /// Takes in a source shown with a reply: the search found it.
+    mutating func source(_ url: String) {
+        known.insert(Self.normal(url))
+    }
+
+    /// Takes in what a tool returned. Only a search or a page adds addresses, and not those the model put in the
+    /// call: a page or a search can repeat what it was asked for, which would make the model's own address look found.
+    mutating func result(tool: String, arguments: String, output: String) {
+        guard tool == "read_page" || tool == "web_search" else { return }
+        let asked = Self.strings(in: (try? JSONSerialization.jsonObject(with: Data(arguments.utf8))) ?? [:])
+        let named = Self.addresses(in: asked, bare: true).union(Self.addresses(in: asked.replacingOccurrences(of: "\\/", with: "/"), bare: true))
+        known.formUnion(Self.addresses(in: output, bare: false).subtracting(named))
+    }
+
+    /// Whether this address was written in the chat by somebody other than the model.
+    func knows(_ url: String) -> Bool {
+        known.contains(Self.normal(url.trimmingCharacters(in: .whitespacesAndNewlines)))
+    }
+
+    /// An address as compared: without its fragment, which is never sent, and without a closing slash.
+    static func normal(_ url: String) -> String {
+        var url = String(url.split(separator: "#", maxSplits: 1, omittingEmptySubsequences: false).first ?? "")
+        while url.hasSuffix("/") { url.removeLast() }
+        return url
+    }
+
+    /// The web addresses written in a text. Where one ends is a guess in prose and Markdown, so each reading counts.
+    static func addresses(in text: String, bare: Bool) -> Set<String> {
+        var out: Set<String> = []
+        let stops = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "<>\"`|"))
+        for word in text.components(separatedBy: stops) where !word.isEmpty {
+            var found = false
+            var rest = word[...]
+            while let range = rest.range(of: "http") {
+                let url = word[range.lowerBound...]
+                rest = word[range.upperBound...]
+                guard url.hasPrefix("http://") || url.hasPrefix("https://") else { continue }
+                found = true
+                out.insert(normal(String(url.split(whereSeparator: { $0 == ")" || $0 == "]" }).first ?? url)))
+                var shorter = url
+                out.insert(normal(String(shorter)))
+                while let last = shorter.last, ".,;:!?)]}'*_".contains(last) {
+                    shorter.removeLast()
+                    out.insert(normal(String(shorter)))
+                }
+            }
+            // People write example.org for https://example.org.
+            if bare, !found, word.contains(".") {
+                out.insert(normal("https://" + word.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?()[]'"))))
+            }
+        }
+        return out
+    }
+
+    /// Every text in a call's arguments.
+    private static func strings(in value: Any) -> String {
+        switch value {
+        case let text as String: text + "\n"
+        case let list as [Any]: list.map(strings).joined()
+        case let map as [String: Any]: map.values.map(strings).joined()
+        default: ""
+        }
+    }
+}

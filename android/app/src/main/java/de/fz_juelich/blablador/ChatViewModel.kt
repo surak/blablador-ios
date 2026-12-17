@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.fz_juelich.blablador.data.AudioPlayback
+import de.fz_juelich.blablador.data.KnownAddresses
 import de.fz_juelich.blablador.data.CongestionTracker
 import de.fz_juelich.blablador.data.Latency
 import de.fz_juelich.blablador.data.TraceRequest
@@ -711,6 +712,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             var answer = ""
             var errorText: String? = null
             var trace = Trace(model = model)
+            // Whatever the chat read is in the aside's context, so the same rule holds for new addresses.
+            val known = KnownAddresses().chat(conversation?.messages.orEmpty()).apply { user(question) }
             val messages = AsideTools.prompt(question, context).toMutableList()
             try {
                 for (round in 0 until AsideTools.MAX_ROUNDS) {
@@ -739,7 +742,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                     for (call in calls) {
                         val arguments = runCatching { Json.parseToJsonElement(call.arguments.ifBlank { "{}" }) as JsonObject }.getOrNull() ?: JsonObject(emptyMap())
-                        val (output, state) = runAsideTool(call.name, arguments, asideID)
+                        val (output, state) = runAsideTool(call.name, arguments, asideID, chatID, known)
+                        known.result(call.name, call.arguments, output)
                         trace = trace.copy(calls = trace.calls + TraceCall(tool = call.name, arguments = call.arguments, result = output.take(4_000), state = state))
                         messages += buildJsonObject { put("role", "tool"); put("tool_call_id", call.id); put("content", output) }
                     }
@@ -801,7 +805,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Runs one tool call for an aside: only looking things up, nothing that changes anything. */
-    private suspend fun runAsideTool(name: String, arguments: JsonObject, aside: String): Pair<String, StepState> {
+    private suspend fun runAsideTool(name: String, arguments: JsonObject, aside: String, chat: String, known: KnownAddresses): Pair<String, StepState> {
         updateAside(aside) { it.copy(status = null) }
         val query = jsonString(arguments["query"]).orEmpty()
         if (name == "web_search" && query.isNotEmpty()) {
@@ -819,6 +823,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         val address = jsonString(arguments["url"])
         if (name == "read_page" && !address.isNullOrBlank()) {
+            if (!known.knows(address) && !authorize("newAddress", chat, "Open an address that nobody wrote in this chat?", address)) {
+                return "The user declined to open this page. Answer with what you know." to StepState.denied
+            }
             updateAside(aside) { it.copy(status = "Reading ${android.net.Uri.parse(address).host ?: address}…") }
             return try {
                 val page = WebPage.read(address)
@@ -1334,6 +1341,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
      */
     private suspend fun runTurn(model: String, initial: List<JsonObject>, initialTools: List<JsonObject>, replyId: String, chatId: String, outside: Boolean, mcpTools: List<McpTool> = emptyList()): Boolean {
         val outsideContent = booleanArrayOf(outside)
+        val known = KnownAddresses().chat(conversations.firstOrNull { it.id == chatId }?.messages.orEmpty())
         val messages = initial.toMutableList()
         var tools = initialTools
         var round = 0
@@ -1482,7 +1490,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val started = System.currentTimeMillis()
                 var traced = TraceCall(tool = call.name, arguments = call.arguments)
                 updateMessage(replyId) { m -> m.copy(trace = m.trace?.let { it.copy(calls = it.calls + traced) }) }
-                val (output, state) = execute(call.name, arguments, replyId, chatId, mcpTools, outsideContent)
+                val (output, state) = execute(call.name, arguments, replyId, chatId, mcpTools, outsideContent, known)
+                known.result(call.name, call.arguments, output)
                 traced = traced.copy(result = output.take(4_000), seconds = (System.currentTimeMillis() - started) / 1000.0, state = state)
                 updateMessage(replyId) { m -> m.copy(trace = m.trace?.let { t -> t.copy(calls = t.calls.map { if (it.id == traced.id) traced else it }) }) }
                 messages += buildJsonObject { put("role", "tool"); put("tool_call_id", call.id); put("content", output) }
@@ -1502,7 +1511,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         write(call)
         viewModelScope.launch {
             val started = System.currentTimeMillis()
-            val (output, state) = execute(call.tool, arguments, messageId, chat.id, mcp.availableTools(), booleanArrayOf(true))
+            // The user asked for this call again, address and all.
+            val known = KnownAddresses().chat(chat.messages).apply { user(call.arguments.replace("\\/", "/")) }
+            val (output, state) = execute(call.tool, arguments, messageId, chat.id, mcp.availableTools(), booleanArrayOf(true), known)
             write(call.copy(result = output.take(4_000), seconds = (System.currentTimeMillis() - started) / 1000.0, state = state))
             updateMessage(messageId) { it.copy(status = null) }
             persist()
@@ -1510,7 +1521,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /** Runs one tool call after checking its permission, and returns what goes back to the model. */
-    private suspend fun execute(name: String, arguments: JsonObject?, replyId: String, chatId: String, mcpTools: List<McpTool>, outsideContent: BooleanArray): Pair<String, StepState> {
+    private suspend fun execute(name: String, arguments: JsonObject?, replyId: String, chatId: String, mcpTools: List<McpTool>, outsideContent: BooleanArray, known: KnownAddresses): Pair<String, StepState> {
         val query = jsonString(arguments?.get("query")).orEmpty()
         val prompt = jsonString(arguments?.get("prompt")).orEmpty()
         val script = jsonString(arguments?.get("script")).orEmpty()
@@ -1640,8 +1651,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 runMcpTool(mcpTools.first { it.qualifiedName == name }, arguments ?: JsonObject(emptyMap()), replyId, chatId)
             }
             name == "read_page" && !jsonString(arguments?.get("url")).isNullOrBlank() -> {
-                outsideContent[0] = true
                 val address = jsonString(arguments?.get("url")).orEmpty()
+                if (outsideContent[0] && !known.knows(address)) {
+                    if (permissions.rule("newAddress") != ToolPermissions.Rule.allow) updateMessage(replyId) { it.copy(status = "Waiting for approval…") }
+                    if (!authorize("newAddress", chatId, "Open an address that nobody wrote in this chat?", address)) {
+                        return "The user declined to open this page. Go on without it." to StepState.denied
+                    }
+                }
+                outsideContent[0] = true
                 updateMessage(replyId) { it.copy(status = "Reading ${Uri.parse(address).host ?: address}…") }
                 try {
                     val page = WebPage.read(address)
