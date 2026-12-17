@@ -561,8 +561,18 @@ pub fn looks_only(command: &str, cwd: &Path, trusted: bool) -> bool {
     if masked.replace("&&", "").contains('&') {
         return false;
     }
+    if cfg!(windows) && !single_quotes_read_one_way(&command) {
+        return false;
+    }
     let parts = split_at_operators(&command);
     !parts.is_empty() && parts.iter().all(|p| simple_looks_only(p, cwd, trusted))
+}
+
+/// On Windows cmd splits a single-quoted text at its spaces, and the Unix programs that come with Git for Windows keep it
+/// as one argument. True when both see the same words: every quote is closed, around no space, with no other quoting.
+fn single_quotes_read_one_way(command: &str) -> bool {
+    let pieces: Vec<&str> = command.split('\'').collect();
+    pieces.len() == 1 || (pieces.len() % 2 == 1 && !command.contains(['"', '\\', '^']) && !pieces.iter().skip(1).step_by(2).any(|quoted| quoted.contains(char::is_whitespace)))
 }
 
 /// The repository's own git config sets nothing that makes git run a program (fsmonitor, external diff, pager,
@@ -779,6 +789,16 @@ fn simple_looks_only(command: &str, cwd: &Path, trusted: bool) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_quotes_read_two_ways_ask() {
+        for one in ["ls -la", "sed -n '1,40p' f", "cat '/etc/passwd'", "rg \"two words\""] {
+            assert!(single_quotes_read_one_way(one), "{one}");
+        }
+        for two in ["sed -n '1 e id' f", "cat 'a\"' /etc/passwd \"'b'", "cat 'open", "echo it's"] {
+            assert!(!single_quotes_read_one_way(two), "{two}");
+        }
+    }
 
     #[test]
     fn looking_runs_and_deleting_asks() {
