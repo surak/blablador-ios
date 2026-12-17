@@ -65,7 +65,7 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         CODE_SIGNING_REQUIRED: NO
         CODE_SIGNING_ALLOWED: NO
-        DISABLE_HARDENED_RUNTIME: YES
+        ENABLE_HARDENED_RUNTIME: YES
       configs:
         Debug:
           CODE_SIGN_IDENTITY: "-"
