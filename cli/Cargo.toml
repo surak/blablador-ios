@@ -21,7 +21,7 @@ aes-gcm = "0.11"
 rand = "0.8"
 base64 = "0.22"
 cpal = "0.18"
-sha2 = "0.10"
+sha2 = "0.11"
 symphonia = { version = "0.6", default-features = false, features = ["mp3"] }
 ignore = "0.4"
 regex = "1"
