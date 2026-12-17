@@ -254,6 +254,7 @@ dependencies = [
  "ratatui",
  "regex",
  "rpassword",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",
