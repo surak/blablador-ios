@@ -229,6 +229,9 @@ object Notifier {
             .setContentIntent(pending)
             .setAutoCancel(true)
             .build()
+        // Without the notification permission (Android 13 and later) the task's result stays in its chat only.
+        if (android.os.Build.VERSION.SDK_INT >= 33 &&
+            context.checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) != android.content.pm.PackageManager.PERMISSION_GRANTED) return
         runCatching { NotificationManagerCompat.from(context).notify(UUID.randomUUID().hashCode(), notification) }
     }
 }
