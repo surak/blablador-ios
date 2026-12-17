@@ -63,15 +63,20 @@ mod util {
 const LOOKING: &[&str] = &[
     "ls", "pwd", "wc", "head", "tail", "cat", "rg", "grep", "ag", "ack", "which", "date", "echo", "stat", "du", "tree", "uname", "whoami", "find", "fd",
     "file", "sort", "uniq", "cut", "tr", "diff", "cmp", "comm", "basename", "dirname", "realpath", "nl", "column", "tac", "rev", "shasum", "sha256sum",
-    "md5sum", "md5", "true", "false", "printf", "jq", "yq", "df", "ps", "lsof", "id", "groups", "hostname", "sw_vers", "nproc", "uptime", "seq", "expr",
-    "od", "xxd", "strings", "less", "more", "man", "sleep", "locale", "cal", "sed", "awk", "gawk",
+    "md5sum", "md5", "true", "false", "printf", "df", "ps", "lsof", "id", "groups", "hostname", "sw_vers", "nproc", "uptime", "seq", "expr",
+    "od", "strings", "sleep", "locale", "cal",
+    // `sed` is only allowed in the plain `sed -n <address>p <file>` form (see `sed_looks_only`), and programs that
+    // run code or open a pager from their arguments (`awk`, `man`, `less`, `more`, `xxd`, `jq`, `yq`) are not here.
+    "sed",
     // Their Windows equivalents, so careful mode doesn't ask for `dir` or `type`.
-    "dir", "type", "where", "findstr", "more", "ver", "vol", "tasklist", "systeminfo",
+    "dir", "type", "where", "findstr", "ver", "vol", "tasklist", "systeminfo",
 ];
 /// Options that make a looking command write a file, run a program or follow a symlink out of the project.
-const RISKY_LONG: &[&str] =
-    &["--pre", "--output", "--exec", "--follow", "--ext-diff", "--config", "--dereference", "--files-from", "--hostname-bin", "--search-zip", "--in-place"];
-const RISKY_SHORT: &[char] = &['o', 'C', 'R', 'L', 'f', 'x', 'e', 'i'];
+const RISKY_LONG: &[&str] = &[
+    "--pre", "--output", "--exec", "--follow", "--ext-diff", "--config", "--dereference", "--files-from", "--hostname-bin", "--search-zip",
+    "--in-place", "--compress-program", "--pager",
+];
+const RISKY_SHORT: &[char] = &['o', 'C', 'R', 'L', 'f', 'x', 'e', 'i', 'P'];
 /// Options that mean something risky only for one program.
 fn risky_short_for(program: &str) -> &'static [char] {
     match program {
@@ -556,7 +561,7 @@ pub fn looks_only(command: &str, cwd: &Path, trusted: bool) -> bool {
     if masked.replace("&&", "").contains('&') {
         return false;
     }
-    let parts: Vec<&str> = masked.split(['|', '&', ';']).map(str::trim).filter(|p| !p.is_empty()).collect();
+    let parts = split_at_operators(&command);
     !parts.is_empty() && parts.iter().all(|p| simple_looks_only(p, cwd, trusted))
 }
 
@@ -573,12 +578,153 @@ fn git_config_is_plain(cwd: &Path) -> bool {
     !RUNS.iter().any(|r| config.contains(r))
 }
 
+/// One word of a simple command as the shell would see it: quotes removed, and whether it expands something
+/// (`$VAR`, `` `cmd` ``) outside single quotes.
+struct Word {
+    text: String,
+    expands: bool,
+}
+
+/// Splits one simple command into words the way the shell does: whitespace outside quotes separates, quotes group,
+/// and `$` or a backquote outside single quotes is remembered as an expansion.
+fn words(command: &str) -> Vec<Word> {
+    let windows = cfg!(windows);
+    let mut out = Vec::new();
+    let mut cur = Word { text: String::new(), expands: false };
+    let mut started = false;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for c in command.chars() {
+        if escaped {
+            escaped = false;
+            cur.text.push(c);
+            started = true;
+            continue;
+        }
+        if quote == Some('\'') && !windows {
+            if c == '\'' {
+                quote = None;
+            } else {
+                cur.text.push(c);
+            }
+            started = true;
+            continue;
+        }
+        if c == '\\' && (!windows || quote.is_some()) && !(windows && quote == Some('\'')) {
+            // A backslash escapes the next character (literal in the word), as in `unquoted`.
+            escaped = true;
+            started = true;
+            continue;
+        }
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                } else {
+                    if c == '$' || c == '`' {
+                        cur.expands = true;
+                    }
+                    cur.text.push(c);
+                }
+                started = true;
+            }
+            None if c == '"' || (c == '\'' && !windows) => {
+                quote = Some(c);
+                started = true;
+            }
+            None if c.is_whitespace() => {
+                if started {
+                    out.push(std::mem::replace(&mut cur, Word { text: String::new(), expands: false }));
+                    started = false;
+                }
+            }
+            None => {
+                if c == '$' || c == '`' {
+                    cur.expands = true;
+                }
+                cur.text.push(c);
+                started = true;
+            }
+        }
+    }
+    if started || !cur.text.is_empty() {
+        out.push(cur);
+    }
+    out
+}
+
+/// Splits a command line at operators outside quotes, keeping each part's original text (quotes included).
+fn split_at_operators(command: &str) -> Vec<&str> {
+    let windows = cfg!(windows);
+    let mut out = Vec::new();
+    let mut start = 0;
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for (i, c) in command.char_indices() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        if c == '\\' && (!windows || quote.is_some()) && !(windows && quote == Some('\'')) {
+            escaped = true;
+            continue;
+        }
+        match quote {
+            Some(q) => {
+                if c == q {
+                    quote = None;
+                }
+            }
+            None if c == '"' || (c == '\'' && !windows) => quote = Some(c),
+            None if matches!(c, '|' | '&' | ';' | '\n') => {
+                let part = command[start..i].trim();
+                if !part.is_empty() {
+                    out.push(part);
+                }
+                start = i + c.len_utf8();
+            }
+            None => {}
+        }
+    }
+    let part = command[start..].trim();
+    if !part.is_empty() {
+        out.push(part);
+    }
+    out
+}
+
+/// `sed` only when it merely prints: `-n` on, no script file and no other option, and the script is made of addresses
+/// and the printing commands only (`1,40p`, `/x/d`, `$p`) — no `e`, `w`, `r` or `s///e`.
+fn sed_looks_only(rest: &[Word]) -> bool {
+    let mut quiet = false;
+    let mut script = None;
+    for w in rest {
+        if script.is_none() && w.text.starts_with('-') {
+            match w.text.as_str() {
+                "-n" | "--quiet" | "--silent" => quiet = true,
+                "--" => {}
+                _ => return false,
+            }
+            continue;
+        }
+        if script.is_none() {
+            script = Some(w.text.as_str());
+            if w.text.is_empty()
+                || !w.text.chars().all(|c| c.is_ascii_digit() || matches!(c, ',' | ';' | '$' | ' ' | 'p' | 'd' | 'q' | '=' | 'l' | 'n'))
+            {
+                return false;
+            }
+        }
+    }
+    quiet && script.is_some()
+}
+
 fn simple_looks_only(command: &str, cwd: &Path, trusted: bool) -> bool {
-    let words: Vec<String> = command.split_whitespace().map(|w| w.trim_matches(['"', '\'']).to_string()).collect();
-    let Some(first) = words.first().map(String::as_str) else { return false };
-    let program = program_name(first);
-    let rest = if program == "git" {
-        let args: Vec<&str> = words[1..].iter().map(String::as_str).collect();
+    let words = words(command);
+    let Some(first) = words.first().filter(|w| !w.expands) else { return false };
+    let program = program_name(&first.text);
+    let rest: &[Word] = if program == "git" {
+        let args: Vec<&str> = words[1..].iter().map(|w| w.text.as_str()).collect();
         let Some(at) = git_subcommand_index(&args) else { return false };
         // Options before the subcommand must not redirect git at another folder or set config for this run.
         if args[..at].iter().any(|a| GIT_GLOBAL_VALUE.contains(a) || a.starts_with("-C") || a.starts_with("-c")) {
@@ -594,13 +740,18 @@ fn simple_looks_only(command: &str, cwd: &Path, trusted: bool) -> bool {
     } else {
         return false;
     };
-    if program == "find" && rest.iter().any(|w| FIND_RISKY.contains(&w.as_str())) {
+    if program == "sed" && !sed_looks_only(rest) {
         return false;
     }
-    if matches!(program, "sed" | "awk" | "gawk") && rest.iter().any(|w| STREAM_WRITES.contains(&w.as_str())) {
+    if program == "find" && rest.iter().any(|w| FIND_RISKY.contains(&w.text.as_str())) {
         return false;
     }
     rest.iter().all(|w| {
+        // An argument a shell would expand (`"$HOME"`, `` `id` ``) cannot be judged by its text.
+        if w.expands {
+            return false;
+        }
+        let w = w.text.as_str();
         if let Some(long) = w.strip_prefix("--") {
             return !RISKY_LONG.iter().any(|r| format!("--{long}").starts_with(r));
         }
@@ -615,8 +766,10 @@ fn simple_looks_only(command: &str, cwd: &Path, trusted: bool) -> bool {
         if let Some(short) = w.strip_prefix('-') {
             return !short.chars().any(|c| RISKY_SHORT.contains(&c) || risky_short_for(program).contains(&c));
         }
-        // Words are checked as paths: patterns and messages pass, anything reaching outside doesn't.
-        !w.contains("..") && !Path::new(w).is_absolute() && util::inside(cwd, &cwd.join(w))
+        // Words are checked as paths, quoted or not: patterns and messages pass, anything reaching outside doesn't,
+        // and a credential file asks like it does for the read tool.
+        let path = cwd.join(w);
+        !w.contains("..") && !Path::new(w).is_absolute() && util::inside(cwd, &path) && !secret(&path)
     })
 }
 
