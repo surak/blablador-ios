@@ -31,7 +31,9 @@ impl Seen {
         if matches!(tool, "read_page" | "web_search") {
             let mut asked = String::new();
             strings(&serde_json::from_str(arguments).unwrap_or_default(), &mut asked);
-            self.addresses.extend(addresses(text, false).into_iter().filter(|a| !asked.contains(a.as_str())));
+            // Every reading of what the call named, bare words included.
+            let named: HashSet<String> = addresses(&asked, true).into_iter().chain(addresses(&asked.replace("\\/", "/"), true)).collect();
+            self.addresses.extend(addresses(text, false).into_iter().filter(|a| !named.contains(a)));
         }
     }
 

@@ -372,7 +372,7 @@ impl App {
                 Some(match mode {
                     "yolo" => "Yolo: commands run without asking",
                     "careful" => "Careful: commands that change something ask first",
-                    _ => "Default: only commands that can't be undone ask first",
+                    _ => "Default: commands that can't be undone ask first, and any once the chat read the web",
                 }
                 .to_string())
             }

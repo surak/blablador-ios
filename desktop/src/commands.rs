@@ -57,9 +57,9 @@ pub const TABLE: &[(&str, &str)] = &[
     ("image", "Image mode: draw what is asked, or edit the attached picture (/image ASK)"),
     ("video", "Video mode: a video with sound, from the ask or an attached picture (/video ASK)"),
     ("speech", "Speech mode: Drama 3 says the text (/speech TEXT)"),
-    ("yolo", "Run commands without asking (/default asks before what can't be undone again)"),
+    ("yolo", "Run commands without asking (/default asks again)"),
     ("careful", "Ask before every command that changes something"),
-    ("default", "Ask only before commands that can't be undone"),
+    ("default", "Ask before commands that can't be undone, and before any after the chat read the web"),
     ("talk", "Talk with Blablador: listens, answers out loud (/talk off ends it)"),
 ];
 

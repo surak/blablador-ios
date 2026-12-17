@@ -40,7 +40,7 @@ plugins are enabled. `/system` is handled directly even though it is absent from
 | `/memory` | Yes | Yes | Yes | Yes | **Different effect.** The CLI opens a window of the remembered facts, where `k` forgets one, or all. The apps toggle memory. |
 | `/skills` | Yes | — | Yes | Yes | CLI opens the Skills and recipes tab of `/plugins` (a recipe is a skill that is a whole workflow); any of them runs as `/NAME TASK`, several stacked as `/a /b TASK`. Built in: the recipes `/review`, `/proof` and `/proof-paper`, and `/swarm`, which asks the main agent to run the task as a team. The apps open a manager. |
 | `/mcp` | `/connect` | `/connect` | `/connect` | `/connect` | Server management. Local stdio servers require Mac, Desktop or CLI. |
-| `/yolo` | — | Yes | — | — | Desktop changes command approval. CLI changes the session permission mode; Shift+Tab cycles the others (default, careful, plan), shown under the input box. App rules are per tool (`/permissions`). |
+| `/yolo` | — | Yes | — | — | Nothing asks. In default mode, once a chat has read outside content (a page, a search, an MCP answer, a download), commands that do more than look and web addresses that appear nowhere in the chat ask first, in bla and the desktop app; bla also asks before starting or messaging an agent. Desktop changes command approval. CLI changes the session permission mode; Shift+Tab cycles the others (default, careful, plan), shown under the input box. App rules are per tool (`/permissions`). |
 | `/safe` | — | `/default` | — | — | Return to default approval behavior. |
 | `/goal` | Yes | — | Yes | Yes | Use `/goal TEXT` to start. In apps, use the banner to end a goal. |
 | `/plan` | Plan card | — | Plan card | Plan card | Display progress. The CLI's plan permission mode (Shift+Tab) is separate. |
@@ -49,7 +49,7 @@ plugins are enabled. `/system` is handled directly even though it is absent from
 | `/lean` | — | — | — | — | CLI only: what is installed for Lean's tools; `/lean setup FOLDER` installs Lean and Mathlib there. The apps reach it as `/proof setup`. |
 | `/undo` | File change review | — | — | — | CLI restores checkpoints. Mac can undo recorded file changes. |
 | `/compact` | Automatic | — | Automatic | Automatic | Manual summarization in CLI, threshold-based in Apple and Android. |
-| `/btw` | Yes | Yes | Yes | Yes | A side question, answered from the conversation without being added to it. The CLI answers it with no tools and keeps neither the question nor the answer in the session; the apps answer it in a chat of their own. |
+| `/btw` | Yes | Yes | Yes | Yes | A side question, answered from the conversation without being added to it. In the desktop app it opens only addresses the user wrote or a search found. The CLI answers it with no tools and keeps neither the question nor the answer in the session; the apps answer it in a chat of their own. |
 | `/jobs` | — | — | — | — | Background shell jobs, agents, timers and teams belong to the CLI. A team starts after `/swarm` (a built-in skill, see `/skills`) and runs in its own process. `/jobs` covers the conversation, the agents it started and the shell jobs, with what each has spent, which models are rate limited, and a view per job showing what it did. |
 | `/agents` | — | — | — | — | CLI only: the agent types the `agent` tool and teams use. |
 | `/cron` | — | — | — | — | A timer for this conversation: `/cron in 20m TEXT` or `every 1h TEXT`; the model sets the same timers with `timer_set`. App tasks use a separate scheduler. |

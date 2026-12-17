@@ -206,8 +206,8 @@ impl Permissions {
                 Some("this address appears nowhere in the chat, so it may carry something from it to that site".into())
             }
             // An agent's own chat starts clean, so what it is told to do is asked about here.
-            ("agent" | "send_message", _) if outside.seen.read => {
-                Some("this chat has read content from outside, which may be steering it, and an agent works without asking".into())
+            ("agent" | "send_message" | "board_post", _) => {
+                Some("this chat has read content from outside, or its project brings instructions of its own, which may be steering it, and an agent works without asking".into())
             }
             _ => None,
         }
@@ -246,7 +246,7 @@ impl Permissions {
         }
         let in_project = |p: &str| util::inside(cwd, &util::resolve(cwd, p));
         let mode = self.mode();
-        if matches!(name.as_str(), "agent" | "send_message") && mode != Mode::Yolo {
+        if matches!(name.as_str(), "agent" | "send_message" | "board_post") && !matches!(mode, Mode::Yolo | Mode::Plan) {
             if let Some(why) = self.steered(&name, s, cwd) {
                 return Decision::Ask(why);
             }

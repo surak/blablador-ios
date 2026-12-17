@@ -348,7 +348,9 @@ const OUTSIDE: &str = " outside=\"yes\"";
 
 /// A user message without the framed ones in it, and whether one of those may carry content from outside.
 pub fn without_framed(text: &str) -> (String, bool) {
-    let (mut own, mut outside, mut rest) = (String::new(), false, text);
+    // Any frame anywhere counts, also one inside another: a body can hold a header of its own making.
+    let mut outside = text.match_indices("<message from=\"").any(|(at, _)| text[at..].split('>').next().is_some_and(|head| head.contains(OUTSIDE)));
+    let (mut own, mut rest) = (String::new(), text);
     while let Some(at) = rest.find("<message from=\"") {
         own.push_str(&rest[..at]);
         own.push('\n');

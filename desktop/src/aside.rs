@@ -102,7 +102,8 @@ pub async fn run(turn: Turn, events: Events) {
     // Nobody is asked here, so only pages that were named or found may be opened: see blablador_models::outside.
     let mut seen = blablador_models::outside::Seen::default();
     for m in turn.context.iter().filter(|m| m["role"] == "user") {
-        seen.user(m["content"].as_str().unwrap_or_default());
+        // Attached files are folded into the text; what they name was not written by the user.
+        seen.user(m["content"].as_str().unwrap_or_default().split("\n\n[Attached file:").next().unwrap_or_default());
     }
     seen.user(&aside.question);
 
