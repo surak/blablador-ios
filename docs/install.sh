@@ -100,6 +100,9 @@ latest_tag() {
     fi
 }
 
+# Only a version asked for by name may be one from before releases were signed: whoever could publish a release
+# could otherwise point "latest" at an old-looking tag with an unsigned list.
+asked=${VERSION:+yes}
 [ -n "$VERSION" ] || VERSION=$(latest_tag)
 [ -n "$VERSION" ] || die 'could not ask GitHub for the latest version; pass --version v3.12.1'
 version=${VERSION#v}
@@ -140,7 +143,7 @@ trap 'rm -rf "$tmp"' EXIT INT TERM
 fetch "$base/$name" "$tmp/$name" || die "could not download $base/$name"
 fetch "$base/SHA256SUMS.txt" "$tmp/SHA256SUMS.txt" || die 'could not download SHA256SUMS.txt'
 
-if older "$version" "$FIRST_SIGNED"; then
+if [ "$asked" = yes ] && printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+$' && older "$version" "$FIRST_SIGNED"; then
     say "bla $version was released before releases were signed; only its checksum is checked"
 elif [ "${BLA_INSTALL_UNSIGNED:-}" = 1 ]; then
     say 'BLA_INSTALL_UNSIGNED=1: the signature on SHA256SUMS.txt is not checked'

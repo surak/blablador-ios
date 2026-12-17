@@ -50,13 +50,25 @@ gh release download "$TAG" -R "$REPO" -D "$work/files"
 rm -f "$work/files/SHA256SUMS.txt" "$work/files/SHA256SUMS.txt.sig"
 
 cd "$work/files"
+# The Mac and Android files must all be there: a list signed without one leaves its updates nothing to fetch.
+for file in "Blablador-$VERSION-macOS.dmg" "Blablador-$VERSION-macOS.zip" "Blablador-$VERSION-android.apk"; do
+    [ -f "$file" ] || { echo "$file is missing from the release; not signing" >&2; exit 1; }
+done
 for file in *; do
     case $file in
         "Blablador-$VERSION-macOS.dmg"|"Blablador-$VERSION-macOS.zip"|"Blablador-$VERSION-android.apk")
             # Not built by CI: it must be the maintainer's own build, still in dist/.
             cmp -s "$file" "$ROOT/dist/$file" || { echo "$file on the release is not dist/$file from this computer; not signing" >&2; exit 1; }
             echo "Matches dist/: $file" ;;
-        *) gh attestation verify "$file" -R "$REPO" >/dev/null || { echo "$file has no attestation from $REPO's workflows; not signing" >&2; exit 1; } ;;
+        *)
+            # Made for this release by its own workflow: an attestation of an older release's file, uploaded again
+            # under a new name, names another ref or another file.
+            case $file in *xbox*|*Xbox*|*.msixbundle|*.appx*) workflow=xbox.yml ;; *) workflow=desktop.yml ;; esac
+            gh attestation verify "$file" -R "$REPO" --signer-workflow "$REPO/.github/workflows/$workflow" \
+                --source-ref "refs/tags/$TAG" --format json > "$work/attestation.json" 2>/dev/null ||
+                { echo "$file has no attestation from $workflow for $TAG; not signing" >&2; exit 1; }
+            grep -q "\"name\": *\"$file\"" "$work/attestation.json" ||
+                { echo "$file's attestation is for another file; not signing" >&2; exit 1; } ;;
     esac
 done
 echo "Attested: every file built by CI."

@@ -65,7 +65,9 @@ tagline from the release name for their banners. Check [Swift](../../Tests/Blabl
   rewrite `SHA256SUMS.txt` and remove its signature, so sign after they finish.
 - **Sign the release last**, on the release Mac: `scripts/sign-release.sh vX.Y.Z`. It downloads every file,
   requires GitHub's attestation for each file CI built, and requires the hand-uploaded Mac and Android files
-  to carry their exact release names and match the copies `make release` left in `dist/`. Then it signs a fresh `SHA256SUMS.txt` with `~/.config/blablador/release-ed25519.pem` and uploads
+  to carry their exact release names and match the copies `make release` left in `dist/`. CI files must be
+  attested by `desktop.yml` or `xbox.yml` running for the release's tag, under their own names, so builds attached
+  by a manual run of a workflow are refused: publish the release to start them. Then it signs a fresh `SHA256SUMS.txt` with `~/.config/blablador/release-ed25519.pem` and uploads
   `SHA256SUMS.txt.sig`. Until then [bla update](../../cli/src/update.rs), [install.sh](../install.sh) and apt
   refuse the release. The key never goes to CI or GitHub; keep a copy somewhere safe. Its public half is pinned
   in `update.rs`, `install.sh` and `apt.yml`; add a new key there a release before it signs.
