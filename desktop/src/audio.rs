@@ -108,11 +108,11 @@ fn input_stream(into: Arc<Mutex<Vec<f32>>>) -> Result<cpal::Stream, String> {
     let host = cpal::default_host();
     let device = host.default_input_device().ok_or("No microphone.")?;
     let config = device.default_input_config().map_err(|e| format!("microphone: {e}"))?;
-    let rate = config.sample_rate().0;
+    let rate = config.sample_rate();
     let channels = (config.channels() as usize).max(1);
     let format = config.sample_format();
     let config: cpal::StreamConfig = config.into();
-    let trouble = |e: cpal::StreamError| eprintln!("microphone: {e}");
+    let trouble = |e: cpal::Error| eprintln!("microphone: {e}");
     let mut carry = 0.0f32;
     let step = rate as f32 / WHISPER_RATE as f32;
     let mut take = move |samples: &[f32]| {
@@ -127,15 +127,15 @@ fn input_stream(into: Arc<Mutex<Vec<f32>>>) -> Result<cpal::Stream, String> {
         lock(&into).extend(out);
     };
     let stream = match format {
-        cpal::SampleFormat::F32 => device.build_input_stream(&config, move |d: &[f32], _: &_| take(d), trouble, None),
+        cpal::SampleFormat::F32 => device.build_input_stream(config.clone(), move |d: &[f32], _: &_| take(d), trouble, None),
         cpal::SampleFormat::I16 => device.build_input_stream(
-            &config,
+            config.clone(),
             move |d: &[i16], _: &_| take(&d.iter().map(|s| *s as f32 / i16::MAX as f32).collect::<Vec<_>>()),
             trouble,
             None,
         ),
         cpal::SampleFormat::U16 => device.build_input_stream(
-            &config,
+            config.clone(),
             move |d: &[u16], _: &_| take(&d.iter().map(|s| (*s as f32 - 32768.0) / 32768.0).collect::<Vec<_>>()),
             trouble,
             None,
@@ -228,18 +228,18 @@ fn output_stream(from: Arc<Mutex<VecDeque<f32>>>) -> Result<(cpal::Stream, u32, 
     let host = cpal::default_host();
     let device = host.default_output_device().ok_or("No loudspeaker.")?;
     let config = device.default_output_config().map_err(|e| format!("loudspeaker: {e}"))?;
-    let rate = config.sample_rate().0;
+    let rate = config.sample_rate();
     let channels = (config.channels() as usize).max(1);
     let format = config.sample_format();
     let config: cpal::StreamConfig = config.into();
-    let trouble = |e: cpal::StreamError| eprintln!("loudspeaker: {e}");
+    let trouble = |e: cpal::Error| eprintln!("loudspeaker: {e}");
     let next = move |n: usize| -> Vec<f32> {
         let mut buf = lock(&from);
         (0..n).map(|_| buf.pop_front().unwrap_or(0.0)).collect()
     };
     let stream = match format {
         cpal::SampleFormat::F32 => device.build_output_stream(
-            &config,
+            config.clone(),
             move |d: &mut [f32], _: &_| {
                 let got = next(d.len());
                 for (slot, s) in d.iter_mut().zip(got) {
@@ -250,7 +250,7 @@ fn output_stream(from: Arc<Mutex<VecDeque<f32>>>) -> Result<(cpal::Stream, u32, 
             None,
         ),
         cpal::SampleFormat::I16 => device.build_output_stream(
-            &config,
+            config.clone(),
             move |d: &mut [i16], _: &_| {
                 let got = next(d.len());
                 for (slot, s) in d.iter_mut().zip(got) {
@@ -261,7 +261,7 @@ fn output_stream(from: Arc<Mutex<VecDeque<f32>>>) -> Result<(cpal::Stream, u32, 
             None,
         ),
         cpal::SampleFormat::U16 => device.build_output_stream(
-            &config,
+            config.clone(),
             move |d: &mut [u16], _: &_| {
                 let got = next(d.len());
                 for (slot, s) in d.iter_mut().zip(got) {
