@@ -193,16 +193,17 @@ impl Store {
     }
 }
 
-/// The Mac app's binary: the one bla came in, or the one in Applications.
+/// The Mac app's binary, when this bla is the one that came in it. The app hands its decrypted chats and memories
+/// only to programs signed by its developer, so a bla from elsewhere (install.sh, cargo) keeps its own memory, as on
+/// Linux and Windows.
 pub fn mac_app() -> Option<PathBuf> {
-    // A build of the app to try out, instead of the installed one.
+    // A build of the app to try out, with the bla built into it.
     if let Some(app) = std::env::var_os("BLABLADOR_APP").map(PathBuf::from).filter(|p| p.is_file()) {
         return Some(app);
     }
-    let me = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok());
-    let bundled = me.and_then(|p| Some(p.parent()?.parent()?.join("MacOS").join("Blablador")));
-    let home = crate::util::home().join("Applications/Blablador.app/Contents/MacOS/Blablador");
-    [bundled, Some(PathBuf::from("/Applications/Blablador.app/Contents/MacOS/Blablador")), Some(home)].into_iter().flatten().find(|p| p.is_file())
+    let me = std::env::current_exe().ok().and_then(|p| p.canonicalize().ok())?;
+    let bundled = me.parent()?.parent()?.join("MacOS").join("Blablador");
+    (me.parent()?.file_name()? == "Resources" && bundled.is_file()).then_some(bundled)
 }
 
 fn run_app(app: &Path, args: &[&str]) -> Result<String, String> {

@@ -1,4 +1,7 @@
 import SwiftUI
+#if os(macOS)
+import Security
+#endif
 
 /// Starts the app, or on the Mac the `bla` command when the binary is run with `--cli`.
 @main
@@ -9,6 +12,12 @@ enum Launcher {
         if arguments.first == "--cli" {
             Task { @MainActor in await BlaCommand.run(Array(arguments.dropFirst())) }
             dispatchMain()
+        }
+        // Decrypted chats and memories go only to Blablador's own programs (the bla it ships), not to whatever else
+        // runs as this user: the app opens its key without asking, so the caller has to be checked here.
+        if arguments.first == "--chats" || arguments.first == "--memory", !CommandCaller.isOurs() {
+            FileHandle.standardError.write(Data("Blablador \(arguments.first ?? ""): only programs signed by Blablador's developer may use this.\n".utf8))
+            exit(77)
         }
         if arguments.first == "--chats" {
             exit(ChatsCommand.run(Array(arguments.dropFirst())))
@@ -22,6 +31,37 @@ enum Launcher {
         BlabladorApp.main()
     }
 }
+
+#if os(macOS)
+/// Who started the app with a command.
+enum CommandCaller {
+    /// Whether the program that started this one is signed by the same Apple developer team as the app. Checked by
+    /// its process id, which stays its own while it waits for this one; once it has gone, the parent is launchd.
+    static func isOurs() -> Bool {
+        let parent = getppid()
+        guard parent > 1, let team = team() else { return false }
+        var code: SecCode?
+        var requirement: SecRequirement?
+        guard SecCodeCopyGuestWithAttributes(nil, [kSecGuestAttributePid: parent] as CFDictionary, [], &code) == errSecSuccess, let code,
+              SecRequirementCreateWithString("anchor apple generic and certificate leaf[subject.OU] = \"\(team)\"" as CFString, [], &requirement) == errSecSuccess,
+              let requirement else { return false }
+        return SecCodeCheckValidity(code, [], requirement) == errSecSuccess
+    }
+
+    /// The app's own developer team; an app signed without one can't tell its programs from others.
+    private static func team() -> String? {
+        var me: SecCode?
+        var staticMe: SecStaticCode?
+        var info: CFDictionary?
+        guard SecCodeCopySelf([], &me) == errSecSuccess, let me,
+              SecCodeCopyStaticCode(me, [], &staticMe) == errSecSuccess, let staticMe,
+              SecCodeCopySigningInformation(staticMe, SecCSFlags(rawValue: kSecCSSigningInformation), &info) == errSecSuccess,
+              let team = (info as? [String: Any])?[kSecCodeInfoTeamIdentifier as String] as? String,
+              !team.isEmpty, team.allSatisfy({ $0.isLetter || $0.isNumber }) else { return nil }
+        return team
+    }
+}
+#endif
 
 struct BlabladorApp: App {
 #if os(macOS)

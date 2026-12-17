@@ -68,6 +68,12 @@ such as audits and `--json` runs stay out of app history. [ChatsCommand](../../B
 matches `cliSession` or an existing app chat ID, preserves unchanged messages and writes through the app's
 encrypted conversation library. This ID serves a different purpose from `blaSession` in a proof chat.
 
+`--chats` and `--memory` hand out decrypted data and the app opens its Keychain key for them without asking, so
+the [launcher](../../Blablador/Blablador/BlabladorApp.swift) answers only when the program that started it is
+signed by the app's own developer team (exit 77 otherwise): the `bla` built into the app, not a shell or other
+software of the same user. A program that can start that `bla` can still ask through it. `put` ignores the
+caller's working folder: only the user gives a chat a folder its agent may change.
+
 A chat can be renamed in the app (history context menu or swipe, or the pencil in the toolbar) and in bla
 (`/rename` or the picker). The app stores a name the user chose as `customTitle` on the conversation, and its
 helper model only names a chat that still has its first words. `bla` tells the app with
@@ -132,8 +138,9 @@ parent's transcript.
 
 ## Memory and search
 
-The [CLI memory plugin](../../cli/src/plugins/memory.rs) first looks for the native app on Mac. When found, it
-calls `Blablador --memory` to list, add, update, remove or forget facts.
+The [CLI memory plugin](../../cli/src/plugins/memory.rs) uses the native app on Mac when it is the `bla` built
+into that app. It then calls `Blablador --memory` to list, add, update, remove or forget facts. A `bla` from
+`install.sh` or cargo keeps its own memory, as on Linux and Windows.
 [MemoryCommand](../../Blablador/Blablador/Memory.swift) runs in the app process that can read the encryption
 key. Otherwise the CLI reads the Rust desktop store's encrypted `memories.json`, including on a Mac without
 the native app. The CLI snapshots facts for the session prompt. A new `BLA_HOME` alone does **not**

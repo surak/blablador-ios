@@ -138,7 +138,7 @@ final class ConversationLibrary: ObservableObject {
 }
 
 /// `Blablador --chats …`: how bla shares the app's chat history, since only the app can open its key in the Keychain.
-/// `put` reads a chat as JSON on stdin (`cliSession`, `title`, `model`, `cwd`, `messages` of `role`/`content`) and adds
+/// `put` reads a chat as JSON on stdin (`cliSession`, `title`, `model`, `messages` of `role`/`content`; a `cwd` is ignored) and adds
 /// or updates it; `list` and `get ID` give bla the app's chats to resume; `rename SESSION NAME` gives a chat the name the user chose in bla.
 enum ChatsCommand {
     struct Incoming: Decodable {
@@ -182,7 +182,8 @@ enum ChatsCommand {
             conversation.cliSession = chat.cliSession
             if conversation.title.isEmpty { conversation.title = chat.title ?? "bla" }
             if let model = chat.model, !model.isEmpty { conversation.model = model }
-            if let cwd = chat.cwd, conversation.workspace == nil { conversation.workspace = cwd }
+            // The folder isn't taken from the caller: a chat's folder is where its agent may change files, and only
+            // the user chooses that, in the app.
             conversation.updatedAt = Date()
             if let index { all.remove(at: index) }
             all.insert(conversation, at: 0)
