@@ -21,7 +21,7 @@ regex = "1"
 url = "2"
 aes-gcm = "0.10"
 rand = "0.8"
-base64 = "0.22"
+base64 = "0.23"
 flate2 = "1"
 directories = "6"
 keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
