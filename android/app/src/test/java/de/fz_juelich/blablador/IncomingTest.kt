@@ -6,8 +6,10 @@ import org.junit.Assert.assertNull
 import org.junit.Test
 
 class IncomingTest {
-    @Test fun askLinkSendsTheQuestion() {
-        assertEquals(Incoming.Ask("What is JUPITER?"), Incoming.parse("blablador://ask?q=What%20is%20JUPITER%3F"))
+    @Test fun askLinkFillsTheComposerAndLocksMemoryInsteadOfSending() {
+        // A link never sends by itself; it is shown in the composer, and the chat starts memory-locked.
+        assertEquals(Incoming.Share("What is JUPITER?", locked = true),
+            Incoming.parse("blablador://ask?q=What%20is%20JUPITER%3F"))
     }
 
     @Test fun newLinkFillsTheComposer() {
