@@ -29,7 +29,8 @@ jobs:
        contains(github.event.comment.body, '/blablador-review') &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    # Vendored libraries (shared/web/*.min.*) are skipped; see --append-system-prompt.
+    timeout-minutes: 60
     # Claude Code talks the Anthropic Messages API to Blablador: it accepts
     # Authorization: Bearer and rejects x-api-key. Every model role maps to the
     # same Blablador model, because the Anthropic names do not exist there.
@@ -76,3 +77,4 @@ jobs:
             "Bash(gh pr checks:*)" "Bash(gh pr comment:*)" "Bash(gh issue view:*)"
             "Bash(gh issue list:*)" "Bash(gh search:*)" "Bash(gh api:*)"
             --disallowedTools "Bash(git push:*)" "mcp__github_file_ops"
+            --append-system-prompt "Files matching shared/web/*.min.js and shared/web/*.min.css are third-party libraries as npm publishes them, verified against npm's hashes by scripts/web-assets.py. Never read, diff or review them. Do not fetch the pull request's whole diff at once: list the changed files with gh pr diff --name-only, then read the diff of each other file separately."
