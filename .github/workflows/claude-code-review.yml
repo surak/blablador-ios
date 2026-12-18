@@ -29,7 +29,7 @@ jobs:
        contains(github.event.comment.body, '/blablador-review') &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
-    # Six vendored libraries in shared/web are skipped (CI checks them against npm); see --append-system-prompt.
+    # The vendored libraries in shared/web are checked against npm, then skipped; see --append-system-prompt.
     timeout-minutes: 60
     # Claude Code talks the Anthropic Messages API to Blablador: it accepts
     # Authorization: Bearer and rejects x-api-key. Every model role maps to the
@@ -48,6 +48,27 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           fetch-depth: 1
+
+      # The preview libraries are skipped by the review below, so they are checked against npm here first.
+      # Only for a pull_request run, whose checkout is the pull request's merge commit (a comment run checks out
+      # main): the libraries are checked against npm, and only then does the review below skip them.
+      - name: Preview libraries match npm
+        id: libraries
+        if: github.event_name == 'pull_request'
+        run: |
+          if [ -f scripts/web-assets.py ]; then
+            python3 -I scripts/web-assets.py --verify
+            echo "note=$NOTE" >> "$GITHUB_OUTPUT"
+          fi
+        env:
+          NOTE: >-
+            This job has already run scripts/web-assets.py --verify: it fetched the npm packages pinned in the script
+            and checked that shared/web/katex.min.js, auto-render.min.js, katex.min.css, marked.min.js,
+            mermaid.min.js, purify.min.js and LICENSES.txt are exactly what it produces from them. So do not read
+            those seven files; review any change to scripts/web-assets.py, its pinned hashes and the workflows
+            instead, and every other file under shared/web normally. Get the diff without them:
+            gh pr diff ${{ github.event.pull_request.number }} --repo ${{ github.repository }}
+            --exclude 'shared/web/*.min.js' --exclude 'shared/web/*.min.css' --exclude shared/web/LICENSES.txt
 
       - name: Run Blablador Code Review
         id: blablador-review
@@ -77,4 +98,4 @@ jobs:
             "Bash(gh pr checks:*)" "Bash(gh pr comment:*)" "Bash(gh issue view:*)"
             "Bash(gh issue list:*)" "Bash(gh search:*)" "Bash(gh api:*)"
             --disallowedTools "Bash(git push:*)" "mcp__github_file_ops"
-            --append-system-prompt "Six files are third-party libraries as npm publishes them: shared/web/katex.min.js, shared/web/auto-render.min.js, shared/web/katex.min.css, shared/web/marked.min.js, shared/web/mermaid.min.js and shared/web/purify.min.js. The required lint check runs scripts/web-assets.py --verify, which downloads the pinned npm packages and fails unless these files are byte for byte the published ones, so do not read or review their contents; review changes to scripts/web-assets.py, its pinned hashes and the workflows that run it instead. Review every other file under shared/web normally. Do not fetch the whole pull request diff at once: list the changed files with gh pr diff --name-only, then read the diff of each other file separately."
+            --append-system-prompt "Review the diff of pull request ${{ github.event.pull_request.number || github.event.issue.number }} in ${{ github.repository }}; pass that number to gh pr diff, which can't find it from this checkout. ${{ steps.libraries.outputs.note }}"
