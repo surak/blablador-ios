@@ -967,21 +967,47 @@ fn name_by_command(agent: &mut Agent, name: &str, args: &str) {
 
 /// What the input box's top edge calls this conversation: its name, or nothing while it has none — a session id says
 /// nothing anyone would recognise.
-/// The fast model's title, kept with the session once it has come and the session is saved, unless the user named
-/// the chat meanwhile.
-fn keep_title(agent: &mut Agent, pending: &mut Option<std::sync::mpsc::Receiver<String>>) {
-    let Some(rx) = pending else { return };
-    match rx.try_recv() {
-        Ok(title) => {
+/// A title the fast model is making: for which session, and where it comes.
+struct PendingTitle {
+    session: String,
+    title: std::sync::mpsc::Receiver<String>,
+}
+
+/// The fast model's title, kept with the session it was asked for once it has come, unless the user named the chat
+/// meanwhile. Shown already by the thread; if it turns out not to belong (another session now, or a name the user
+/// chose), the box gets back its rightful title. `wait` gives a title still on its way a moment, at exit.
+fn keep_title(agent: &mut Agent, screen: &tui::Screen, pending: &mut Option<PendingTitle>, wait: std::time::Duration) {
+    let Some(p) = pending else { return };
+    let got = if wait.is_zero() {
+        p.title.try_recv().map_err(|e| match e {
+            std::sync::mpsc::TryRecvError::Empty => std::sync::mpsc::RecvTimeoutError::Timeout,
+            std::sync::mpsc::TryRecvError::Disconnected => std::sync::mpsc::RecvTimeoutError::Disconnected,
+        })
+    } else {
+        p.title.recv_timeout(wait)
+    };
+    let title = match got {
+        Ok(title) => title,
+        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
             *pending = None;
-            let first = agent.session.messages.iter().find(|m| m.role == "user").and_then(|m| crate::session::first_line(&m.content));
-            if first.is_some_and(|f| agent.session.title() == f) {
-                let _ = agent.session.rename(&title);
-            }
+            return;
         }
-        Err(std::sync::mpsc::TryRecvError::Disconnected) => *pending = None,
-        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+            // Switched away while it was being made: it will not be kept, so it must not be shown either.
+            if p.session != agent.session.id {
+                *pending = None;
+                screen.set_session(&shown_title(agent));
+            }
+            return;
+        }
+    };
+    let ours = p.session == agent.session.id;
+    *pending = None;
+    let first = agent.session.messages.iter().find(|m| m.role == "user").and_then(|m| crate::session::first_line(&m.content));
+    if ours && first.is_some_and(|f| agent.session.title() == f) {
+        let _ = agent.session.rename(&title);
     }
+    screen.set_session(&shown_title(agent));
 }
 
 /// Asks `model` for a short title for a chat that starts with `first`, on its own thread; shows it with `show` and
@@ -1144,9 +1170,10 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
         screen.say(&format!("{} is a decision model, not a chat model; the chat is on {}.\n\n{first}", decide::MODEL, agent.model));
     }
     // A title being made by the fast model for a new chat.
-    let mut pending_title: Option<std::sync::mpsc::Receiver<String>> = None;
+    let mut pending_title: Option<PendingTitle> = None;
     loop {
-        keep_title(agent, &mut pending_title);
+        screen.set_session_id(&agent.session.id);
+        keep_title(agent, &screen, &mut pending_title, std::time::Duration::ZERO);
         busy.store(false, Ordering::Relaxed);
         screen.accept_empty(wizard.is_some());
         // What was typed on the command line (`bla audit PATH`) comes first, as if typed here.
@@ -1154,6 +1181,8 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
         let Some(line) = first.or_else(|| screen.read_line()) else {
             break;
         };
+        // A title that came while the user typed is kept now: they may be about to leave.
+        keep_title(agent, &screen, &mut pending_title, std::time::Duration::ZERO);
         if let Some(w) = wizard.as_mut() {
             match w.feed(&line) {
                 decide::Next::Ask(q) => screen.say(&q),
@@ -1620,12 +1649,14 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
             } else {
                 settings.title_model.trim().to_string()
             };
-            pending_title = Some(name_chat(agent.provider.clone(), model, input.to_string(), screen.namer()));
+            let session = agent.session.id.clone();
+            screen.set_session_id(&session);
+            pending_title = Some(PendingTitle { title: name_chat(agent.provider.clone(), model, input.to_string(), screen.namer(session.clone())), session });
         }
         if let Err(e) = agent.turn(input, &mut screen) {
             screen.error(&e);
         }
-        keep_title(agent, &mut pending_title);
+        keep_title(agent, &screen, &mut pending_title, std::time::Duration::ZERO);
         // A new chat is named by its first message, so the box's top edge says so from here on.
         screen.set_session(&shown_title(agent));
         // The same history as the app: this chat shows up there, and stays up to date.
@@ -1639,6 +1670,8 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
             agent.build_system();
         }
     }
+    // Leaving: a title still on its way gets a moment, so the session keeps the name that was on screen.
+    keep_title(agent, &screen, &mut pending_title, std::time::Duration::from_secs(2));
     // Exit means exit: every agent and team this chat started stops with it. Only the user's own shell commands — a
     // dev server, a long build — are asked about, since those can rightly outlive the chat. The question is put while
     // the screen is still up, and the answer is theirs.

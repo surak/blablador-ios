@@ -87,6 +87,11 @@ fn custom_name(id: &str) -> Option<String> {
     (!name.trim().is_empty() && !name.contains(char::is_control)).then_some(name)
 }
 
+/// Whether the user named this session (`/rename`).
+pub fn has_custom_name(id: &str) -> bool {
+    custom_name(id).is_some()
+}
+
 fn validate_name(name: &str) -> Result<(), String> {
     if name.trim().is_empty() || name.contains(char::is_control) || name.trim().chars().count() > 120 {
         return Err("Choose a single-line name of 1–120 characters.".into());

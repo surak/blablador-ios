@@ -498,6 +498,8 @@ struct State {
     graphics: Option<ratatui_image::picker::Picker>,
     /// Where pictures were drawn in the last frame, so turning colours into 256 leaves them alone.
     picture_areas: Vec<Rect>,
+    /// The session on screen, so a title made on the side for another one is not shown.
+    session_id: String,
     input: Vec<char>,
     cursor: usize,
     history: Vec<String>,
@@ -596,6 +598,7 @@ impl State {
             items: Vec::new(),
             graphics: None,
             picture_areas: Vec::new(),
+            session_id: String::new(),
             input: Vec::new(),
             cursor: 0,
             history: Vec::new(),
@@ -786,6 +789,7 @@ impl Screen {
             items: Vec::new(),
             graphics,
             picture_areas: Vec::new(),
+            session_id: String::new(),
             cursor: typed.len(),
             input: typed,
             history,
@@ -892,11 +896,16 @@ impl Screen {
     /// open they are otherwise indistinguishable. Set again after /rename and /resume, because that is
     /// exactly when which conversation you are in has just changed.
     /// For another thread: sets the session's name as [Screen::set_session] does.
-    pub fn namer(&self) -> impl Fn(&str) + Send + 'static {
+    /// Only while `session` is still the one on screen, and still unnamed by the user: a title that comes late for a
+    /// chat left behind is dropped.
+    pub fn namer(&self, session: String) -> impl Fn(&str) + Send + 'static {
         let state = self.state.clone();
         move |name: &str| {
             {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                if s.session_id != session || crate::session::has_custom_name(&session) {
+                    return;
+                }
                 s.info.name = crate::util::clip(name.trim(), 60).to_string();
                 s.dirty = true;
             }
@@ -905,6 +914,11 @@ impl Screen {
             let _ = write!(out, "\x1b]2;{clean} — bla\x07");
             let _ = out.flush();
         }
+    }
+
+    /// Which session is on screen now.
+    pub fn set_session_id(&self, id: &str) {
+        self.with(|s| s.session_id = id.to_string());
     }
 
     pub fn set_session(&self, name: &str) {
