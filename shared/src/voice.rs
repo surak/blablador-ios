@@ -53,7 +53,9 @@ pub fn after_echo(text: &str, spoken: &[String]) -> Option<String> {
     let left: Vec<String> = rest.iter().flat_map(|t| words(t)).collect();
     // Three words or fewer with nothing cut are too few to tell order from a question that reuses two of ours.
     let ours_again = (cut > 0 || left.len() > 3) && in_our_order(&left, &ours) >= ECHO_SHARE;
-    (left.len() >= KEPT_WORDS && !ours_again).then(|| rest.join(" "))
+    // Nothing cut: the whole turn is the user's, a one-word "Yes" too.
+    let enough = if cut == 0 { !left.is_empty() } else { left.len() >= KEPT_WORDS };
+    (enough && !ours_again).then(|| rest.join(" "))
 }
 
 /// What follows our echo in a turn, however short: a "stop" said right after the loudspeaker is still a stop.
@@ -86,6 +88,8 @@ fn echo_end(text: &str, spoken: &[String]) -> usize {
                         matched += 1;
                         reach = token + 1;
                     }
+                    // A word we said earlier in the run is the user reordering ours, not a word misheard.
+                    None if ours[recent..j].iter().any(|o| same(w, o)) => break,
                     None => {
                         misses += 1;
                         if misses > 2 {
@@ -96,7 +100,9 @@ fn echo_end(text: &str, spoken: &[String]) -> usize {
             }
             // An echo ends where we stopped (a last word Whisper lost aside), and one shared word is no echo.
             // A single word only at the very start of the turn: "And today?" shares only the answer's last word.
-            if ours.len() - j <= 1 && (matched >= 2 || (first == 0 && j == ours.len())) {
+            // Starting at the second word cuts the first unheard, so it takes more than two to be sure.
+            let needed = if first == 0 { 2 } else { 3 };
+            if ours.len() - j <= 1 && (matched >= needed || (first == 0 && j == ours.len())) {
                 cut = cut.max(reach);
             }
         }
@@ -322,6 +328,11 @@ mod tests {
         assert_eq!(after_echo("What today is it?", &ours).as_deref(), Some("What today is it?"));
         // Said first, it still ends the echo ("…today. Yes please").
         assert_eq!(echo_rest("today yes please", &ours), "yes please");
+        // Reordered or started on the second word: the user's.
+        assert_eq!(echo_rest("Is it cold?", &words("Take a coat, it is cold")), "Is it cold?");
+        assert_eq!(echo_rest("Wait, the tests failed?", &words("you should run the tests")), "Wait, the tests failed?");
+        // Nothing cut: one word is enough.
+        assert_eq!(after_echo("Yes", &ours).as_deref(), Some("Yes"));
     }
 
     #[test]

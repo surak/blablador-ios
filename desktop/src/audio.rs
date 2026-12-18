@@ -310,6 +310,8 @@ pub struct Talk {
     hearing: Arc<AtomicBool>,
     /// A request is running: a turn that overlaps it at any point is only heard as a stop.
     working: Arc<AtomicBool>,
+    /// Turns sent and not yet picked up.
+    pub waiting: Arc<std::sync::atomic::AtomicUsize>,
     /// Each turn; whether it overlapped our own voice (the echo of its last words may open it); and whether a
     /// request ran while it was heard.
     pub turns: Receiver<(Vec<f32>, bool, bool)>,
@@ -325,10 +327,12 @@ impl Talk {
         let level = Arc::new(Mutex::new(0.0));
         let hearing = Arc::new(AtomicBool::new(false));
         let working = Arc::new(AtomicBool::new(false));
+        let waiting = Arc::new(std::sync::atomic::AtomicUsize::new(0));
         let (sink, turns) = channel();
         let (ready, opened) = channel::<Result<(), String>>();
         let thread = {
             let (stop, muted, quiet_until, level, hearing, working) = (stop.clone(), muted.clone(), quiet_until.clone(), level.clone(), hearing.clone(), working.clone());
+            let waiting = waiting.clone();
             std::thread::Builder::new()
                 .name("blablador-talk".into())
                 .spawn(move || {
@@ -361,6 +365,8 @@ impl Talk {
                         }
                         for turn in turns.feed(&samples) {
                             if !playing && turn.len() as f32 / WHISPER_RATE as f32 >= MIN_SPEECH.as_secs_f32() {
+                                // Counted before it is sent, so the app never sees it neither waiting nor heard.
+                                waiting.fetch_add(1, Ordering::Relaxed);
                                 let _ = sink.send((turn, std::mem::take(&mut overlapped), during || busy));
                                 wake();
                             }
@@ -386,7 +392,7 @@ impl Talk {
                 .map_err(|e| format!("microphone: {e}"))?
         };
         opened.recv().unwrap_or_else(|_| Err("The microphone didn't open.".into()))?;
-        Ok(Talk { stop, muted, quiet_until, level, hearing, working, turns, thread: Some(thread) })
+        Ok(Talk { stop, muted, quiet_until, level, hearing, working, waiting, turns, thread: Some(thread) })
     }
 
     /// Blablador starts or stops speaking.
@@ -405,6 +411,11 @@ impl Talk {
     /// turn sharing our words is the user quoting us, as in bla.
     pub fn echo_possible(&self) -> bool {
         self.muted.load(Ordering::Relaxed) || Instant::now() < *lock(&self.quiet_until) + ECHO_AFTER
+    }
+
+    /// Nobody is talking and no turn waits to be picked up.
+    pub fn idle(&self) -> bool {
+        !self.hearing() && self.waiting.load(Ordering::Relaxed) == 0
     }
 
     /// A request starts or ends.

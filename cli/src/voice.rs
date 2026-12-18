@@ -246,8 +246,11 @@ impl Voice {
             // Once the user stopped this answer (Esc or a stop word), the rest of it stays unsaid.
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
             if !s.streaming {
-                // A new answer: its own language is found again.
-                s.reply_language = None;
+                // A new answer: its own language is found again, once the speaker gets there. Sentences of the last
+                // answer may still be waiting, and must not settle this one's.
+                if let Some(tx) = &self.sentences {
+                    let _ = tx.send(NEW_ANSWER.to_string());
+                }
             }
             s.streaming = true;
             if s.silenced {
@@ -471,7 +474,7 @@ impl Cutter {
         let trimmed = piece.trim();
         if trimmed.starts_with("```") {
             self.fenced = !self.fenced;
-            return Some("Code, on the screen.".into()).filter(|_| self.fenced);
+            return Some(CODE_NOTICE.into()).filter(|_| self.fenced);
         }
         if self.fenced {
             return None;
@@ -796,6 +799,14 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
         }
     }
     let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+    // Esc or Ctrl-T while it was written down again: dropped, as the toast said.
+    if s.discard || s.muted {
+        s.discard = false;
+        s.set(Mode::Listening);
+        drop(s);
+        log(&format!("-> dropped (Esc or muted meanwhile) text={text:?}"));
+        return;
+    }
     s.language = language;
     s.set(Mode::Listening);
     if !overlapped && (text.trim().is_empty() || (Instant::now() < s.quiet_until + ECHO_AFTER && is_echo(&heard, s.spoken.make_contiguous()))) {
@@ -857,6 +868,11 @@ fn input_stream(into: Arc<Mutex<Vec<f32>>>) -> Result<cpal::Stream, String> {
 
 // ── the loudspeaker ──────────────────────────────────────────────────────────
 
+/// Said in place of a code block.
+const CODE_NOTICE: &str = "Code, on the screen.";
+/// Not a sentence: the mark, in the speaker's queue, where a new answer begins.
+const NEW_ANSWER: &str = "\u{1}new answer";
+
 fn speak(shared: Arc<Mutex<Shared>>, api: Api, voice: Option<String>, queue: Receiver<String>) {
     let play: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
     let (stream, rate, channels) = match output_stream(play.clone()) {
@@ -877,6 +893,10 @@ fn speak(shared: Arc<Mutex<Shared>>, api: Api, voice: Option<String>, queue: Rec
         }
         match queue.recv_timeout(Duration::from_millis(30)) {
             Ok(sentence) => {
+                if sentence == NEW_ANSWER {
+                    shared.lock().unwrap_or_else(|e| e.into_inner()).reply_language = None;
+                    continue;
+                }
                 if drain(&shared, &queue, &play) {
                     continue;
                 }
@@ -946,7 +966,8 @@ fn synthesize(shared: &Arc<Mutex<Shared>>, api: &Api, voice: Option<&str>, sente
         // One voice for the whole answer, settled on its first sentence: that sentence's language, else the question's,
         // else the conversation's. Never changed halfway ("A few things stand out today." says no language, and the
         // next sentence switched to another voice).
-        if s.reply_language.is_none() {
+        // The code notice is ours, in English whatever the answer's language: it settles nothing.
+        if s.reply_language.is_none() && sentence != CODE_NOTICE {
             let settled = language_of(sentence).map(str::to_string).or_else(|| s.question_language.clone()).or_else(|| s.language.clone());
             s.reply_language = Some(settled);
         }
@@ -1125,6 +1146,8 @@ fn drain(shared: &Arc<Mutex<Shared>>, queue: &Receiver<String>, play: &Arc<Mutex
     s.hush = false;
     s.speaking = false;
     s.pending = 0;
+    // What was queued goes, a new answer's mark with it: the next answer finds its language again.
+    s.reply_language = None;
     s.quiet_until = Instant::now() + AFTER_SPEAKING;
     s.mode = Mode::Listening;
     drop(s);

@@ -1179,6 +1179,7 @@ impl App {
             self.talk = None;
             self.talk_reply = None;
             self.talk_ending = None;
+            self.talk_chat = None;
             self.stop_playing();
             return;
         }
@@ -1260,6 +1261,7 @@ impl App {
             let working = self.current.is_some_and(|id| self.running.contains_key(&id));
             talk.working(working);
             while let Ok((turn, overlapped, during)) = talk.turns.try_recv() {
+                talk.waiting.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
                 // The chat a turn belongs to is the one open when it began, not when it ends or is picked up.
                 let chat = self.talk_chat.take().unwrap_or(self.current);
                 if self.talk_busy {
@@ -1280,6 +1282,9 @@ impl App {
             }
             if talk.hearing() {
                 self.talk_chat.get_or_insert(self.current);
+            } else if talk.idle() {
+                // Heard, then dropped (playback began): the next turn is marked afresh.
+                self.talk_chat = None;
             }
         }
         // The goodbye has been said (or there was none to say): the conversation ends.
