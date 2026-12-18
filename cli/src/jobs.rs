@@ -387,7 +387,22 @@ fn output_text(bytes: &[u8], header: Option<&str>) -> String {
         Some(h) if bytes.starts_with(h.as_bytes()) => bytes.split_at(h.len()),
         _ => (&[][..], bytes),
     };
-    format!("{}{}", String::from_utf8_lossy(head), blablador_models::text::lossy(rest))
+    format!("{}{}", String::from_utf8_lossy(head), blablador_models::text::lossy(complete(rest)))
+}
+
+/// What a growing log holds up to its last whole character: a multibyte character or UTF-16 code unit still being
+/// written is held back for the next read, rather than shown as a replacement whose length moves the read mark past
+/// the character once it is complete.
+fn complete(bytes: &[u8]) -> &[u8] {
+    use blablador_models::text::{decode, Encoding};
+    match decode(bytes).map(|(_, e)| e) {
+        Some(Encoding::Utf8 { .. }) => match std::str::from_utf8(bytes) {
+            Err(e) if e.error_len().is_none() => &bytes[..e.valid_up_to()],
+            _ => bytes,
+        },
+        Some(_) => &bytes[..bytes.len() & !1],
+        None => bytes,
+    }
 }
 
 /// What an earlier session left running, newest first, for a new one to mention.
@@ -807,6 +822,15 @@ impl Jobs {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_character_split_between_reads_is_delivered_whole() {
+        let first = output_text("$ x\na\u{e4}".as_bytes().split_last().unwrap().1, Some("$ x\n"));
+        assert_eq!(first, "$ x\na");
+        let second = output_text("$ x\na\u{e4}\n".as_bytes(), Some("$ x\n"));
+        assert!(second.starts_with(&first));
+        assert_eq!(&second[first.len()..], "\u{e4}\n");
+    }
+
     #[test]
     fn output_after_a_multi_line_command_is_decoded_from_its_start() {
         let header = "$ cmd /u /c echo hi\nsecond line\n";

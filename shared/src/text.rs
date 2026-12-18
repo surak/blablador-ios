@@ -10,16 +10,24 @@ pub enum Encoding {
     Utf16Be { bom: bool },
 }
 
-/// The text of `bytes` and how it was stored; None when they look like a binary file (NUL bytes that aren't UTF-16).
+/// The text of `bytes` and how it was stored; None when they look like a binary file (NUL bytes that aren't UTF-16,
+/// or UTF-32, which isn't read).
 pub fn decode(bytes: &[u8]) -> Option<(String, Encoding)> {
+    if bytes.starts_with(&[0xFF, 0xFE, 0, 0]) || bytes.starts_with(&[0, 0, 0xFE, 0xFF]) {
+        return None;
+    }
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
         return Some((String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8 { bom: true }));
     }
-    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
-        return Some((utf16(rest, false), Encoding::Utf16Le { bom: true }));
-    }
-    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
-        return Some((utf16(rest, true), Encoding::Utf16Be { bom: true }));
+    for (mark, big) in [([0xFF, 0xFE], false), ([0xFE, 0xFF], true)] {
+        if let Some(rest) = bytes.strip_prefix(&mark) {
+            // A mark in front of NULs or control bytes is a binary file that happens to start that way.
+            if !is_text(rest, big) {
+                return None;
+            }
+            let encoding = if big { Encoding::Utf16Be { bom: true } } else { Encoding::Utf16Le { bom: true } };
+            return Some((utf16(rest, big), encoding));
+        }
     }
     match unmarked_utf16(bytes) {
         Some(false) => return Some((utf16(bytes, false), Encoding::Utf16Le { bom: false })),
@@ -54,15 +62,41 @@ pub fn encode(text: &str, encoding: Encoding) -> Vec<u8> {
     }
 }
 
-fn utf16(bytes: &[u8], big: bool) -> String {
-    let units = bytes.chunks_exact(2).map(|p| if big { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) });
-    char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
+fn units(bytes: &[u8], big: bool) -> impl Iterator<Item = u16> + '_ {
+    bytes.chunks_exact(2).map(move |p| if big { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) })
 }
 
-/// UTF-16 without a mark: every NUL byte on one side of its pair, almost none on the other, and the whole decodes to
-/// text (no stray control characters or broken surrogate pairs). Text in Latin script has a NUL in nearly every pair;
-/// Cyrillic, Greek or CJK text has them at least in its spaces and line breaks. Some(true) for big-endian. A file with
-/// no space, line break or other ASCII at all has no NUL to go by and isn't recognised.
+/// A last odd byte, half a code unit, is shown as a replacement character rather than dropped.
+fn utf16(bytes: &[u8], big: bool) -> String {
+    let mut text: String = char::decode_utf16(units(bytes, big)).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect();
+    if bytes.len() % 2 == 1 {
+        text.push(char::REPLACEMENT_CHARACTER);
+    }
+    text
+}
+
+/// Whether the first 8000 bytes, read as UTF-16, are text: no NUL or other stray control character, no noncharacter and
+/// no broken surrogate pair (one cut by the limit is fine).
+fn is_text(bytes: &[u8], big: bool) -> bool {
+    let head = &bytes[..bytes.len().min(8000) & !1];
+    let mut decoded = char::decode_utf16(units(head, big)).peekable();
+    while let Some(c) = decoded.next() {
+        let bad = match c {
+            Ok(c) => (c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0c')) || matches!(c, '\u{FFFE}' | '\u{FFFF}'),
+            Err(_) => decoded.peek().is_some(),
+        };
+        if bad {
+            return false;
+        }
+    }
+    true
+}
+
+/// UTF-16 without a mark: NUL bytes, at least two of them, mostly on one side of their pairs, and the whole decodes
+/// to text that way (see [is_text]). Text in Latin script has a NUL in nearly every pair; Cyrillic, Greek or CJK text
+/// has them at least in its spaces and line breaks, and a CJK character such as U+4E00 puts one on the other side, so
+/// both byte orders are tried and the one that reads as text wins, little-endian if both do. Some(true) for
+/// big-endian. A file with no space, line break or other ASCII at all has too few NULs to go by and isn't recognised.
 fn unmarked_utf16(bytes: &[u8]) -> Option<bool> {
     let head = &bytes[..bytes.len().min(8000) & !1];
     if head.len() < 4 {
@@ -70,29 +104,14 @@ fn unmarked_utf16(bytes: &[u8]) -> Option<bool> {
     }
     let even = head.iter().step_by(2).filter(|&&b| b == 0).count();
     let odd = head.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
-    let big = if odd > 0 && even * 20 <= odd {
-        false
-    } else if even > 0 && odd * 20 <= even {
-        true
-    } else {
+    // Text read in the wrong order or a binary file almost always fails [is_text]: a NUL code unit or a control
+    // character, so that check rather than the split of NULs decides.
+    if even + odd < 2 {
         return None;
-    };
-    let units: Vec<u16> = head.chunks_exact(2).map(|p| if big { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) }).collect();
-    let mut decoded = char::decode_utf16(units.iter().copied()).peekable();
-    let mut text = true;
-    while let Some(c) = decoded.next() {
-        match c {
-            Ok(c) if c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0c') => text = false,
-            Ok('\u{FFFE}' | '\u{FFFF}') => text = false,
-            // A pair cut by the 8000-byte limit is fine; one broken in the middle is not text.
-            Err(_) if decoded.peek().is_some() => text = false,
-            _ => {}
-        }
-        if !text {
-            return None;
-        }
     }
-    Some(big)
+    // The side with most NULs gives the likely order; the other is tried too.
+    let likely = even > odd;
+    [likely, !likely].into_iter().find(|&big| is_text(head, big) && (big == likely || !is_text(head, likely)))
 }
 
 #[cfg(test)]
@@ -132,5 +151,37 @@ mod tests {
             assert_eq!(found, encoding);
             assert_eq!(encode(&text, found), bytes);
         }
+    }
+}
+
+#[cfg(test)]
+mod review {
+    use super::*;
+
+    #[test]
+    fn cjk_whose_code_units_hold_a_nul_keeps_its_byte_order() {
+        let text = "一二三\n四五\n";
+        let bytes = encode(text, Encoding::Utf16Le { bom: false });
+        assert_eq!(decode(&bytes), Some((text.into(), Encoding::Utf16Le { bom: false })));
+    }
+
+    #[test]
+    fn a_lone_nul_is_binary_not_utf16() {
+        assert_eq!(decode(b"ab\0cdef\n"), None);
+    }
+
+    #[test]
+    fn utf32_and_a_marked_binary_are_not_text() {
+        assert_eq!(decode(&[0xFF, 0xFE, 0, 0, 0, 0xF6, 1, 0]), None);
+        assert_eq!(decode(&[0, 0, 0xFE, 0xFF, 0, 1, 0xF6, 0]), None);
+        assert_eq!(decode(&[0xFF, 0xFE, 1, 0, 2, 0, 0, 0]), None);
+    }
+
+    #[test]
+    fn an_odd_last_byte_is_a_replacement_and_does_not_round_trip() {
+        let bytes = [0xFF, 0xFE, b'A', 0, b'B'];
+        let (text, encoding) = decode(&bytes).unwrap();
+        assert_eq!(text, "A\u{FFFD}");
+        assert_ne!(encode(&text, encoding), bytes);
     }
 }
