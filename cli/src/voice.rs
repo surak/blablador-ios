@@ -627,8 +627,12 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
             std::thread::sleep(Duration::from_millis(20));
             continue;
         }
+        // Sound waits here while Whisper has the turn before; each frame is judged by when it was heard, not by when
+        // it is looked at, or the tail of a long answer read meanwhile counts as heard after bla stopped speaking.
+        let read_at = Instant::now();
         while pending.len() >= FRAME {
             let frame: Vec<f32> = pending.drain(..FRAME).collect();
+            let heard_at = read_at.checked_sub(Duration::from_secs_f32(pending.len() as f32 / WHISPER_RATE as f32)).unwrap_or(read_at);
             let rms = (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt();
             // The floor follows the quiet of the room, never the talking.
             if started.is_none() && rms < floor * 2.0 {
@@ -641,7 +645,7 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
             }
             if started.is_some() || rms > threshold {
                 let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                over_speech |= s.speaking || s.busy || Instant::now() < s.quiet_until;
+                over_speech |= s.speaking || s.busy || heard_at < s.quiet_until;
             }
             if rms > threshold {
                 if started.is_none() {
@@ -1483,6 +1487,8 @@ mod tests {
         let said = spoken("Because the first message was just a greeting, and the memory tool is for facts worth keeping.");
         assert_eq!(after_echo("Because the first message was just a greeting and the memory tool is for fax worth keeping", &said), None, "one word written down wrong is still ours");
         assert_eq!(after_echo("keeping yes please", &said).as_deref(), Some("yes please"));
+        let said = spoken("Notably, this comes weeks after November strikes, and Zelensky is pushing to extend the holiday ceasefire beyond January 8.");
+        assert_eq!(after_echo("beyond January 8th.", &said), None, "the tail of a long answer, cut from the turn before");
     }
     #[test]
     fn the_microphone_waits_while_a_request_runs_and_esc_drops_only_a_turn() {
