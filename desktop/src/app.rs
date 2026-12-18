@@ -1207,7 +1207,7 @@ impl App {
         // "Stop" in a short turn, or right after the tail of our own voice: be quiet and stop the answer.
         // Only while something can be stopped: playing, a request running, or the room still ringing. Idle, a short
         // question with "para" in it is a question.
-        let active = self.player.is_some() || busy || overlapped || chat.is_some_and(|id| self.running.contains_key(&id)) || self.talk.as_ref().is_some_and(|t| t.echo_possible());
+        let active = self.player.is_some() || busy || overlapped || chat.is_some_and(|id| self.running.contains_key(&id)) || self.talk.as_ref().is_some_and(|t| t.ringing());
         let stop = active && (audio::is_stop(&audio::words(&text)) || (overlapped && audio::is_stop(&audio::words(&audio::echo_rest(&text, &self.talk_said)))));
         if stop {
             self.stop_playing();
@@ -1215,6 +1215,8 @@ impl App {
             if let Some(id) = chat.filter(|id| self.running.contains_key(id)) {
                 self.stop(id);
             }
+            // The stopped reply is not waited for, nor read aloud if its answer was already on the way.
+            self.talk_reply = None;
             return;
         }
         // Heard while a request ran: only a stop counts, even if its answer has started playing since. And a turn

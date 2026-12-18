@@ -58,7 +58,8 @@ turn. Preserve `task` and `request`, including the original picture, when editin
   sentence, using the selected voice. Voice mode requests short replies and suppresses duplicate speech
   generation. Hardware, headphone and echo handling differ across
   [Android](../../android/app/src/main/java/de/fz_juelich/blablador/data/VoiceConversation.kt),
-  [desktop](../../desktop/src/audio.rs) and [CLI](../../cli/src/voice.rs). Test a real interruption and a
+  [desktop](../../desktop/src/audio.rs) and [CLI](../../cli/src/voice.rs). The two Rust clients share the echo,
+  barge-in, stop-word, language and `end_voice` rules in [shared/src/voice.rs](../../shared/src/voice.rs). Test a real interruption and a
   speaker echo.
 
 ## Other model responses

@@ -418,6 +418,11 @@ impl Talk {
         !self.hearing() && self.waiting.load(Ordering::Relaxed) == 0
     }
 
+    /// Blablador speaks, or the room still rings with it (`AFTER_SPEAKING`): a stop word then stops something.
+    pub fn ringing(&self) -> bool {
+        self.muted.load(Ordering::Relaxed) || Instant::now() < *lock(&self.quiet_until)
+    }
+
     /// A request starts or ends.
     pub fn working(&self, on: bool) {
         self.working.store(on, Ordering::Relaxed);
