@@ -539,10 +539,23 @@ pub fn after_echo(text: &str, spoken: &VecDeque<String>) -> Option<String> {
         }
     }
     let rest = &tokens[cut.min(tokens.len())..];
-    // What is left must be the user's own words, not more of ours the alignment lost its way in.
+    // What is left must not be more of ours the alignment lost its way in. A follow-up uses our words ("why was this
+    // inquiry shelved?"), so that is no test; our echo says them in our order, so it is: most of its words come in
+    // pairs we said one after the other.
     let left: Vec<String> = rest.iter().flat_map(|t| words(t)).collect();
-    let new = left.iter().filter(|w| !said(w, spoken)).count();
-    (new >= KEPT_WORDS && new as f32 >= left.len() as f32 * (1.0 - ECHO_SHARE)).then(|| rest.join(" "))
+    (left.len() >= KEPT_WORDS && in_our_order(&left, &ours) < ECHO_SHARE).then(|| rest.join(" "))
+}
+
+/// The share of these words that stand next to a neighbour the way they stood in what we said.
+fn in_our_order(heard: &[String], ours: &[&String]) -> f32 {
+    if heard.is_empty() {
+        return 0.0;
+    }
+    let pair = |a: &str, b: &str| ours.windows(2).any(|w| same(a, w[0]) && same(b, w[1]));
+    let ordered = (0..heard.len())
+        .filter(|&i| (i + 1 < heard.len() && pair(&heard[i], &heard[i + 1])) || (i > 0 && pair(&heard[i - 1], &heard[i])))
+        .count();
+    ordered as f32 / heard.len() as f32
 }
 
 /// The same word, or one Whisper could have written down for it: the same start ("angstrom"/"angstroms").
@@ -561,15 +574,8 @@ pub fn is_echo(heard: &[String], spoken: &VecDeque<String>) -> bool {
     if heard.len() < 3 {
         return false;
     }
-    let known = heard.iter().filter(|w| said(w, spoken)).count();
-    known as f32 / heard.len() as f32 >= ECHO_SHARE
-}
-
-/// Whether we said this word lately, or one Whisper could have heard it as (the same start:
-/// "angstrom"/"angstroms", "colour"/"color" don't count as new words from a person).
-fn said(word: &str, spoken: &VecDeque<String>) -> bool {
-    let stem = |w: &str| w.chars().take(5).collect::<String>();
-    spoken.iter().any(|s| s == word || (word.chars().count() >= 4 && s.chars().count() >= 4 && stem(s) == stem(word)))
+    // In our order, not merely our words: a follow-up question is made of the answer's words too.
+    in_our_order(heard, &spoken.iter().collect::<Vec<_>>()) >= ECHO_SHARE
 }
 
 /// A short turn with a stop word in it, in any language bla knows: "stop", "para!", "chega já",
@@ -1555,6 +1561,14 @@ mod tests {
 
     fn spoken(text: &str) -> VecDeque<String> {
         words(text).into_iter().collect()
+    }
+
+    #[test]
+    fn a_follow_up_in_our_words_is_the_users_but_our_sentence_is_not() {
+        let said = spoken("He's serving 27 years for the coup plot. Today Moraes also shelved the old inquiry into his alleged interference in the Federal Police.");
+        assert_eq!(after_echo("Why was this inquiry shelved?", &said).as_deref(), Some("Why was this inquiry shelved?"));
+        assert_eq!(after_echo("police. Why was this inquiry shelved?", &said).as_deref(), Some("Why was this inquiry shelved?"));
+        assert_eq!(after_echo("Moraes also shelved the old inquiry", &said), None);
     }
 
     #[test]

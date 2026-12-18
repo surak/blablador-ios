@@ -281,6 +281,7 @@ fn our_own_voice_is_not_a_question() {
     let heard = |t: &str| t.split(' ').filter(|w| w.len() > 1).map(|w| w.to_lowercase()).collect::<Vec<_>>();
     assert!(voice::is_echo(&heard("the bond is three point eight angstrom"), &spoken));
     assert!(!voice::is_echo(&heard("now fold the other sequence instead"), &spoken));
+    assert!(!voice::is_echo(&heard("why is the bond that wide"), &spoken), "our words in a question of the user's own");
     // Nothing heard is not a question either.
     assert!(voice::is_echo(&[], &spoken));
 }
