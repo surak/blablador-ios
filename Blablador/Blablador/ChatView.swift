@@ -1845,18 +1845,26 @@ private struct FollowsBottomTracking: ViewModifier {
     private struct Position: Equatable {
         var offset: CGFloat
         var atBottom: Bool
+        var height: CGFloat
+        var visible: CGFloat
     }
 
     func body(content: Content) -> some View {
         content
             .onScrollGeometryChange(for: Position.self) { geometry in
                 Position(offset: geometry.contentOffset.y,
-                         atBottom: geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 60)
+                         atBottom: geometry.contentOffset.y + geometry.containerSize.height >= geometry.contentSize.height - 60,
+                         height: geometry.contentSize.height,
+                         visible: geometry.containerSize.height)
             } action: { old, new in
                 // The app only ever scrolls down, so moving up is the user: stop following at once, before the
                 // next piece of the reply pulls the view back. Scroll phases aren't enough on the Mac, where a
                 // mouse wheel scrolls without them. Following starts again when the user scrolls back to the end.
-                if new.offset < old.offset - 1 {
+                // Content that got shorter (a status line gone, thinking folded) or a view that changed size (the
+                // keyboard) moves the offset by itself; that isn't the user, and taking it for them stopped following
+                // the reply in the middle of a search.
+                // A reply shorter than the screen also moves the offset (below zero) while the view stays at the end.
+                if new.offset < old.offset - 1, !new.atBottom, new.height >= old.height - 1, abs(new.visible - old.visible) < 1 {
                     if following { following = false }
                 } else if !following, new.atBottom, new.offset > old.offset {
                     following = true
