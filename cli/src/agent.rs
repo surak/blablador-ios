@@ -35,6 +35,9 @@ pub struct Agent {
     pub spoken: bool,
     /// Whether the system prompt names the model answering (the `modelInPrompt` setting).
     pub name_model: bool,
+    /// Called once with the prompt as the user_prompt hooks let it through (rewritten, if they rewrote it): a
+    /// prompt they block names nothing. Taken by the turn that accepts a prompt.
+    pub naming: Option<Box<dyn FnOnce(&str) + Send>>,
     /// This conversation's own entry in the agent registry, so its spending is counted beside its children's.
     /// A bridge that is not a registered agent leaves it unset.
     pub registered: Option<Arc<Mutex<crate::registry::Handle>>>,
@@ -132,6 +135,7 @@ impl Agent {
             instructions: None,
             spoken: false,
             name_model: true,
+            naming: None,
             registered: None,
             system: None,
             always: HashSet::new(),
@@ -266,6 +270,9 @@ impl Agent {
             let ps = self.plugin_session();
             self.host.user_prompt(&ps, &mut text)?;
             self.host.event(&ps, &Event::TurnStart { turn });
+        }
+        if let Some(name) = self.naming.take() {
+            name(&text);
         }
         self.session.push(Message::user(text));
         let schemas = self.host.schemas();

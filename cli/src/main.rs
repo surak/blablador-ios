@@ -971,6 +971,8 @@ fn name_by_command(agent: &mut Agent, name: &str, args: &str) {
 struct PendingTitle {
     session: String,
     title: std::sync::mpsc::Receiver<String>,
+    /// Lowered once the title is no longer wanted (dropped, or bla is leaving): a late one is then not shown.
+    wanted: Arc<AtomicBool>,
 }
 
 /// The fast model's title, kept with the session it was asked for once it has come, unless the user named the chat
@@ -993,8 +995,9 @@ fn keep_title(agent: &mut Agent, screen: &tui::Screen, pending: &mut Option<Pend
             return;
         }
         Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
-            // Switched away while it was being made: it will not be kept, so it must not be shown either.
-            if p.session != agent.session.id {
+            // Switched away while it was being made, or leaving: it will not be kept, so it must not be shown either.
+            if p.session != agent.session.id || !wait.is_zero() {
+                p.wanted.store(false, Ordering::Relaxed);
                 *pending = None;
                 screen.set_session(&shown_title(agent));
             }
@@ -1003,17 +1006,20 @@ fn keep_title(agent: &mut Agent, screen: &tui::Screen, pending: &mut Option<Pend
     };
     let ours = p.session == agent.session.id;
     *pending = None;
-    let first = agent.session.messages.iter().find(|m| m.role == "user").and_then(|m| crate::session::first_line(&m.content));
-    if ours && first.is_some_and(|f| agent.session.title() == f) {
-        let _ = agent.session.rename(&title);
+    // A name the user gave meanwhile stands, even one that is the first line again.
+    if ours && !crate::session::has_custom_name(&agent.session.id) && agent.session.rename(&title).is_ok() {
+        // Named everywhere, as /rename does: the app's history and the live registry too.
+        app_chats::rename(&agent.session.id, &agent.session.title());
+        if let Some(me) = &agent.registered {
+            me.lock().unwrap_or_else(|e| e.into_inner()).called(&agent.session.title());
+        }
     }
     screen.set_session(&shown_title(agent));
 }
 
 /// Asks `model` for a short title for a chat that starts with `first`, on its own thread; shows it with `show` and
 /// hands it back. Nothing comes back if the model fails or says nothing usable.
-fn name_chat(provider: std::sync::Arc<dyn crate::llm::Provider>, model: String, first: String, show: impl Fn(&str) + Send + 'static) -> std::sync::mpsc::Receiver<String> {
-    let (tx, rx) = std::sync::mpsc::channel();
+fn name_chat(provider: std::sync::Arc<dyn crate::llm::Provider>, model: String, first: String, show: impl Fn(&str) + Send + 'static, tx: std::sync::mpsc::Sender<String>) {
     std::thread::spawn(move || {
         let system = "Write a title of at most six words for a chat that starts with this message. Answer with the title only, without quotes.";
         let first: String = first.chars().take(2000).collect();
@@ -1024,7 +1030,6 @@ fn name_chat(provider: std::sync::Arc<dyn crate::llm::Provider>, model: String, 
             }
         }
     });
-    rx
 }
 
 /// A model's answer as a one-line title: thinking, quotes and markup left out.
@@ -1651,11 +1656,18 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
             };
             let session = agent.session.id.clone();
             screen.set_session_id(&session);
-            pending_title = Some(PendingTitle { title: name_chat(agent.provider.clone(), model, input.to_string(), screen.namer(session.clone())), session });
+            // Asked once the prompt hooks have let it through, with the text they let through.
+            let (tx, rx) = std::sync::mpsc::channel();
+            let wanted = Arc::new(AtomicBool::new(true));
+            let (provider, show) = (agent.provider.clone(), screen.namer(session.clone(), wanted.clone()));
+            agent.naming = Some(Box::new(move |text: &str| name_chat(provider, model, text.to_string(), show, tx)));
+            pending_title = Some(PendingTitle { title: rx, session, wanted });
         }
         if let Err(e) = agent.turn(input, &mut screen) {
             screen.error(&e);
         }
+        // A prompt the hooks blocked: nothing was asked, and the waiting title ends here.
+        agent.naming = None;
         keep_title(agent, &screen, &mut pending_title, std::time::Duration::ZERO);
         // A new chat is named by its first message, so the box's top edge says so from here on.
         screen.set_session(&shown_title(agent));

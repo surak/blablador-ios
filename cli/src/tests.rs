@@ -732,7 +732,7 @@ fn config_and_status_show_the_agent_limits() {
     }
     assert!(config.contains("Agents at once") && config.contains("Agent depth"), "{config}");
     // Every setting is on the page, not only the ones with a control.
-    for shown in ["What auto means", "Lines before folding", "bash(cargo test*)", "bash(rm -rf *)", "web", "PreToolUse (1)", "BLA_NO_UPDATE_CHECK", "This project"] {
+    for shown in ["titleModel", "What auto means", "Lines before folding", "bash(cargo test*)", "bash(rm -rf *)", "web", "PreToolUse (1)", "BLA_NO_UPDATE_CHECK", "This project"] {
         assert!(config.contains(shown), "{shown} missing:\n{config}");
     }
     // Paths are not offered on a page that writes the settings file they would move.
@@ -1026,7 +1026,8 @@ fn a_new_chat_is_named_on_the_side() {
     let provider: std::sync::Arc<dyn crate::llm::Provider> = std::sync::Arc::new(crate::plugins::openai::OpenAi::new(&address, "k".into(), false).unwrap());
     let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let on_screen = shown.clone();
-    let rx = crate::name_chat(provider, "alias-fast".into(), "How do paint callbacks work in egui-wgpu?".into(), move |t| *on_screen.lock().unwrap() = t.to_string());
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::name_chat(provider, "alias-fast".into(), "How do paint callbacks work in egui-wgpu?".into(), move |t| *on_screen.lock().unwrap() = t.to_string(), tx);
     assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), "Egui paint callbacks");
     assert_eq!(*shown.lock().unwrap(), "Egui paint callbacks");
     let request = asked.lock().unwrap().clone();

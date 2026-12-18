@@ -34,12 +34,8 @@ pub fn chat_json(session: &Session, model: &str) -> Option<Value> {
     if !messages.iter().any(|m| m["role"] == "assistant") {
         return None;
     }
-    let title: String = session
-        .messages
-        .iter()
-        .find(|m| m.role == "user")
-        .map(|m| m.content.lines().next().unwrap_or_default().chars().take(60).collect())
-        .unwrap_or_else(|| "bla".into());
+    // Its name, as bla shows it: given, made by the title model, or the first line.
+    let title: String = if session.messages.iter().any(|m| m.role == "user") { session.title().chars().take(60).collect() } else { "bla".into() };
     let mut chat = json!({"cliSession": session.id, "title": title, "model": model, "cwd": session.cwd, "messages": messages});
     if let Some(id) = &session.app_chat {
         chat["id"] = json!(id);

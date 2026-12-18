@@ -898,21 +898,23 @@ impl Screen {
     /// For another thread: sets the session's name as [Screen::set_session] does.
     /// Only while `session` is still the one on screen, and still unnamed by the user: a title that comes late for a
     /// chat left behind is dropped.
-    pub fn namer(&self, session: String) -> impl Fn(&str) + Send + 'static {
+    pub fn namer(&self, session: String, wanted: Arc<std::sync::atomic::AtomicBool>) -> impl Fn(&str) + Send + 'static {
         let state = self.state.clone();
         move |name: &str| {
             {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                if s.session_id != session || crate::session::has_custom_name(&session) {
+                // Checked under the lock, which closing the screen also takes: never drawn on a terminal given back.
+                if !wanted.load(std::sync::atomic::Ordering::Relaxed) || s.session_id != session || crate::session::has_custom_name(&session) {
                     return;
                 }
                 s.info.name = crate::util::clip(name.trim(), 60).to_string();
                 s.dirty = true;
+                // Still under the lock: the screen can't close between the check and this.
+                let clean: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+                let mut out = std::io::stdout();
+                let _ = write!(out, "\x1b]2;{clean} — bla\x07");
+                let _ = out.flush();
             }
-            let clean: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
-            let mut out = std::io::stdout();
-            let _ = write!(out, "\x1b]2;{clean} — bla\x07");
-            let _ = out.flush();
         }
     }
 
@@ -1175,7 +1177,11 @@ impl Screen {
 
     /// Gives the terminal back.
     pub fn close(mut self) {
-        self.with(|s| s.stop = true);
+        // No session on screen any more: a title made on the side for one is not drawn after this.
+        self.with(|s| {
+            s.stop = true;
+            s.session_id.clear();
+        });
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }

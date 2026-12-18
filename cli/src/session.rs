@@ -87,7 +87,7 @@ fn custom_name(id: &str) -> Option<String> {
     (!name.trim().is_empty() && !name.contains(char::is_control)).then_some(name)
 }
 
-/// Whether the user named this session (`/rename`).
+/// Whether this session has a name of its own: the user's (`/rename`) or the title model's.
 pub fn has_custom_name(id: &str) -> bool {
     custom_name(id).is_some()
 }

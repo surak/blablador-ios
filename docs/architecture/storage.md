@@ -99,7 +99,8 @@ logs from before the tree read as a straight line. A `bla` older than the tree w
 conversation. Only the CLI reads these logs. The
 Mac app receives history through `--chats put`, not from the files.
 
-A custom name from `/rename` or the picker is a separate private `<id>.name` file, so renaming never changes a
+A custom name from `/rename`, the picker or bla's title model (a new chat is named by it once its first prompt is
+accepted, unless the user named it first) is a separate private `<id>.name` file, so renaming never changes a
 log or the modified time that `bla -c` uses to find the last session. Deleting a session removes both files and
 cannot be undone, and the desktop app's [Forget everything](#deletion) removes the session of each chat it
 started that way. The title shown is the custom name, then an imported app title, then the first prompt, then
@@ -164,7 +165,8 @@ For Apple conversations there are three separate retrieval paths.
 Recall uses 512-dimensional normalized vectors on Blablador and can fall back to keyword matches. Swift keeps
 semantic memory candidates within 0.2 of the best match, with a floor of 0.5.
 [RecallTests](../../Tests/BlabladorTests/RecallTests.swift) exercise selection and linking. The helper for
-titles and learning is `alias-fast` on Blablador and the selected chat model on other endpoints. Android uses
+titles and learning is `alias-fast` on Blablador and the selected chat model on other endpoints; `bla`'s
+`titleModel` setting chooses its title model. Android uses
 [Memory.kt](../../android/app/src/main/java/de/fz_juelich/blablador/data/Memory.kt),
 [Recall.kt](../../android/app/src/main/java/de/fz_juelich/blablador/data/Recall.kt) and
 [Knowledge.kt](../../android/app/src/main/java/de/fz_juelich/blablador/data/Knowledge.kt).
