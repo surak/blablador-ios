@@ -1220,6 +1220,7 @@ impl Suspend<'_> {
         // Painted whole again: the other program wrote over the screen.
         self.screen.with(|s| {
             s.suspended = false;
+            s.repaint = true;
             s.dirty = true;
         });
     }
@@ -3785,7 +3786,8 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
             if drawing {
                 let _ = execute!(std::io::stdout(), ratatui::crossterm::terminal::BeginSynchronizedUpdate);
             }
-            if full {
+            // Not while /login has the terminal: switching screens and clearing would hide its prompt.
+            if full && !s.suspended {
                 s.repaint = false;
                 repainted = Instant::now();
                 // Not EnableFocusChange: Linux terminals (VTE, xterm) answer it with a FocusIn at once when the window has
