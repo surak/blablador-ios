@@ -20,7 +20,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde_json::json;
 use std::collections::VecDeque;
-pub use blablador_models::voice::{after_echo, is_echo, is_stop, language_of, settle_language, words, END_TOOL, END_TOOL_DESCRIPTION, ECHO_AFTER};
+pub use blablador_models::voice::{after_echo, echo_rest, is_echo, is_stop, language_of, settle_language, words, END_TOOL, END_TOOL_DESCRIPTION, ECHO_AFTER};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -523,6 +523,8 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
     let mut started: Option<Instant> = None;
     // bla spoke at some moment of the turn being heard (it may have stopped by the time it ends).
     let mut over_speech = false;
+    // A request ran or bla spoke at some moment of it: then only a stop counts, even if that is over when it ends.
+    let mut during_request = false;
 
     loop {
         if shared.lock().unwrap_or_else(|e| e.into_inner()).stop {
@@ -542,6 +544,7 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
                     speech.clear();
                     preroll.clear();
                     over_speech = false;
+                    during_request = false;
                     s.set(Mode::Listening);
                     drop(s);
                     log("-> dropped (Esc while talking)");
@@ -574,6 +577,7 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
             if started.is_some() || rms > threshold {
                 let s = shared.lock().unwrap_or_else(|e| e.into_inner());
                 over_speech |= s.speaking || s.pending > 0 || s.busy || heard_at < s.quiet_until;
+                during_request |= s.speaking || s.pending > 0 || s.busy;
             }
             if rms > threshold {
                 if started.is_none() {
@@ -594,9 +598,10 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
                         let heard_over_speech = over_speech;
                         over_speech = false;
                         let over_speech = heard_over_speech;
+                        let busy_then = std::mem::take(&mut during_request);
                         let seconds = turn.len() as f32 / WHISPER_RATE as f32;
                         if Duration::from_secs_f32(seconds) >= MIN_SPEECH {
-                            turn_heard(&shared, &api, &sink, &cancel, turn, over_speech);
+                            turn_heard(&shared, &api, &sink, &cancel, turn, over_speech, busy_then);
                         } else {
                             shared.lock().unwrap_or_else(|e| e.into_inner()).set(Mode::Listening);
                         }
@@ -704,13 +709,13 @@ fn chime(kind: Chime) {
 }
 
 /// One turn: Whisper, then the guards, then the chat.
-fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<String>>, cancel: &AtomicBool, turn: Vec<f32>, over_speech: bool) {
+fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<String>>, cancel: &AtomicBool, turn: Vec<f32>, over_speech: bool, busy_then: bool) {
     let (busy, overlapped, ours, detail) = {
         let s = shared.lock().unwrap_or_else(|e| e.into_inner());
         let quiet = Instant::now() < s.quiet_until;
         // A request running: what is said now can stop it, never become another question. A turn that overlapped
         // our own voice is the loudspeaker first, and maybe the user after it.
-        (s.busy || s.speaking || s.pending > 0, over_speech || quiet, s.language.clone(),
+        (busy_then || s.busy || s.speaking || s.pending > 0, over_speech || quiet, s.language.clone(),
          format!("speaking_now={} busy={} over_speech={over_speech} in_quiet={quiet}", s.speaking, s.busy))
     };
     let seconds = turn.len() as f32 / WHISPER_RATE as f32;
@@ -740,7 +745,12 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
     }
     let mut heard = words(&text);
     log(&format!("heard {seconds:.1}s {detail} lang={heard_in:?} ours={ours:?} text={text:?}"));
-    if is_stop(&heard) {
+    // The loudspeaker's tail and the user's "stop" in one turn: the stop is what follows the echo.
+    let stop_after_echo = overlapped && {
+        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+        is_stop(&words(&echo_rest(&text, s.spoken.make_contiguous())))
+    };
+    if is_stop(&heard) || stop_after_echo {
         log("-> stop");
         chime(Chime::Stopped);
         let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());

@@ -1,7 +1,7 @@
 //! What every Rust client decides about a spoken conversation from the words alone: whether a turn is our own voice
 //! coming back through the room, what the user said after it, a stop, the language of a turn or of an answer, and the
-//! tool that lets the model end the conversation. The terminal (`bla`) and the desktop app use these; the Swift and
-//! Kotlin apps follow the same rules (see `.claude/rules/cross-platform.md`).
+//! tool that lets the model end the conversation. The terminal (`bla`) and the desktop app use these. The Swift and
+//! Kotlin apps still have their own, older echo and stop checks (see `.claude/rules/cross-platform.md`).
 
 use std::time::Duration;
 
@@ -44,6 +44,28 @@ pub fn words(text: &str) -> Vec<String> {
 /// is at least `KEPT_WORDS` words.
 pub fn after_echo(text: &str, spoken: &[String]) -> Option<String> {
     let tokens: Vec<&str> = text.split_whitespace().collect();
+    let cut = echo_end(text, spoken);
+    let rest = &tokens[cut..];
+    // What is left must not be more of ours the alignment lost its way in. A follow-up uses our words ("why was this
+    // inquiry shelved?"), so that is no test; our echo says them in our order, so it is: most of its words come in
+    // pairs we said one after the other.
+    let ours: Vec<&String> = spoken.iter().collect();
+    let left: Vec<String> = rest.iter().flat_map(|t| words(t)).collect();
+    // Three words or fewer with nothing cut are too few to tell order from a question that reuses two of ours.
+    let ours_again = (cut > 0 || left.len() > 3) && in_our_order(&left, &ours) >= ECHO_SHARE;
+    (left.len() >= KEPT_WORDS && !ours_again).then(|| rest.join(" "))
+}
+
+/// What follows our echo in a turn, however short: a "stop" said right after the loudspeaker is still a stop.
+pub fn echo_rest(text: &str, spoken: &[String]) -> String {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
+    tokens[echo_end(text, spoken)..].join(" ")
+}
+
+/// How many whitespace-separated tokens at the front of a turn are our own echo. Only a run that follows our words to
+/// where we stopped counts: a question that merely starts with words we said ("is it cold?") is left whole.
+fn echo_end(text: &str, spoken: &[String]) -> usize {
+    let tokens: Vec<&str> = text.split_whitespace().collect();
     let heard: Vec<(usize, String)> = tokens.iter().enumerate().flat_map(|(i, t)| words(t).into_iter().map(move |w| (i, w))).collect();
     let ours: Vec<&String> = spoken.iter().collect();
     // Where the echo starts: one of the first two words heard, somewhere in what we said lately. Every place they
@@ -52,7 +74,7 @@ pub fn after_echo(text: &str, spoken: &[String]) -> Option<String> {
     let mut cut = 0;
     for (first, (_, w)) in heard.iter().take(2).enumerate() {
         for start in (recent..ours.len()).filter(|&j| same(w, ours[j])) {
-            let (mut j, mut misses, mut reach) = (start, 0, 0);
+            let (mut j, mut misses, mut reach, mut matched) = (start, 0, 0, 0);
             for (token, w) in heard.iter().skip(first) {
                 if j >= ours.len() {
                     break;
@@ -61,6 +83,7 @@ pub fn after_echo(text: &str, spoken: &[String]) -> Option<String> {
                     Some(k) => {
                         j = k + 1;
                         misses = 0;
+                        matched += 1;
                         reach = token + 1;
                     }
                     None => {
@@ -71,15 +94,13 @@ pub fn after_echo(text: &str, spoken: &[String]) -> Option<String> {
                     }
                 }
             }
-            cut = cut.max(reach);
+            // An echo ends where we stopped (a last word Whisper lost aside), and one shared word is no echo.
+            if ours.len() - j <= 1 && (matched >= 2 || j == ours.len()) {
+                cut = cut.max(reach);
+            }
         }
     }
-    let rest = &tokens[cut.min(tokens.len())..];
-    // What is left must not be more of ours the alignment lost its way in. A follow-up uses our words ("why was this
-    // inquiry shelved?"), so that is no test; our echo says them in our order, so it is: most of its words come in
-    // pairs we said one after the other.
-    let left: Vec<String> = rest.iter().flat_map(|t| words(t)).collect();
-    (left.len() >= KEPT_WORDS && in_our_order(&left, &ours) < ECHO_SHARE).then(|| rest.join(" "))
+    cut.min(tokens.len())
 }
 
 /// Whether a turn heard while the answer is read aloud is a person cutting in rather than the loudspeaker: at least
@@ -289,5 +310,16 @@ mod tests {
     fn japanese_with_more_kanji_than_kana_is_japanese() {
         assert_eq!(language_of("東京は日本の首都です。"), Some("ja"));
         assert_eq!(language_of("北京是中国的首都。"), Some("zh"));
+    }
+
+    /// A question that starts with words we said is not our echo: only a run that reaches where we stopped is.
+    #[test]
+    fn a_question_using_our_first_words_is_left_whole() {
+        let spoken = words("The weather is sunny today.");
+        assert_eq!(after_echo("Is it cold?", &spoken), Some("Is it cold?".into()));
+        assert_eq!(after_echo("The weather tomorrow?", &spoken), Some("The weather tomorrow?".into()));
+        assert_eq!(after_echo("sunny today. And tomorrow then?", &spoken), Some("And tomorrow then?".into()));
+        assert_eq!(echo_rest("is sunny today stop", &spoken), "stop");
+        assert!(is_stop(&words(&echo_rest("is sunny today stop", &spoken))));
     }
 }

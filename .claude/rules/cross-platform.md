@@ -58,7 +58,8 @@ the Rust clients where they support the feature. A shared product name does not 
 - bla and desktop share [shared/src/voice.rs](../../shared/src/voice.rs): change echo, barge-in, stop, language
   or `end_voice` rules there, never in one client. Echo is told from the user by word order, not vocabulary, since
   a follow-up reuses the answer's words. A turn that runs on from the echo keeps what follows (`after_echo`). The
-  model ends a conversation through `end_voice`, never a phrase list; Swift and Kotlin should follow the same rules.
+  model ends a conversation through `end_voice`, never a phrase list. Swift and Kotlin don't use these rules yet: they
+  keep their vocabulary-based echo checks and have no `after_echo` or `end_voice`, so compare them by hand.
 - During playback and while a request runs, bla accepts only a short stop request (`is_stop`). Test language
   switching separately: a short turn never settles the conversation's language, and the voice follows the answer's.
 - Check first-word latency and generation throughput separately. Compare Swift `Planning.swift`, Android
