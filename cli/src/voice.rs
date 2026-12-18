@@ -82,6 +82,8 @@ pub struct Status {
     pub level: f32,
     /// A request is running: Esc stops it before anything else.
     pub busy: bool,
+    /// The microphone is off: while an answer still plays, nothing it hears can stop it.
+    pub muted: bool,
 }
 
 struct Shared {
@@ -342,7 +344,7 @@ pub struct Watch(Arc<Mutex<Shared>>);
 impl Watch {
     pub fn status(&self) -> Status {
         let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        Status { mode: shown(&s), level: if s.muted { 0.0 } else { s.level }, busy: s.busy }
+        Status { mode: shown(&s), level: if s.muted { 0.0 } else { s.level }, busy: s.busy, muted: s.muted }
     }
 
     /// The chat started or finished a request. While one runs the microphone waits: only a stop word counts.

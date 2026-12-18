@@ -52,7 +52,10 @@ pub fn after_echo(text: &str, spoken: &[String]) -> Option<String> {
     let ours: Vec<&String> = spoken.iter().collect();
     let left: Vec<String> = rest.iter().flat_map(|t| words(t)).collect();
     // Three words or fewer with nothing cut are too few to tell order from a question that reuses two of ours.
-    let ours_again = (cut > 0 || left.len() > 3) && in_our_order(&left, &ours) >= ECHO_SHARE;
+    // Nothing cut means the turn didn't follow our last words: only nearly all of it in our order is a sentence of
+    // ours coming back, and a question quoting us ("what about the blue one?") is the user's.
+    let share = in_our_order(&left, &ours);
+    let ours_again = if cut > 0 { share >= ECHO_SHARE } else { left.len() > 3 && share >= 0.8 };
     // Nothing cut: the whole turn is the user's, a one-word "Yes" too.
     let enough = if cut == 0 { !left.is_empty() } else { left.len() >= KEPT_WORDS };
     (enough && !ours_again).then(|| rest.join(" "))
@@ -333,6 +336,9 @@ mod tests {
         assert_eq!(echo_rest("Wait, the tests failed?", &words("you should run the tests")), "Wait, the tests failed?");
         // Nothing cut: one word is enough.
         assert_eq!(after_echo("Yes", &ours).as_deref(), Some("Yes"));
+        // Quoting the answer without following its last words: the user's.
+        let blue = words("The best option is the blue one.");
+        assert_eq!(after_echo("what about the blue one?", &blue).as_deref(), Some("what about the blue one?"));
     }
 
     #[test]

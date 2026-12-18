@@ -132,9 +132,9 @@ The line above the input shows what the microphone is doing and what Esc does ri
 | State | What is heard | Esc |
 | --- | --- | --- |
 | 🎙 listening | your next question | mutes the microphone (Ctrl-T turns it back on) |
-| ● hearing / ✎ writing it down | the turn you are saying | drops that turn, nothing else; while a request runs, stops the request (and drops the turn) |
+| ● hearing you / ✎ writing it down | the turn you are saying | drops that turn, nothing else; while a request runs, stops the request (and drops the turn) |
 | ⏸ waiting (a request runs) | only a short stop phrase | stops the request |
-| 🔊 speaking | only a short stop phrase | hushes the reply |
+| 🔊 speaking | only a short stop phrase (nothing while muted) | hushes the reply; while a request runs, stops the request too |
 | 🔇 muted | nothing | as without voice |
 
 Ctrl-T turns the microphone off and on at any moment without ending voice mode. While a request runs or bla

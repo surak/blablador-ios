@@ -699,7 +699,10 @@ impl App {
                         Err(error) => self.error = Some(error),
                     }
                 }
-                Event::EndTalk(chat) => self.talk_ending = Some(chat),
+                // Only for a conversation still going: one already ended has nothing left to end, and a late goodbye
+                // must not end the next.
+                Event::EndTalk(chat) if self.talk.is_some() => self.talk_ending = Some(chat),
+                Event::EndTalk(_) => {}
                 Event::Heard(result, overlapped, busy, chat) => {
                     self.talk_busy = false;
                     match result {
@@ -1186,6 +1189,7 @@ impl App {
         if self.talk.is_some() {
             return;
         }
+        self.talk_ending = None;
         self.recorder = None;
         let context = self.events.context.clone();
         match audio::Talk::start(move || context.request_repaint()) {
