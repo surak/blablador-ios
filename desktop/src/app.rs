@@ -137,6 +137,8 @@ pub struct App {
     talk_reply: Option<Uuid>,
     talk_said: Vec<String>,
     talk_busy: bool,
+    /// The chat open when the turn being heard began.
+    talk_chat: Option<Option<Uuid>>,
     /// The model ended the conversation (`end_voice`): talking stops once its goodbye has been said.
     talk_ending: Option<Uuid>,
     /// The next reply is to a spoken question.
@@ -214,6 +216,7 @@ impl App {
             talk_reply: None,
             talk_said: Vec::new(),
             talk_busy: false,
+            talk_chat: None,
             talk_ending: None,
             spoken_next: false,
         };
@@ -1221,7 +1224,7 @@ impl App {
             text
         };
         let words = audio::words(&text);
-        if !overlapped && audio::is_echo(&words, &self.talk_said) {
+        if !overlapped && self.talk.as_ref().is_some_and(|t| t.echo_possible()) && audio::is_echo(&words, &self.talk_said) {
             return;
         }
         if self.current.is_some_and(|id| self.running.contains_key(&id)) {
@@ -1257,6 +1260,8 @@ impl App {
             let working = self.current.is_some_and(|id| self.running.contains_key(&id));
             talk.working(working);
             while let Ok((turn, overlapped, during)) = talk.turns.try_recv() {
+                // The chat a turn belongs to is the one open when it began, not when it ends or is picked up.
+                let chat = self.talk_chat.take().unwrap_or(self.current);
                 if self.talk_busy {
                     continue;
                 }
@@ -1268,11 +1273,13 @@ impl App {
                 // Judged while the turn was heard (by the microphone's thread) and now, not once Whisper is done
                 // and the request may have ended.
                 let busy = during || working;
-                let chat = self.current;
                 self.runtime.spawn(async move {
                     let text = media::transcribe(&api, &wav, Some(&language)).await.map_err(|e| format!("Whisper: {e:#}"));
                     events.send(Event::Heard(text, overlapped, busy, chat));
                 });
+            }
+            if talk.hearing() {
+                self.talk_chat.get_or_insert(self.current);
             }
         }
         // The goodbye has been said (or there was none to say): the conversation ends.

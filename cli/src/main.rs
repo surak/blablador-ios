@@ -965,6 +965,21 @@ fn name_by_command(agent: &mut Agent, name: &str, args: &str) {
 
 /// What the input box's top edge calls this conversation: its name, or nothing while it has none — a session id says
 /// nothing anyone would recognise.
+/// After a turn spoken or not: the model may have heard the user say they are done talking, or the voice ended.
+fn voice_after_turn(agent: &mut Agent, screen: &mut tui::Screen) {
+    if std::mem::take(&mut agent.voice_off) {
+        if screen.finish_voice() {
+            screen.notice("Voice off.");
+        }
+        agent.spoken = false;
+        agent.build_system();
+    } else if screen.voice_ended() {
+        screen.stop_voice();
+        agent.spoken = false;
+        agent.build_system();
+    }
+}
+
 fn shown_title(agent: &Agent) -> String {
     let title = agent.session.title();
     if title == agent.session.id { String::new() } else { title }
@@ -1490,6 +1505,8 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                     }
                 }
                 "voice" => {
+                    // Turned off or on by hand: an end_voice from before has nothing left to end.
+                    agent.voice_off = false;
                     // /voice [drama|local] [language]: without a language, the first one Whisper hears is kept.
                     let mut engine = voice::Engine::Local;
                     let mut language = None;
@@ -1549,6 +1566,8 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                             screen.error(&e);
                         }
                         app_chats::share(&agent.session, &agent.model);
+                        // A command's prompt is a turn too: end_voice during it ends the voice now, not after the next.
+                        voice_after_turn(agent, &mut screen);
                     }
                     Some(Err(e)) => screen.error(&e),
                     None => screen.error(&format!("Unknown command /{name}. /help lists them.")),
@@ -1571,18 +1590,7 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
         if let Some(trouble) = screen.voice_trouble() {
             screen.error(&trouble);
         }
-        if std::mem::take(&mut agent.voice_off) {
-            // The model heard the user say they are done talking.
-            if screen.finish_voice() {
-                screen.notice("Voice off.");
-            }
-            agent.spoken = false;
-            agent.build_system();
-        } else if screen.voice_ended() {
-            screen.stop_voice();
-            agent.spoken = false;
-            agent.build_system();
-        }
+        voice_after_turn(agent, &mut screen);
     }
     // Exit means exit: every agent and team this chat started stops with it. Only the user's own shell commands — a
     // dev server, a long build — are asked about, since those can rightly outlive the chat. The question is put while

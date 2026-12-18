@@ -2090,6 +2090,7 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
             // While a request runs Esc stops it first (what is heard then is mostly the room): say so.
             crate::voice::Mode::Hearing | crate::voice::Mode::Transcribing if status.busy => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",
             crate::voice::Mode::Hearing | crate::voice::Mode::Transcribing => "   Esc drops what you said · Ctrl-T mutes",
+            crate::voice::Mode::Speaking if status.busy => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",
             crate::voice::Mode::Speaking => "   Esc or \"stop\" hushes it · Ctrl-T mutes",
             crate::voice::Mode::Waiting => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",
             crate::voice::Mode::Muted => "   Ctrl-T to talk · /voice off",

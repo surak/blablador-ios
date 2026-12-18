@@ -392,9 +392,10 @@ impl Watch {
 fn shown(s: &Shared) -> Mode {
     match s.mode {
         Mode::Speaking | Mode::Hearing | Mode::Transcribing => s.mode,
-        _ if s.muted => Mode::Muted,
-        // The next sentence of an answer being made counts as speaking, as it does for Esc.
+        // The next sentence of an answer being made counts as speaking, as it does for Esc; before muted, since a
+        // sentence still plays after the microphone is muted.
         _ if s.speaking || s.pending > 0 => Mode::Speaking,
+        _ if s.muted => Mode::Muted,
         _ if s.busy => Mode::Waiting,
         _ => Mode::Listening,
     }

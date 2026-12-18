@@ -401,6 +401,12 @@ impl Talk {
         *lock(&self.level)
     }
 
+    /// Whether the room may still ring with our voice: until `ECHO_AFTER` past the quiet that follows it. Later, a
+    /// turn sharing our words is the user quoting us, as in bla.
+    pub fn echo_possible(&self) -> bool {
+        self.muted.load(Ordering::Relaxed) || Instant::now() < *lock(&self.quiet_until) + ECHO_AFTER
+    }
+
     /// A request starts or ends.
     pub fn working(&self, on: bool) {
         self.working.store(on, Ordering::Relaxed);
@@ -497,7 +503,7 @@ pub const SPOKEN_PROMPT: &str = "The user is talking with you by voice and your 
 short, natural spoken sentences in the user's language, no Markdown, headings, lists, tables, emoji, code or links unless they ask; \
 write numbers, units and abbreviations the way they are spoken. Answer within a few sentences and offer the detail instead of giving it.";
 
-pub use blablador_models::voice::{after_echo, echo_rest, is_barge_in, is_echo, is_stop, words, END_TOOL, END_TOOL_DESCRIPTION};
+pub use blablador_models::voice::{after_echo, ECHO_AFTER, echo_rest, is_barge_in, is_echo, is_stop, words, END_TOOL, END_TOOL_DESCRIPTION};
 
 // ── what is said ─────────────────────────────────────────────────────────────
 

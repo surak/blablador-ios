@@ -95,7 +95,8 @@ fn echo_end(text: &str, spoken: &[String]) -> usize {
                 }
             }
             // An echo ends where we stopped (a last word Whisper lost aside), and one shared word is no echo.
-            if ours.len() - j <= 1 && (matched >= 2 || j == ours.len()) {
+            // A single word only at the very start of the turn: "And today?" shares only the answer's last word.
+            if ours.len() - j <= 1 && (matched >= 2 || (first == 0 && j == ours.len())) {
                 cut = cut.max(reach);
             }
         }
@@ -313,6 +314,16 @@ mod tests {
     }
 
     /// A question that starts with words we said is not our echo: only a run that reaches where we stopped is.
+    #[test]
+    fn a_question_sharing_only_our_last_word_is_kept() {
+        let ours = words("The weather is sunny today.");
+        // Nothing is cut off the front: the answer's last word, said second, is the user's.
+        assert_eq!(echo_rest("And today?", &ours), "And today?");
+        assert_eq!(after_echo("What today is it?", &ours).as_deref(), Some("What today is it?"));
+        // Said first, it still ends the echo ("…today. Yes please").
+        assert_eq!(echo_rest("today yes please", &ours), "yes please");
+    }
+
     #[test]
     fn a_question_using_our_first_words_is_left_whole() {
         let spoken = words("The weather is sunny today.");
