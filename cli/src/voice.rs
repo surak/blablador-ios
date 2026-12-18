@@ -866,7 +866,9 @@ fn input_stream(into: Arc<Mutex<Vec<f32>>>) -> Result<cpal::Stream, String> {
     let channels = config.channels() as usize;
     let format = config.sample_format();
     let config: cpal::StreamConfig = config.into();
-    let trouble = |e: cpal::Error| eprintln!("microphone: {e}");
+    // Never printed: stderr lands on top of the drawn screen (in the input box), and what the audio system reports
+    // here — a buffer underrun as a sentence starts — is a blip it recovers from by itself.
+    let trouble = |e: cpal::Error| log(&format!("microphone: {e}"));
     let mut carry = 0.0f32;
     let step = rate as f32 / WHISPER_RATE as f32;
     let mut take = move |samples: &[f32]| {
@@ -1159,7 +1161,9 @@ fn output_stream(from: Arc<Mutex<VecDeque<f32>>>) -> Result<(cpal::Stream, u32, 
     let channels = config.channels() as usize;
     let format = config.sample_format();
     let config: cpal::StreamConfig = config.into();
-    let trouble = |e: cpal::Error| eprintln!("loudspeaker: {e}");
+    // Never printed: stderr lands on top of the drawn screen (in the input box), and what the audio system reports
+    // here — a buffer underrun as a sentence starts — is a blip it recovers from by itself.
+    let trouble = |e: cpal::Error| log(&format!("loudspeaker: {e}"));
     let next = move |n: usize| -> Vec<f32> {
         let mut buf = from.lock().unwrap_or_else(|e| e.into_inner());
         (0..n).map(|_| buf.pop_front().unwrap_or(0.0)).collect()
