@@ -131,8 +131,8 @@ The line above the input shows what the microphone is doing and what Esc does ri
 
 | State | What is heard | Esc |
 | --- | --- | --- |
-| 🎙 listening | your next question | hushes a reply still being read |
-| ● hearing / ✎ writing it down | the turn you are saying | drops that turn, nothing else |
+| 🎙 listening | your next question | mutes the microphone (Ctrl-T turns it back on) |
+| ● hearing / ✎ writing it down | the turn you are saying | drops that turn, nothing else; while a request runs, stops the request (and drops the turn) |
 | ⏸ waiting (a request runs) | only a short stop phrase | stops the request |
 | 🔊 speaking | only a short stop phrase | hushes the reply |
 | 🔇 muted | nothing | as without voice |

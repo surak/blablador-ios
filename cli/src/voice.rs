@@ -80,6 +80,8 @@ pub struct Status {
     pub mode: Mode,
     /// 0 to 1, for the meter.
     pub level: f32,
+    /// A request is running: Esc stops it before anything else.
+    pub busy: bool,
 }
 
 struct Shared {
@@ -279,8 +281,13 @@ impl Voice {
 
     fn send(&mut self, sentence: String) {
         if let Some(tx) = &self.sentences {
+            // Counted only once the speaker has it: with no loudspeaker its thread is gone, and a count nobody
+            // takes back would leave bla "speaking" for the rest of voice mode.
             self.shared.lock().unwrap_or_else(|e| e.into_inner()).pending += 1;
-            let _ = tx.send(sentence);
+            if tx.send(sentence).is_err() {
+                let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+                s.pending = s.pending.saturating_sub(1);
+            }
         }
     }
 
@@ -328,7 +335,7 @@ pub struct Watch(Arc<Mutex<Shared>>);
 impl Watch {
     pub fn status(&self) -> Status {
         let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        Status { mode: shown(&s), level: if s.muted { 0.0 } else { s.level } }
+        Status { mode: shown(&s), level: if s.muted { 0.0 } else { s.level }, busy: s.busy }
     }
 
     /// The chat started or finished a request. While one runs the microphone waits: only a stop word counts.
@@ -386,6 +393,8 @@ fn shown(s: &Shared) -> Mode {
     match s.mode {
         Mode::Speaking | Mode::Hearing | Mode::Transcribing => s.mode,
         _ if s.muted => Mode::Muted,
+        // The next sentence of an answer being made counts as speaking, as it does for Esc.
+        _ if s.pending > 0 => Mode::Speaking,
         _ if s.busy => Mode::Waiting,
         _ => Mode::Listening,
     }
@@ -564,7 +573,7 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
             }
             if started.is_some() || rms > threshold {
                 let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                over_speech |= s.speaking || s.busy || heard_at < s.quiet_until;
+                over_speech |= s.speaking || s.pending > 0 || s.busy || heard_at < s.quiet_until;
             }
             if rms > threshold {
                 if started.is_none() {
@@ -701,7 +710,7 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
         let quiet = Instant::now() < s.quiet_until;
         // A request running: what is said now can stop it, never become another question. A turn that overlapped
         // our own voice is the loudspeaker first, and maybe the user after it.
-        (s.busy || s.speaking, over_speech || quiet, s.language.clone(),
+        (s.busy || s.speaking || s.pending > 0, over_speech || quiet, s.language.clone(),
          format!("speaking_now={} busy={} over_speech={over_speech} in_quiet={quiet}", s.speaking, s.busy))
     };
     let seconds = turn.len() as f32 / WHISPER_RATE as f32;
@@ -1435,6 +1444,24 @@ mod tests {
         assert!(watch.0.lock().unwrap().discard);
         watch.set_busy(false);
         assert_eq!(watch.status().mode, Mode::Listening);
+    }
+
+    #[test]
+    fn a_sentence_nobody_can_say_is_not_counted() {
+        // No loudspeaker: the speaker thread is gone, and the sentence it can't take leaves no count behind.
+        let shared = Arc::new(Mutex::new(Shared::new(None, Engine::Local)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        drop(rx);
+        let mut voice = Voice { shared: shared.clone(), sentences: Some(tx), cutter: Cutter::default(), threads: Vec::new() };
+        voice.send("Hello.".into());
+        assert_eq!(shared.lock().unwrap().pending, 0);
+        assert!(!Watch(shared).speaking(), "Esc mutes rather than hushing nothing");
+        let watch = Watch(Arc::new(Mutex::new(Shared::new(None, Engine::Local))));
+        watch.0.lock().unwrap().pending = 1;
+        assert_eq!(watch.status().mode, Mode::Speaking, "the next sentence being made shows as speaking");
+        watch.set_busy(true);
+        watch.0.lock().unwrap().mode = Mode::Hearing;
+        assert!(watch.status().busy, "Esc stops the request: the status line says so");
     }
 
     #[test]

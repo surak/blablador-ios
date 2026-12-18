@@ -2087,6 +2087,8 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
         // Each state says what Esc and Ctrl-T do in it, and nothing else.
         let hint = match status.mode {
             crate::voice::Mode::Listening => "   Esc or Ctrl-T mutes · say you're done, or /voice off",
+            // While a request runs Esc stops it first (what is heard then is mostly the room): say so.
+            crate::voice::Mode::Hearing | crate::voice::Mode::Transcribing if status.busy => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",
             crate::voice::Mode::Hearing | crate::voice::Mode::Transcribing => "   Esc drops what you said · Ctrl-T mutes",
             crate::voice::Mode::Speaking => "   Esc or \"stop\" hushes it · Ctrl-T mutes",
             crate::voice::Mode::Waiting => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",

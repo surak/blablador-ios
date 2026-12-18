@@ -86,7 +86,8 @@ pub enum Event {
     /// Whisper's text of a turn while talking (/talk).
     Heard(Result<String, String>, bool),
     /// The model understood the user is done talking (`end_voice`): talking ends once the answer has been said.
-    EndTalk,
+    /// The model ended the spoken conversation in this chat: once its goodbye has been said.
+    EndTalk(Uuid),
     /// A Speech reply is ready: play it.
     PlayFile(String),
     Error(String),
@@ -525,7 +526,10 @@ async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<
             Ok(removed.map_or(format!("There is no memory number {number}."), |m| format!("Forgot: {}", m.text)))
         }
         name if name == crate::audio::END_TOOL => {
-            events.send(Event::EndTalk);
+            // Only a spoken answer can end talking, and only in its own chat.
+            if turn.spoken {
+                events.send(Event::EndTalk(turn.chat));
+            }
             Ok("Talking ends when this answer has been said. Say a one-line goodbye, nothing more.".to_string())
         }
         "search_chats" => Ok(tools::search_chats(arguments["query"].as_str().unwrap_or(""), &turn.other_chats)),

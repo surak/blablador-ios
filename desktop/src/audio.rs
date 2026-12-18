@@ -358,6 +358,9 @@ impl Talk {
                         if playing {
                             turns.reset();
                             overlapped = true;
+                        } else if !ringing && turns.started.is_none() {
+                            // The room is quiet again and nobody is talking: the next turn is the user's alone.
+                            overlapped = false;
                         }
                         *lock(&level) = turns.level;
                         hearing.store(turns.started.is_some(), Ordering::Relaxed);

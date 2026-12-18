@@ -147,6 +147,12 @@ pub fn settle_language(ours: Option<&str>, heard_in: Option<&str>, words: usize)
 pub fn language_of(text: &str) -> Option<&'static str> {
     let script = |range: &dyn Fn(char) -> bool| text.chars().filter(|&c| range(c)).count();
     let letters = text.chars().filter(|c| c.is_alphabetic()).count().max(1);
+    // Japanese writes most of its words in kanji, the same characters as Chinese: any kana at all says Japanese.
+    let kana = script(&|c: char| ('\u{3040}'..='\u{30ff}').contains(&c));
+    let kanji = script(&|c: char| ('\u{4e00}'..='\u{9fff}').contains(&c));
+    if kana > 0 && (kana + kanji) * 2 > letters {
+        return Some("ja");
+    }
     for (lang, range) in [
         ("ru", &(|c: char| ('\u{400}'..='\u{4ff}').contains(&c)) as &dyn Fn(char) -> bool),
         ("he", &|c: char| ('\u{590}'..='\u{5ff}').contains(&c)),
@@ -251,5 +257,37 @@ mod tests {
         assert!(!is_echo(&heard("why is the bond that wide"), &spoken), "our words in a question of the user's own");
         // Nothing heard is not a question either.
         assert!(is_echo(&[], &spoken));
+    }
+
+    /// "Stop" in a short turn means be quiet, in any language people talk to bla in; it is never sent
+    /// to the model as a question. A stop word inside a longer sentence is just a word.
+    #[test]
+    fn stop_in_any_language() {
+        let heard = |t: &str| t.split(' ').filter(|w| w.len() > 1).map(|w| w.to_lowercase()).collect::<Vec<_>>();
+        for stop in ["stop", "Para!", "chega já", "pare por favor", "Stopp", "arrête", "그만해", "די", "תפסיק", "やめて", "хватит", "停止", "basta"] {
+            let words: Vec<String> = stop.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).map(|w| w.to_lowercase()).collect();
+            assert!(is_stop(&words), "{stop}");
+        }
+        assert!(!is_stop(&heard("vamos para a próxima parte da aula por favor")));
+        assert!(!is_stop(&heard("explain the heat equation")));
+        assert!(!is_stop(&[]));
+    }
+
+    /// The conversation keeps the language of its first turn: a short turn Whisper hears as another
+    /// language is written down again in ours, a long one in another language switches.
+    #[test]
+    fn the_language_of_the_first_turn_is_kept() {
+        assert_eq!(settle_language(None, Some("pt"), 3), (None, false), "\"Is Bolsonaro alive?\" is not Portuguese");
+        assert_eq!(settle_language(None, Some("pt"), 7), (Some("pt".into()), false));
+        assert_eq!(settle_language(Some("pt"), Some("he"), 2), (Some("pt".into()), true));
+        assert_eq!(settle_language(Some("pt"), Some("pt"), 2), (Some("pt".into()), false));
+        assert_eq!(settle_language(Some("pt"), Some("en"), 9), (Some("en".into()), false));
+    }
+
+    /// Japanese written mostly in kanji is still Japanese: its kana say so.
+    #[test]
+    fn japanese_with_more_kanji_than_kana_is_japanese() {
+        assert_eq!(language_of("東京は日本の首都です。"), Some("ja"));
+        assert_eq!(language_of("北京是中国的首都。"), Some("zh"));
     }
 }

@@ -275,29 +275,9 @@ fn code_is_not_read_aloud() {
 }
 
 
-/// "Stop" in a short turn means be quiet, in any language people talk to bla in; it is never sent
-/// to the model as a question. A stop word inside a longer sentence is just a word.
+/// Language names Whisper gives come down to their two-letter codes.
 #[test]
-fn stop_in_any_language() {
-    let heard = |t: &str| t.split(' ').filter(|w| w.len() > 1).map(|w| w.to_lowercase()).collect::<Vec<_>>();
-    for stop in ["stop", "Para!", "chega já", "pare por favor", "Stopp", "arrête", "그만해", "די", "תפסיק", "やめて", "хватит", "停止", "basta"] {
-        let words: Vec<String> = stop.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).map(|w| w.to_lowercase()).collect();
-        assert!(voice::is_stop(&words), "{stop}");
-    }
-    assert!(!voice::is_stop(&heard("vamos para a próxima parte da aula por favor")));
-    assert!(!voice::is_stop(&heard("explain the heat equation")));
-    assert!(!voice::is_stop(&[]));
-}
-
-/// The conversation keeps the language of its first turn: a short turn Whisper hears as another
-/// language is written down again in ours, a long one in another language switches.
-#[test]
-fn the_language_of_the_first_turn_is_kept() {
-    assert_eq!(voice::settle_language(None, Some("pt"), 3), (None, false), "\"Is Bolsonaro alive?\" is not Portuguese");
-    assert_eq!(voice::settle_language(None, Some("pt"), 7), (Some("pt".into()), false));
-    assert_eq!(voice::settle_language(Some("pt"), Some("he"), 2), (Some("pt".into()), true));
-    assert_eq!(voice::settle_language(Some("pt"), Some("pt"), 2), (Some("pt".into()), false));
-    assert_eq!(voice::settle_language(Some("pt"), Some("en"), 9), (Some("en".into()), false));
+fn whisper_language_names_become_codes() {
     assert_eq!(voice::iso639_1("Portuguese"), "pt");
     assert_eq!(voice::iso639_1("ko"), "ko");
 }

@@ -138,7 +138,7 @@ pub struct App {
     talk_said: Vec<String>,
     talk_busy: bool,
     /// The model ended the conversation (`end_voice`): talking stops once its goodbye has been said.
-    talk_ending: bool,
+    talk_ending: Option<Uuid>,
     /// The next reply is to a spoken question.
     spoken_next: bool,
 }
@@ -214,7 +214,7 @@ impl App {
             talk_reply: None,
             talk_said: Vec::new(),
             talk_busy: false,
-            talk_ending: false,
+            talk_ending: None,
             spoken_next: false,
         };
         media::clear_decrypted();
@@ -696,7 +696,7 @@ impl App {
                         Err(error) => self.error = Some(error),
                     }
                 }
-                Event::EndTalk => self.talk_ending = true,
+                Event::EndTalk(chat) => self.talk_ending = Some(chat),
                 Event::Heard(result, overlapped) => {
                     self.talk_busy = false;
                     match result {
@@ -1175,6 +1175,7 @@ impl App {
         if !on {
             self.talk = None;
             self.talk_reply = None;
+            self.talk_ending = None;
             self.stop_playing();
             return;
         }
@@ -1254,8 +1255,8 @@ impl App {
             }
         }
         // The goodbye has been said (or there was none to say): the conversation ends.
-        if self.talk_ending && self.player.is_none() && !self.current.is_some_and(|id| self.running.contains_key(&id)) {
-            self.talk_ending = false;
+        // Keyed on the chat that said goodbye, not the one on screen: switching chats doesn't cut it short.
+        if self.talk_ending.is_some_and(|chat| self.player.is_none() && !self.running.contains_key(&chat)) {
             self.set_talk(false);
         }
         if self.player.is_some() || self.recorder.is_some() || self.talk.is_some() {
