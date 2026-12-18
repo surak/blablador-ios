@@ -137,9 +137,9 @@ The line above the input shows what the microphone is doing and what Esc does ri
 | 🔊 speaking | only a short stop phrase | hushes the reply |
 | 🔇 muted | nothing | as without voice |
 
-Ctrl-T turns the microphone off and on at any moment without ending voice mode. While a request runs, and during
-playback and a short interval afterwards, bla treats speech only as a possible stop, so it neither answers its
-own echo nor queues what the room says as another question.
+Ctrl-T turns the microphone off and on at any moment without ending voice mode. While a request runs or bla
+speaks, speech counts only as a possible stop, so bla neither answers its own echo nor queues what the room says
+as another question. You can answer as soon as it stops: the echo of its last words is cut off your turn.
 
 The first `/voice` makes your terminal ask for the microphone, and the permission belongs to the terminal
 program, not to bla. On Linux, building needs the ALSA headers (`sudo apt-get install libasound2-dev`).
