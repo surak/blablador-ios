@@ -53,28 +53,4 @@ class PythonPageTest {
         """.trimIndent())
         assertEquals("refused", script.value)
     }
-
-    /** Runs that overlap get Python's hosts until the last one ends, and the setting changes one step at a time. */
-    @Test fun overlappingRunsKeepTheHostsUntilTheLastEnds() {
-        assumeTrue(de.fz_juelich.blablador.data.WebViewNetwork.canLock())
-        val net = de.fz_juelich.blablador.data.WebViewNetwork
-        val done = java.util.concurrent.CountDownLatch(3)
-        val seen = mutableListOf<Boolean?>()
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            net.forPython { seen += net.current; done.countDown() }
-            net.pythonDone()
-            net.forPython { seen += net.current; done.countDown() }
-            net.limit { seen += net.current; done.countDown() }
-        }
-        assertTrue(done.await(10, java.util.concurrent.TimeUnit.SECONDS))
-        assertEquals(listOf<Boolean?>(true, true, true), seen)
-        val closed = java.util.concurrent.CountDownLatch(1)
-        var after: Boolean? = null
-        InstrumentationRegistry.getInstrumentation().runOnMainSync {
-            net.pythonDone()
-            net.limit { after = net.current; closed.countDown() }
-        }
-        assertTrue(closed.await(10, java.util.concurrent.TimeUnit.SECONDS))
-        assertEquals(false, after)
-    }
 }

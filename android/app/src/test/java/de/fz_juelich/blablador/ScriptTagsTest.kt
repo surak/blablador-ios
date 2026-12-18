@@ -15,6 +15,12 @@ class ScriptTagsTest {
     }
 
     @Test
+    fun onlyARealEndTagEndsAScript() {
+        assertEquals("""<script nonce="N">var s = "</scriptx><script>y</scriptx>";</script>""",
+            markScripts("""<script>var s = "</scriptx><script>y</scriptx>";</script>""", "N"))
+    }
+
+    @Test
     fun anUnfinishedPageIsKeptAsItIs() {
         assertEquals("""<script nonce="N">a""", markScripts("<script>a", "N"))
         assertEquals("a < b <!-- open", markScripts("a < b <!-- open", "N"))

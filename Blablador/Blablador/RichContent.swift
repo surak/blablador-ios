@@ -100,7 +100,14 @@ enum ScriptTags {
             out.append(contentsOf: s[j..<end])
             i = end
             if raw.contains(name) {
-                let close = find("</" + name, from: i) ?? s.count
+                // Only a real end tag ends it: </script followed by a space, / or >, not </scriptx.
+                var close = s.count
+                var from = i
+                while let at = find("</" + name, from: from) {
+                    let next = at + 2 + name.unicodeScalars.count
+                    if next >= s.count || CharacterSet.whitespacesAndNewlines.contains(s[next]) || s[next] == "/" || s[next] == ">" { close = at; break }
+                    from = at + 1
+                }
                 out.append(contentsOf: s[i..<close]); i = close
             }
         }

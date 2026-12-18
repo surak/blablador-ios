@@ -21,8 +21,9 @@ The web view downloads Pyodide and installs document libraries on demand. Both a
 files and of the document libraries, and allows no host but Pyodide's and PyPI's. Scripts may come only from
 Pyodide's own folder, never by `'strict-dynamic'`: code the model wrote could otherwise add a script from anywhere
 on the same CDN ([PythonScriptTests](../../Tests/BlabladorTests/NetworkTests.swift) checks this). On Android,
-Python runs only where the WebView supports document-start scripts and proxy control, and its hosts pass the
-app-wide proxy only while a run lasts. Change the version there, and
+Python runs only where the WebView supports document-start scripts and proxy control. The app-wide dead proxy has
+no exception, so previews stay offline while Python runs: the app fetches Pyodide's folder and PyPI for the page
+in `shouldInterceptRequest` and refuses everything else. On Apple a content rule list does the same. Change the version there, and
 in the Android and Apple web view allowlists if a host changes. When upgrading, test a dashed Matplotlib line, which hung older WebKit
 combinations. Keep the 600-second Swift timeout and cancellation independent of the running code. A busy
 WebContent process can outlive a page cancellation. Keep the timer and the run racing for one continuation so

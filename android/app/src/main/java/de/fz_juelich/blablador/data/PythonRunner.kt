@@ -255,14 +255,10 @@ boot();
     suspend fun run(code: String, files: Map<String, ByteArray> = emptyMap(), session: String? = null): Result = lock.withLock {
         // Without these the page can't be kept to Pyodide and PyPI: model code could reach any host.
         if (!WebViewNetwork.canLock()) throw IllegalStateException("Python needs a newer Android System WebView; update it from the Play Store.")
-        val opened = CompletableDeferred<Unit>()
-        try {
-            withContext(Dispatchers.Main) { WebViewNetwork.forPython { opened.complete(Unit) } }
-            opened.await()
-            return@withLock runLocked(code, files, session)
-        } finally {
-            withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) { WebViewNetwork.pythonDone() }
-        }
+        val limited = CompletableDeferred<Unit>()
+        withContext(Dispatchers.Main) { WebViewNetwork.limit { limited.complete(Unit) } }
+        limited.await()
+        return@withLock runLocked(code, files, session)
     }
 
     private suspend fun runLocked(code: String, files: Map<String, ByteArray>, session: String?): Result {
@@ -339,8 +335,9 @@ boot();
                 val url = request.url.toString()
                 // The page itself comes as data: under its own address.
                 if (url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("https://blablador.local/")) return null
-                if (reachable.any { url.startsWith(it) }) return null
-                return android.webkit.WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                // The web view itself connects nowhere (WebViewNetwork): the app fetches what the page may load.
+                if (request.method == "GET" && reachable.any { url.startsWith(it) }) return fetch(request)
+                return refused()
             }
             override fun onPageFinished(view: WebView, url: String?) { finished.complete(Unit) }
         }
@@ -350,11 +347,39 @@ boot();
             listOf("https://pypi.org/", "https://files.pythonhosted.org/")
         val page = (head + PAGE).replace("%NONCE%", UUID.randomUUID().toString())
         webView = view
-        // run() has let Python's hosts through already.
+        // run() has set the dead proxy already.
         view.loadDataWithBaseURL("https://blablador.local/", page, "text/html", "utf-8", null)
     }
 
     private var pageLoaded = CompletableDeferred<Unit>()
+
+    /** Pyodide's files and packages, kept between runs: the web view's own cache is out of the way. */
+    private val client by lazy {
+        okhttp3.OkHttpClient.Builder()
+            .cache(okhttp3.Cache(java.io.File(appContext.cacheDir, "pyodide"), 400L * 1024 * 1024))
+            .callTimeout(java.time.Duration.ofMinutes(5))
+            .build()
+    }
+
+    private fun refused() = android.webkit.WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+
+    /** Fetches a file the page may load; one that is redirected elsewhere isn't handed over. On the web view's IO thread. */
+    private fun fetch(request: WebResourceRequest): android.webkit.WebResourceResponse {
+        val headers = request.requestHeaders.filterKeys { it.lowercase() in setOf("accept", "range") }
+        val call = okhttp3.Request.Builder().url(request.url.toString()).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
+        val response = runCatching { client.newCall(call).execute() }.getOrNull() ?: return refused()
+        if (reachable.none { response.request.url.toString().startsWith(it) }) { response.close(); return refused() }
+        val body = response.body ?: run { response.close(); return refused() }
+        val type = body.contentType()
+        val out = response.headers.names().associateWith { response.header(it).orEmpty() }
+            .filterKeys { it.lowercase() !in setOf("set-cookie", "content-encoding", "content-length", "transfer-encoding", "content-type") }
+        return android.webkit.WebResourceResponse(
+            // WebAssembly compiles only as application/wasm, whatever the server or its cache said.
+            if (response.request.url.encodedPath.endsWith(".wasm")) "application/wasm" else type?.let { "${it.type}/${it.subtype}" } ?: "application/octet-stream",
+            type?.charset()?.name(),
+            response.code, response.message.ifEmpty { "OK" }, out, body.byteStream(),
+        )
+    }
 
     /** What the page may load: Pyodide's folder, as python-head.html names it, and PyPI. */
     @Volatile private var reachable = emptyList<String>()

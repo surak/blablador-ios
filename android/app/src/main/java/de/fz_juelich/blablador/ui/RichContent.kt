@@ -120,7 +120,16 @@ fun markScripts(html: String, nonce: String): String {
         out.append(html, j, end)
         i = end
         if (name in rawText) {
-            val close = html.indexOf("</$name", i, ignoreCase = true).let { if (it < 0) html.length else it }
+            // Only a real end tag ends it: </script followed by a space, / or >, not </scriptx.
+            var close = html.length
+            var from = i
+            while (true) {
+                val at = html.indexOf("</$name", from, ignoreCase = true)
+                if (at < 0) break
+                val next = at + 2 + name.length
+                if (next >= html.length || html[next].isWhitespace() || html[next] == '/' || html[next] == '>') { close = at; break }
+                from = at + 1
+            }
             out.append(html, i, close); i = close
         }
     }
