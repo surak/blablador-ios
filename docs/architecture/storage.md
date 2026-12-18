@@ -90,8 +90,13 @@ test executable. A missing file falls back to normal discovery.
 
 [Session files](../../cli/src/session.rs) are append-only logs in `BLA_HOME/sessions/<id>.jsonl`. The header
 records the folder, the model and, for new sessions, the Git branch. Older logs have no branch, and the CLI
-shows none rather than guessing. Two kinds of line are not messages: `replace` (a compaction) and `usage`
-(the model and prompt size of the last request, which a `replace` clears). Only the CLI reads these logs. The
+shows none rather than guessing. Four kinds of line are not messages: `replace` (a compaction), `usage`
+(the model and prompt size of the last request, which a `replace` clears), `leaf` and `label`. The log is a
+tree: each message and `replace` has an `id` and a `parent`, `leaf` records where `/tree` moved the
+conversation to, and `label` names a point. The model gets the path from that point back to the root or the
+nearest `replace`; abandoned branches stay in the file. A line without `parent` follows the one before it, so
+logs from before the tree read as a straight line. A `bla` older than the tree would read every branch as one
+conversation. Only the CLI reads these logs. The
 Mac app receives history through `--chats put`, not from the files.
 
 A custom name from `/rename` or the picker is a separate private `<id>.name` file, so renaming never changes a

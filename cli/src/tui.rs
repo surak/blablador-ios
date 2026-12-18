@@ -924,6 +924,11 @@ impl Screen {
         receive.recv().ok()
     }
 
+    /// Puts text in the message box to be edited and sent, as `/tree` does with a message written again.
+    pub fn draft(&self, text: &str) {
+        self.with(|s| s.set_input(text));
+    }
+
     pub fn set_commands(&self, commands: Vec<(String, String)>) {
         self.with(|s| s.commands = commands);
     }

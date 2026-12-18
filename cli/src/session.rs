@@ -2,6 +2,12 @@
 //! Whatever the model saw is in the log, so a session can always be resumed exactly:
 //! `{"type":"meta",…}`, then `{"type":"message","message":…}` per message, and `{"type":"replace","messages":[…]}`
 //! when a plugin rewrote the history (compaction).
+//!
+//! The log is a tree, as in pi: each message and replace entry has an `id` (its position among them, from 0)
+//! and a `parent` (`null` for a root). `{"type":"leaf","node":N}` moves the point the conversation goes on
+//! from, and `{"type":"label","node":N,"label":…}` names an entry (`null` removes the name). The model is sent
+//! the path from that point up to the root, or to the nearest replace entry on it. An entry with no `parent`
+//! follows the one before it, so a log written before the tree reads as one straight line.
 
 use crate::llm::Message;
 use crate::util;
@@ -27,6 +33,23 @@ pub struct Session {
     /// How many messages that measurement covered, so only what came after it has to be estimated.
     /// Derived on replay rather than stored, so logs written before this existed still line up.
     pub usage_at: usize,
+    /// Every message and replace entry in the log, branches included.
+    pub nodes: Vec<Node>,
+    /// The node the conversation goes on from; `None` before the first message.
+    pub leaf: Option<usize>,
+    /// Names given to nodes in the tree, with when they were given.
+    pub labels: std::collections::HashMap<usize, (String, String)>,
+}
+
+pub struct Node {
+    pub parent: Option<usize>,
+    pub kind: NodeKind,
+}
+
+pub enum NodeKind {
+    Message(Message),
+    /// A rewritten history (compaction): the path stops here and starts from these messages.
+    Replace(Vec<Message>),
 }
 
 pub struct Summary {
@@ -35,6 +58,15 @@ pub struct Summary {
     pub title: String,
     pub branch: Option<String>,
     pub modified: SystemTime,
+}
+
+/// An entry's parent: the one it names, or for a log from before the tree, the one before it.
+fn parent_of(entry: &Value, leaf: Option<usize>) -> Option<usize> {
+    match entry.get("parent") {
+        Some(Value::Null) => None,
+        Some(p) => p.as_u64().map(|n| n as usize).or(leaf),
+        None => leaf,
+    }
 }
 
 pub fn dir() -> PathBuf {
@@ -140,6 +172,9 @@ impl Session {
             app_title: None,
             usage: None,
             usage_at: 0,
+            nodes: Vec::new(),
+            leaf: None,
+            labels: Default::default(),
         }
     }
 
@@ -149,7 +184,8 @@ impl Session {
         }
         let path = dir().join(format!("{id}.jsonl"));
         let file = File::open(&path).map_err(|_| format!("no session {id}"))?;
-        let mut session = Session { id: id.into(), cwd: PathBuf::from("."), messages: Vec::new(), path, file: None, model: String::new(), app_chat: None, app_title: None, usage: None, usage_at: 0 };
+        let mut session = Session::named(id, Path::new("."), "");
+        session.path = path;
         for line in BufReader::new(file).lines().map_while(Result::ok) {
             let Ok(entry) = serde_json::from_str::<Value>(&line) else { continue };
             match entry["type"].as_str() {
@@ -160,14 +196,31 @@ impl Session {
                 }
                 Some("message") => {
                     if let Ok(m) = serde_json::from_value(entry["message"].clone()) {
-                        session.messages.push(m);
+                        session.add(parent_of(&entry, session.leaf), NodeKind::Message(m));
                     }
                 }
                 Some("replace") => {
                     if let Ok(list) = serde_json::from_value(entry["messages"].clone()) {
-                        session.messages = list;
-                        session.usage = None;
-                        session.usage_at = 0;
+                        session.add(parent_of(&entry, session.leaf), NodeKind::Replace(list));
+                    }
+                }
+                Some("leaf") => {
+                    let node = entry["node"].as_u64().map(|n| n as usize);
+                    if node.map_or(true, |n| n < session.nodes.len()) {
+                        session.leaf = node;
+                        session.rebuild();
+                    }
+                }
+                Some("label") => {
+                    if let Some(n) = entry["node"].as_u64().map(|n| n as usize) {
+                        match entry["label"].as_str() {
+                            Some(l) if !l.trim().is_empty() => {
+                                session.labels.insert(n, (l.to_string(), entry["at"].as_str().unwrap_or_default().to_string()));
+                            }
+                            _ => {
+                                session.labels.remove(&n);
+                            }
+                        }
                     }
                 }
                 Some("usage") => {
@@ -257,8 +310,81 @@ impl Session {
     }
 
     pub fn push(&mut self, message: Message) {
-        self.append(json!({"type": "message", "message": message}));
-        self.messages.push(message);
+        self.append(json!({"type": "message", "id": self.nodes.len(), "parent": self.leaf, "at": util::timestamp(), "message": message}));
+        self.add(self.leaf, NodeKind::Message(message));
+    }
+
+    /// Adds a node under `parent` and goes on from it. Following the current point is the usual case and
+    /// only extends the conversation; anything else is a branch, and the path is worked out again.
+    fn add(&mut self, parent: Option<usize>, kind: NodeKind) {
+        let parent = parent.filter(|&p| p < self.nodes.len());
+        let follows = parent == self.leaf;
+        let id = self.nodes.len();
+        self.nodes.push(Node { parent, kind });
+        self.leaf = Some(id);
+        match (&self.nodes[id].kind, follows) {
+            (NodeKind::Message(m), true) => self.messages.push(m.clone()),
+            (NodeKind::Replace(list), true) => {
+                self.messages = list.clone();
+                self.usage = None;
+                self.usage_at = 0;
+            }
+            (_, false) => self.rebuild(),
+        }
+    }
+
+    /// The conversation from the root, or the last rewrite, down to the current point.
+    fn rebuild(&mut self) {
+        let mut path = Vec::new();
+        let mut at = self.leaf;
+        let mut base = Vec::new();
+        while let Some(n) = at {
+            match &self.nodes[n].kind {
+                NodeKind::Message(m) => path.push(m.clone()),
+                NodeKind::Replace(list) => {
+                    base = list.clone();
+                    break;
+                }
+            }
+            at = self.nodes[n].parent;
+        }
+        path.reverse();
+        base.extend(path);
+        self.messages = base;
+        // The last measurement was of another path.
+        self.usage = None;
+        self.usage_at = 0;
+    }
+
+    /// Goes on from another point of the tree: the next message is added under `node` (`None`: start over).
+    pub fn go_to(&mut self, node: Option<usize>) {
+        let node = node.filter(|&n| n < self.nodes.len());
+        self.append(json!({"type": "leaf", "node": node}));
+        self.leaf = node;
+        self.rebuild();
+        self.repair();
+    }
+
+    /// Names a node in the tree; an empty name removes it.
+    pub fn label(&mut self, node: usize, label: &str) {
+        if node >= self.nodes.len() {
+            return;
+        }
+        let label = label.trim();
+        let at = util::timestamp();
+        self.append(json!({"type": "label", "node": node, "label": (!label.is_empty()).then_some(label), "at": at}));
+        if label.is_empty() {
+            self.labels.remove(&node);
+        } else {
+            self.labels.insert(node, (label.to_string(), at));
+        }
+    }
+
+    /// Whether the conversation has ever gone more than one way.
+    #[cfg(test)]
+    pub fn branched(&self) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        self.nodes.iter().any(|n| !seen.insert(n.parent))
     }
 
     /// Records a rewritten history (after compaction).
@@ -293,10 +419,8 @@ impl Session {
     }
 
     pub fn replace(&mut self, messages: Vec<Message>) {
-        self.append(json!({"type": "replace", "messages": messages}));
-        self.messages = messages;
-        self.usage = None;
-        self.usage_at = 0;
+        self.append(json!({"type": "replace", "id": self.nodes.len(), "parent": self.leaf, "at": util::timestamp(), "messages": messages}));
+        self.add(self.leaf, NodeKind::Replace(messages));
     }
 
     /// Whether there is a session with this id.
@@ -360,6 +484,59 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_branch_survives_a_resume_and_the_model_gets_only_its_path() {
+        let cwd = util::test_home().join(util::random_hex(10));
+        let mut a = Session::new(&cwd, "m");
+        a.push(Message::user("first question"));
+        a.push(Message::assistant_text("first answer"));
+        a.push(Message::user("old follow-up"));
+        a.push(Message::assistant_text("old answer"));
+        a.go_to(Some(1));
+        assert_eq!(a.messages.len(), 2);
+        a.push(Message::user("new follow-up"));
+        a.label(2, "first try");
+        let said = |s: &Session| s.messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>();
+        assert_eq!(said(&a), ["first question", "first answer", "new follow-up"]);
+        assert!(a.branched());
+
+        let b = Session::open(&a.id).unwrap();
+        assert_eq!(said(&b), said(&a));
+        assert_eq!(b.nodes.len(), 5);
+        assert_eq!(b.leaf, Some(4));
+        assert_eq!(b.labels.get(&2).map(|l| l.0.as_str()), Some("first try"));
+        // Moving without saying anything is kept too, and a label can be taken away.
+        let mut b = b;
+        b.go_to(Some(3));
+        b.label(2, "");
+        let c = Session::open(&a.id).unwrap();
+        assert_eq!(said(&c), ["first question", "first answer", "old follow-up", "old answer"]);
+        assert!(c.labels.is_empty());
+        // Everything ever said is still in the log.
+        assert_eq!(Session::logged(&a.id).len(), 5);
+    }
+
+    #[test]
+    fn a_log_from_before_the_tree_is_one_straight_line_and_a_rewrite_starts_the_path() {
+        let id = format!("old-{}", util::random_hex(8));
+        std::fs::create_dir_all(dir()).unwrap();
+        let line = |m: Message| json!({"type": "message", "message": m}).to_string();
+        let log = [
+            json!({"type": "meta", "id": id, "cwd": "/x", "model": "m"}).to_string(),
+            line(Message::user("one")),
+            line(Message::assistant_text("two")),
+            json!({"type": "replace", "messages": [Message::user("summary")]}).to_string(),
+            line(Message::assistant_text("three")),
+        ]
+        .join("\n");
+        std::fs::write(dir().join(format!("{id}.jsonl")), log + "\n").unwrap();
+        let s = Session::open(&id).unwrap();
+        assert_eq!(s.nodes.len(), 4);
+        assert_eq!(s.nodes.iter().map(|n| n.parent).collect::<Vec<_>>(), [None, Some(0), Some(1), Some(2)]);
+        assert_eq!(s.messages.iter().map(|m| m.content.as_str()).collect::<Vec<_>>(), ["summary", "three"]);
+        assert!(!s.branched());
+    }
 
     #[test]
     fn rename_keeps_the_log_id_and_last_active_session() {

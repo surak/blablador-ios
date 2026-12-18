@@ -156,6 +156,8 @@ pub struct Dialog {
     current: Option<String>,
     confirm_delete: Option<(String, String)>,
     panel: Option<Panel>,
+    /// `/tree`: this conversation's branches, in place of the list of conversations.
+    tree: Option<crate::tree::View>,
     /// Rolled when the panel opens, so the mascot is a different colour each time.
     logo_color: ratatui::style::Color,
     /// What the last draw put on screen, line by line, as plain text. A full-screen page swallows the
@@ -1201,6 +1203,10 @@ impl Dialog {
         Self { panel: Some(panel), logo_color: a_colour(), ..Default::default() }
     }
 
+    pub fn tree(view: crate::tree::View) -> Self {
+        Self { tree: Some(view), ..Default::default() }
+    }
+
     pub fn rename(title: String) -> Self {
         Self { editing: Some(title), rename_only: true, ..Default::default() }
     }
@@ -1216,6 +1222,9 @@ impl Dialog {
     }
 
     pub fn draw(&mut self, frame: &mut ratatui::Frame) {
+        if let Some(tree) = &mut self.tree {
+            return tree.draw(frame);
+        }
         use ratatui::style::{Color, Modifier, Style};
         use ratatui::text::{Line, Span};
         use ratatui::widgets::Paragraph;
@@ -1479,6 +1488,14 @@ impl Dialog {
     /// clipboard without a key to press afterwards.
     pub fn mouse(&mut self, m: event::MouseEvent) -> Action {
         use event::{MouseButton, MouseEventKind};
+        if let Some(tree) = &mut self.tree {
+            let code = match m.kind {
+                MouseEventKind::ScrollUp => KeyCode::Up,
+                MouseEventKind::ScrollDown => KeyCode::Down,
+                _ => return Action::Stay,
+            };
+            return Self::tree_outcome(tree.key(event::KeyEvent::new(code, KeyModifiers::NONE)));
+        }
         let spot = |d: &Self, x: u16, y: u16| -> Spot {
             let row = y.saturating_sub(d.area.y) as usize;
             let col = x.saturating_sub(d.area.x) as usize;
@@ -1556,7 +1573,21 @@ impl Dialog {
     }
 
     /// Says something on the page without closing it.
+    /// What `/tree` chose, handed to the chat as JSON: `{"go_to": …, "draft": …, "labels": [[node, label]…]}`.
+    fn tree_outcome(outcome: crate::tree::Outcome) -> Action {
+        match outcome {
+            crate::tree::Outcome::Stay => Action::Stay,
+            crate::tree::Outcome::Done(c) => Action::Open(
+                serde_json::json!({"go_to": c.go_to.map(|n| serde_json::json!({"node": n})), "draft": c.draft, "labels": c.labels}).to_string(),
+            ),
+        }
+    }
+
     pub fn notice(&mut self, said: &str) {
+        if let Some(tree) = &mut self.tree {
+            tree.notice = said.to_string();
+            return;
+        }
         match &mut self.panel {
             Some(panel) => panel.notice = said.to_string(),
             None => self.notice = said.to_string(),
@@ -1564,7 +1595,9 @@ impl Dialog {
     }
 
     pub fn paste(&mut self, text: &str) {
-        if let Some(name) = &mut self.editing {
+        if let Some(tree) = &mut self.tree {
+            tree.paste(text);
+        } else if let Some(name) = &mut self.editing {
             name.push_str(&plain(text));
         } else {
             self.query.push_str(&plain(text));
@@ -1820,6 +1853,9 @@ impl Dialog {
         self.selection = None;
         self.dragging = false;
         let ctrl = key.modifiers.contains(KeyModifiers::CONTROL);
+        if let Some(tree) = &mut self.tree {
+            return Self::tree_outcome(tree.key(key));
+        }
         if self.panel.is_some() {
             return self.panel_key(key, ctrl);
         }

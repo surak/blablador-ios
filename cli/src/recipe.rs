@@ -1268,7 +1268,7 @@ pub const RESERVED: &[&str] = &[
     "image", "images", "jobs", "knowledge", "login", "mcp", "memories", "memory", "mode", "model", "models", "new", "paste",
     "permissions", "photos", "plan", "plugins", "proof", "proteins", "python", "q", "quit", "recipes", "rename", "resume", "room",
     "safe", "scan", "send", "sessions", "settings", "skills", "speech", "stats", "status", "steer", "swarm", "system", "talk",
-    "tasks", "telegram", "text", "tools", "undo", "usage", "video", "voice", "voices", "web", "yolo",
+    "tasks", "telegram", "text", "tools", "tree", "undo", "usage", "video", "voice", "voices", "web", "yolo",
 ];
 
 
