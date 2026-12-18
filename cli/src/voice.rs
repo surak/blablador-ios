@@ -72,6 +72,16 @@ const STOP_WORDS: &[&str] = &[
     "그만", "멈춰", "정지", "그만해", "止めて", "やめて", "ストップ", "停", "停止", "别说了", "够了", "停下",
 ];
 
+/// Said on their own, these end voice mode as `/voice off` does: "stop" alone only hushes the answer.
+const HANG_UPS: &[&str] = &[
+    "stop listening", "voice off", "turn off voice", "turn voice off", "end voice", "stop voice", "voice mode off",
+    "para de ouvir", "pare de ouvir", "desliga a voz", "desligar voz", "chega de ouvir",
+    "deja de escuchar", "apaga la voz", "smetti di ascoltare", "arrête d'écouter", "arrête d écouter", "arrête découter",
+    "hör auf zuzuhören", "hör auf zu hören", "sprache aus", "stopp zuhören",
+];
+/// A hang-up is a short turn: the phrase inside a long one is a sentence about it.
+const HANG_UP_WORDS: usize = 6;
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
     /// Waiting for the user to start.
@@ -560,6 +570,13 @@ pub fn is_stop(heard: &[String]) -> bool {
     !heard.is_empty() && heard.len() <= STOP_TURN_WORDS && heard.iter().any(|w| STOP_WORDS.contains(&w.as_str()))
 }
 
+/// "Stop listening", "voice off", "para de ouvir": a short turn asking to end voice mode.
+pub fn is_hang_up(text: &str) -> bool {
+    let all: Vec<String> = text.split(|c: char| !c.is_alphanumeric() && c != '\'').filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect();
+    let said = all.join(" ");
+    all.len() <= HANG_UP_WORDS && HANG_UPS.iter().any(|p| said.contains(p))
+}
+
 /// Which language to write a turn down in, given the conversation's and the one Whisper heard:
 /// (the conversation's language from now on, whether to transcribe again in it).
 pub fn settle_language(ours: Option<&str>, heard_in: Option<&str>, words: usize) -> (Option<String>, bool) {
@@ -817,6 +834,18 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
     }
     let mut heard = words(&text);
     log(&format!("heard {seconds:.1}s {detail} lang={heard_in:?} ours={ours:?} text={text:?}"));
+    if is_hang_up(&text) {
+        // The same as typing it: the chat ends voice mode, and the line shows why the microphone went away.
+        log("-> hang up");
+        chime(Chime::Stopped);
+        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.set(Mode::Listening);
+        hush(&mut s);
+        drop(s);
+        cancel.store(true, Ordering::Relaxed);
+        let _ = sink.send(Some("/voice off".into()));
+        return;
+    }
     if is_stop(&heard) {
         log("-> stop");
         chime(Chime::Stopped);
@@ -1479,6 +1508,16 @@ mod tests {
 
     fn spoken(text: &str) -> VecDeque<String> {
         words(text).into_iter().collect()
+    }
+
+    #[test]
+    fn a_short_turn_asking_to_stop_listening_ends_voice_mode() {
+        for said in ["Stop listening.", "OK, stop listening now", "Voice off!", "Para de ouvir.", "Arrête d'écouter", "Hör auf zuzuhören."] {
+            assert!(is_hang_up(said), "{said}");
+        }
+        for said in ["Stop.", "Para!", "I told my dog to stop listening to the neighbours all day long"] {
+            assert!(!is_hang_up(said), "{said}");
+        }
     }
 
     #[test]
