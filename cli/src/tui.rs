@@ -3785,12 +3785,14 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
 }
 
 /// Set while the full screen is up: only then does a terminal that stopped being one mean the user's window is gone
-/// (`bla "question" > file` never had one).
+/// (`bla "question" < file` never had one).
 static SCREEN_UP: AtomicBool = AtomicBool::new(false);
 
+/// The screen opens only on a terminal keyboard (stdin); its output may go to a file (`bla > log.txt`), so the keyboard
+/// is what tells a revoked terminal.
 fn terminal_there() -> bool {
     use std::io::IsTerminal;
-    std::io::stdout().is_terminal()
+    std::io::stdin().is_terminal()
 }
 
 /// Whether the screen's terminal is gone: a hang-up then always ends bla, even in the middle of an answer, where a
