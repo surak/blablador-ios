@@ -80,17 +80,19 @@ final class OfflinePreviewTests: XCTestCase {
     }
 
     func testDocumentReachesNothing() async throws {
+        // The same page without the locks does connect, so the test can tell. It gets a listener of its own: it may
+        // go on connecting after it is stopped (an event source tries again), which must not count against the other.
+        let control = try Listener()
+        let open = WKWebView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
+        open.loadHTMLString(attack("http://127.0.0.1:\(try await control.port())"), baseURL: nil)
+        for _ in 0..<50 where control.hits == 0 { try await Task.sleep(for: .milliseconds(100)) }
+        XCTAssertGreaterThan(control.hits, 0)
+        open.stopLoading()
+        open.loadHTMLString("", baseURL: nil)
+
         let listener = try Listener()
         let base = "http://127.0.0.1:\(try await listener.port())"
-        // The same page without the locks does connect, so the test can tell.
-        let open = WKWebView(frame: NSRect(x: 0, y: 0, width: 300, height: 300))
-        open.loadHTMLString(attack(base), baseURL: nil)
-        for _ in 0..<50 where listener.hits == 0 { try await Task.sleep(for: .milliseconds(100)) }
-        XCTAssertGreaterThan(listener.hits, 0)
-        open.stopLoading()
-        try await Task.sleep(for: .seconds(1))
         let before = listener.hits
-
         let (window, found) = host(WebBlock(kind: .document, content: attack(base)))
         let webView = try XCTUnwrap(found)
         try await wait(webView, for: "window.ran === true")
