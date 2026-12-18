@@ -98,7 +98,10 @@ pub fn expand_mentions(cwd: &Path, text: &str) -> String {
             continue;
         }
         let Ok(bytes) = std::fs::read(&path) else { continue };
-        let Some((text, _)) = blablador_models::text::decode(&bytes).filter(|_| bytes.len() <= MAX_MENTION) else { continue };
+        if bytes.len() > MAX_MENTION {
+            continue;
+        }
+        let Some((text, _)) = blablador_models::text::decode(&bytes) else { continue };
         seen.push(name);
         attached.push_str(&format!("\n\n<file path=\"{name}\">\n{}\n</file>", text.trim_end()));
     }

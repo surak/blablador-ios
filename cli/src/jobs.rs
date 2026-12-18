@@ -119,6 +119,9 @@ struct Job {
     output: Arc<Mutex<Buffer>>,
     /// Absolute position read up to.
     read: usize,
+    /// The end of what the last read handed over, to notice when the whole log is read differently now (its
+    /// encoding became clear only later) and hand it over again from the start.
+    read_tail: Vec<u8>,
     started: Instant,
     /// For an agent job: its id in the registry, so its page and its own log can be found.
     agent: Option<String>,
@@ -397,10 +400,25 @@ fn output_text(bytes: &[u8], header: Option<&str>, growing: bool) -> String {
 fn complete(bytes: &[u8]) -> &[u8] {
     use blablador_models::text::{decode, Encoding};
     match decode(bytes).map(|(_, e)| e) {
-        Some(Encoding::Utf8 { .. }) => match std::str::from_utf8(bytes) {
-            Err(e) if e.error_len().is_none() => &bytes[..e.valid_up_to()],
-            _ => bytes,
-        },
+        // Only the last few bytes matter: an earlier invalid byte (a console code page) must not stop a character
+        // still being written at the end from being held back.
+        Some(Encoding::Utf8 { .. }) => {
+            let from = bytes.len().saturating_sub(3);
+            let lead = (from..bytes.len()).rev().find(|&i| bytes[i] & 0xC0 != 0x80);
+            match lead {
+                Some(i) => {
+                    let need = match bytes[i] {
+                        0xC2..=0xDF => 2,
+                        0xE0..=0xEF => 3,
+                        0xF0..=0xF4 => 4,
+                        _ => 1,
+                    };
+                    let tail = &bytes[i..];
+                    if tail.len() < need && std::str::from_utf8(tail).is_err_and(|e| e.error_len().is_none()) { &bytes[..i] } else { bytes }
+                }
+                None => bytes,
+            }
+        }
         Some(e) => {
             let even = &bytes[..bytes.len() & !1];
             let last = match even {
@@ -445,7 +463,7 @@ impl Jobs {
         let mut list = self.list.lock().unwrap();
         let id = list.iter().map(|j| j.id).max().unwrap_or(0) + 1;
         let name = name.filter(|n| !n.trim().is_empty()).map(String::from).unwrap_or_else(|| util::clip(what, 40).to_string());
-        list.push(Job { id, name, what: what.to_string(), sort, body, output, read: 0, started: Instant::now(), agent, tell: None, log: None, code: None, detached: false, dir: None });
+        list.push(Job { id, name, what: what.to_string(), sort, body, output, read: 0, read_tail: Vec::new(), started: Instant::now(), agent, tell: None, log: None, code: None, detached: false, dir: None });
         id
     }
 
@@ -637,7 +655,16 @@ impl Jobs {
         let from = if since_last { job.read.max(dropped) } else { dropped };
         let missed = if since_last && job.read < dropped { dropped - job.read } else { 0 };
         let bytes = whole.as_bytes();
-        let start = (from - dropped).min(bytes.len());
+        let mut start = (from - dropped).min(bytes.len());
+        // What was handed over no longer ends where the mark is: the log is read another way now. Start over.
+        let mut reread = false;
+        if since_last && start > 0 && !job.read_tail.is_empty() {
+            let seen = &bytes[start.saturating_sub(job.read_tail.len())..start];
+            if seen != job.read_tail.as_slice() {
+                start = 0;
+                reread = true;
+            }
+        }
         let mut text = String::from_utf8_lossy(&bytes[start..]).to_string();
         let total = dropped + bytes.len();
         // Only a read that asked for "what is new" moves the mark. Opening /jobs calls this for every job to
@@ -645,6 +672,7 @@ impl Jobs {
         // for output it had never been shown.
         if since_last {
             job.read = total;
+            job.read_tail = bytes[bytes.len().saturating_sub(32)..].to_vec();
         }
         let mut cut = String::new();
         if text.len() > SHOW {
@@ -657,6 +685,9 @@ impl Jobs {
         }
         if missed > 0 {
             cut = format!("[{missed} bytes were dropped before you read them]\n{cut}");
+        }
+        if reread {
+            cut = format!("[the output is read as another encoding now; all of it again]\n{cut}");
         }
         let body = if text.trim().is_empty() { "(no new output)".to_string() } else { text.trim_end().to_string() };
         Ok(format!("Job {id} ({}) {status}.\n{cut}{body}", job.name))
@@ -849,6 +880,31 @@ mod tests {
         let second = output_text("$ x\na\u{e4}\n".as_bytes(), Some("$ x\n"), true);
         assert!(second.starts_with(&first));
         assert_eq!(&second[first.len()..], "\u{e4}\n");
+    }
+
+    #[test]
+    fn a_half_written_character_is_held_back_after_an_earlier_bad_byte() {
+        assert_eq!(complete(b"S\xfc\xdf ok \xe2\x82"), b"S\xfc\xdf ok ");
+        assert_eq!(complete(b"S\xfc\xdf ok \xe2\x82\xac"), b"S\xfc\xdf ok \xe2\x82\xac");
+        // A lead byte at the end may still be finished by the next write, so it waits too.
+        assert_eq!(complete(b"S\xfc\xdf"), b"S\xfc");
+    }
+
+    #[test]
+    fn output_read_another_way_later_is_handed_over_again() {
+        let jobs = Jobs::default();
+        let dir = std::env::temp_dir();
+        // UTF-16LE "Привет" (no NUL yet: read as UTF-8 at first), then " \n", which makes the encoding clear.
+        let id = jobs
+            .start_shell("printf '\\037\\004\\100\\004\\070\\004\\062\\004\\065\\004\\102\\004'; sleep 1; printf ' \\000\\n\\000'; sleep 1", None, &dir)
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let first = jobs.output(id, true).unwrap();
+        assert!(!first.contains("Привет"), "{first}");
+        std::thread::sleep(Duration::from_millis(1000));
+        let second = jobs.output(id, true).unwrap();
+        assert!(second.contains("Привет"), "{second}");
+        jobs.kill_all();
     }
 
     #[test]

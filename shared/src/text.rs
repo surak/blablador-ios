@@ -109,18 +109,37 @@ fn unmarked_utf16(bytes: &[u8]) -> Option<bool> {
     let odd = head.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
     // Text read in the wrong order or a binary file almost always fails [is_text]: a NUL code unit or a control
     // character, so that check rather than the split of NULs decides.
-    if even + odd < 2 {
+    if even + odd == 0 {
         return None;
+    }
+    if even + odd == 1 {
+        return lone_nul(bytes);
     }
     // The side with most NULs gives the likely order; the other is tried too.
     let likely = even > odd;
     match (is_text(head, false), is_text(head, true)) {
-        (true, true) if odd > 0 => Some(false),
-        (true, true) => Some(likely),
+        (true, true) if odd > 0 => Some(likely),
+        (true, true) => Some(false),
         (true, false) => Some(false),
         (false, true) => Some(true),
         (false, false) => None,
     }
+}
+
+/// One NUL: a short line of Cyrillic or CJK ending in a line break. Accepted only when the NUL is the high byte of a
+/// line break or space, the whole reads as text in that order, and it has letters beyond ASCII, so ASCII with a
+/// stray NUL stays binary.
+fn lone_nul(bytes: &[u8]) -> Option<bool> {
+    if bytes.len() % 2 == 1 || bytes.len() > 8000 {
+        return None;
+    }
+    let at = bytes.iter().position(|&b| b == 0)?;
+    let big = at % 2 == 0;
+    let low = if big { bytes.get(at + 1)? } else { &bytes[at - 1] };
+    if !matches!(low, b'\n' | b'\r' | b' ') || !is_text(bytes, big) {
+        return None;
+    }
+    utf16(bytes, big).chars().any(|c| c.is_alphabetic() && !c.is_ascii()).then_some(big)
 }
 
 #[cfg(test)]
@@ -166,6 +185,26 @@ mod tests {
 #[cfg(test)]
 mod review {
     use super::*;
+
+    #[test]
+    fn one_line_break_is_enough_but_a_stray_nul_is_not() {
+        for text in ["Привет\n", "你好世界\n"] {
+            assert_eq!(decode(&encode(text, Encoding::Utf16Le { bom: false })), Some((text.into(), Encoding::Utf16Le { bom: false })), "{text}");
+            assert_eq!(decode(&encode(text, Encoding::Utf16Be { bom: false })), Some((text.into(), Encoding::Utf16Be { bom: false })), "{text}");
+        }
+        assert_eq!(decode(b"ab\0cdef\n"), None);
+        assert_eq!(decode(b"abc\n\0d"), None);
+    }
+
+    #[test]
+    fn the_side_with_most_nuls_wins_and_little_endian_a_tie() {
+        for text in ["Hello 一\n", "一 A"] {
+            assert_eq!(decode(&encode(text, Encoding::Utf16Be { bom: false })), Some((text.into(), Encoding::Utf16Be { bom: false })), "{text}");
+        }
+        for text in ["가가", "一一"] {
+            assert_eq!(decode(&encode(text, Encoding::Utf16Le { bom: false })), Some((text.into(), Encoding::Utf16Le { bom: false })), "{text}");
+        }
+    }
 
     #[test]
     fn cjk_whose_code_units_hold_a_nul_keeps_its_byte_order() {
