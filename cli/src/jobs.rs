@@ -658,9 +658,10 @@ impl Jobs {
         let mut start = (from - dropped).min(bytes.len());
         // What was handed over no longer ends where the mark is: the log is read another way now. Start over.
         let mut reread = false;
-        if since_last && start > 0 && !job.read_tail.is_empty() {
-            let seen = &bytes[start.saturating_sub(job.read_tail.len())..start];
-            if seen != job.read_tail.as_slice() {
+        // A team's status is rewritten in place rather than appended to, so it has no such mark to check.
+        if since_last && start > 0 && !job.read_tail.is_empty() && job.sort != Sort::Team {
+            let n = start.min(job.read_tail.len());
+            if bytes[start - n..start] != job.read_tail[job.read_tail.len() - n..] {
                 start = 0;
                 reread = true;
             }
@@ -890,6 +891,7 @@ mod tests {
         assert_eq!(complete(b"S\xfc\xdf"), b"S\xfc");
     }
 
+    #[cfg(unix)]
     #[test]
     fn output_read_another_way_later_is_handed_over_again() {
         let jobs = Jobs::default();

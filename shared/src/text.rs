@@ -118,12 +118,21 @@ fn unmarked_utf16(bytes: &[u8]) -> Option<bool> {
     // The side with most NULs gives the likely order; the other is tried too.
     let likely = even > odd;
     match (is_text(head, false), is_text(head, true)) {
-        (true, true) if odd > 0 => Some(likely),
-        (true, true) => Some(false),
+        // Both read as text: real spaces and line breaks decide, as the wrong order turns them into other letters.
+        (true, true) => match spaces(head, false).cmp(&spaces(head, true)) {
+            std::cmp::Ordering::Greater => Some(false),
+            std::cmp::Ordering::Less => Some(true),
+            std::cmp::Ordering::Equal => Some(odd > 0 && likely),
+        },
         (true, false) => Some(false),
         (false, true) => Some(true),
         (false, false) => None,
     }
+}
+
+/// How many code units read in that order are ASCII whitespace.
+fn spaces(bytes: &[u8], big: bool) -> usize {
+    units(bytes, big).filter(|u| matches!(u, 0x09 | 0x0A | 0x0C | 0x0D | 0x20)).count()
 }
 
 /// One NUL: a short line of Cyrillic or CJK ending in a line break. Accepted only when the NUL is the high byte of a
@@ -139,7 +148,12 @@ fn lone_nul(bytes: &[u8]) -> Option<bool> {
     if !matches!(low, b'\n' | b'\r' | b' ') || !is_text(bytes, big) {
         return None;
     }
-    utf16(bytes, big).chars().any(|c| c.is_alphabetic() && !c.is_ascii()).then_some(big)
+    // A letter made of two printable ASCII bytes is as likely to be ASCII read in pairs, so one at least must not be.
+    let plain = |b: u8| (0x20..0x7F).contains(&b);
+    units(bytes, big)
+        .filter_map(|u| Some((u, char::from_u32(u as u32)?)))
+        .any(|(u, c)| c.is_alphabetic() && !c.is_ascii() && !u.to_le_bytes().iter().all(|&b| plain(b)))
+        .then_some(big)
 }
 
 #[cfg(test)]
@@ -216,6 +230,19 @@ mod review {
     #[test]
     fn a_lone_nul_is_binary_not_utf16() {
         assert_eq!(decode(b"ab\0cdef\n"), None);
+        for ascii in [&b"ab \0"[..], b"ab\0 ", b"hi\n\0"] {
+            assert_eq!(decode(ascii), None, "{ascii:?}");
+        }
+    }
+
+    #[test]
+    fn real_spaces_and_line_breaks_decide_the_byte_order() {
+        for text in ["Hello world\n", "Hello\n", "Café\n", "Grüne\r\n"] {
+            assert_eq!(decode(&encode(text, Encoding::Utf16Be { bom: false })), Some((text.into(), Encoding::Utf16Be { bom: false })), "{text}");
+        }
+        for text in ["一一\n", "一二\n"] {
+            assert_eq!(decode(&encode(text, Encoding::Utf16Le { bom: false })), Some((text.into(), Encoding::Utf16Le { bom: false })), "{text}");
+        }
     }
 
     #[test]
