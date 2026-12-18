@@ -127,9 +127,19 @@ as it streams. Use `/voice drama` for Drama 3 or `/voice local` for the system v
 to start in Portuguese, for example. Otherwise bla learns the language from the first turn and can switch
 after a longer utterance in another language. `/voice off` ends the conversation mode.
 
-The meter above the input shows when bla is listening, transcribing or speaking. Press Esc or say a short
-stop phrase to interrupt. During playback and a short interval afterwards, bla ignores other speech to
-avoid answering its own echo. Wait for listening to resume before asking the next question.
+The line above the input shows what the microphone is doing and what Esc does right now:
+
+| State | What is heard | Esc |
+| --- | --- | --- |
+| 🎙 listening | your next question | hushes a reply still being read |
+| ● hearing / ✎ writing it down | the turn you are saying | drops that turn, nothing else |
+| ⏸ waiting (a request runs) | only a short stop phrase | stops the request |
+| 🔊 speaking | only a short stop phrase | hushes the reply |
+| 🔇 muted | nothing | as without voice |
+
+Ctrl-T turns the microphone off and on at any moment without ending voice mode. While a request runs, and during
+playback and a short interval afterwards, bla treats speech only as a possible stop, so it neither answers its
+own echo nor queues what the room says as another question.
 
 The first `/voice` makes your terminal ask for the microphone, and the permission belongs to the terminal
 program, not to bla. On Linux, building needs the ALSA headers (`sudo apt-get install libasound2-dev`).

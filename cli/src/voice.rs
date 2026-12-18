@@ -78,6 +78,10 @@ pub enum Mode {
     Transcribing,
     /// Drama 3 is talking.
     Speaking,
+    /// A request is running: the microphone hears only a stop word until the answer is done.
+    Waiting,
+    /// The user turned the microphone off (Ctrl-T); nothing it hears is used.
+    Muted,
 }
 
 impl Mode {
@@ -87,6 +91,8 @@ impl Mode {
             Mode::Hearing => "hearing you",
             Mode::Transcribing => "writing it down",
             Mode::Speaking => "speaking",
+            Mode::Waiting => "waiting",
+            Mode::Muted => "muted",
         }
     }
 }
@@ -116,6 +122,10 @@ struct Shared {
     stop: bool,
     /// An answer is streaming in (between its first piece and `end_reply`).
     streaming: bool,
+    /// Ctrl-T: the microphone is off until turned on again.
+    muted: bool,
+    /// A request is running. A turn heard now is never a new question, only a possible stop.
+    busy: bool,
     /// Esc: what the user is saying right now (heard or being written down) is thrown away, never sent.
     discard: bool,
     /// The conversation's language (ISO 639-1), from /voice or the first turn Whisper heard.
@@ -138,6 +148,28 @@ pub enum Engine {
 }
 
 impl Shared {
+    fn new(language: Option<String>, engine: Engine) -> Shared {
+        Shared {
+            mode: Mode::Listening,
+            level: 0.0,
+            trouble: None,
+            quiet_until: Instant::now(),
+            spoken: VecDeque::new(),
+            speaking: false,
+            hush: false,
+            silenced: false,
+            stop: false,
+            streaming: false,
+            discard: false,
+            muted: false,
+            busy: false,
+            language: language.filter(|l| !l.is_empty()),
+            engine,
+            local_voice: None,
+            reference: None,
+        }
+    }
+
     fn set(&mut self, mode: Mode) {
         // Nothing overrides speaking but the end of it.
         if self.speaking && mode != Mode::Speaking && mode != Mode::Listening {
@@ -187,23 +219,7 @@ impl Voice {
         let device = host.default_input_device().ok_or("No microphone.")?;
         device.default_input_config().map_err(|e| format!("microphone: {e}"))?;
         let api = Api::new(endpoint, key);
-        let shared = Arc::new(Mutex::new(Shared {
-            mode: Mode::Listening,
-            level: 0.0,
-            trouble: None,
-            quiet_until: Instant::now(),
-            spoken: VecDeque::new(),
-            speaking: false,
-            hush: false,
-            silenced: false,
-            stop: false,
-            streaming: false,
-            discard: false,
-            language: language.clone().filter(|l| !l.is_empty()),
-            engine,
-            local_voice: None,
-            reference: None,
-        }));
+        let shared = Arc::new(Mutex::new(Shared::new(language, engine)));
         let (sentences, queue) = channel();
         let mut threads = Vec::new();
         {
@@ -308,7 +324,35 @@ pub struct Watch(Arc<Mutex<Shared>>);
 impl Watch {
     pub fn status(&self) -> Status {
         let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        Status { mode: s.mode, level: s.level }
+        Status { mode: shown(&s), level: if s.muted { 0.0 } else { s.level } }
+    }
+
+    /// The chat started or finished a request. While one runs the microphone waits: only a stop word counts.
+    pub fn set_busy(&self, busy: bool) {
+        self.0.lock().unwrap_or_else(|e| e.into_inner()).busy = busy;
+    }
+
+    /// Ctrl-T: turns the microphone off or back on, and says which it is now (true: muted). Whatever was
+    /// being heard when it goes off is dropped.
+    pub fn toggle_mute(&self) -> bool {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.muted = !s.muted;
+        if s.muted {
+            s.discard = true;
+        }
+        s.muted
+    }
+
+    /// Esc while the user is talking or Whisper has the turn: that turn is dropped and nothing else is
+    /// stopped. False when there was no turn to drop, so Esc goes on to the request or the voice.
+    pub fn drop_turn(&self) -> bool {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !s.speaking && matches!(s.mode, Mode::Hearing | Mode::Transcribing) {
+            s.discard = true;
+            s.mode = Mode::Listening;
+            return true;
+        }
+        false
     }
 
     pub fn hush(&self) {
@@ -323,6 +367,17 @@ impl Watch {
     /// Whether the microphone thread gave up (no microphone, or it stopped working).
     pub fn ended(&self) -> bool {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).stop
+    }
+}
+
+/// What the status line shows: speaking, hearing and writing down are what is happening; otherwise
+/// the microphone is off, waiting for an answer, or listening for the next question.
+fn shown(s: &Shared) -> Mode {
+    match s.mode {
+        Mode::Speaking | Mode::Hearing | Mode::Transcribing => s.mode,
+        _ if s.muted => Mode::Muted,
+        _ if s.busy => Mode::Waiting,
+        _ => Mode::Listening,
     }
 }
 
@@ -517,6 +572,13 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
                 }
             }
         }
+        if shared.lock().unwrap_or_else(|e| e.into_inner()).muted {
+            // Off: the sound is thrown away as it comes, and a turn cut by the mute was dropped above.
+            pending.clear();
+            preroll.clear();
+            std::thread::sleep(Duration::from_millis(20));
+            continue;
+        }
         while pending.len() >= FRAME {
             let frame: Vec<f32> = pending.drain(..FRAME).collect();
             let rms = (frame.iter().map(|x| x * x).sum::<f32>() / frame.len() as f32).sqrt();
@@ -531,7 +593,7 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
             }
             if started.is_some() || rms > threshold {
                 let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                over_speech |= s.speaking || Instant::now() < s.quiet_until;
+                over_speech |= s.speaking || s.busy || Instant::now() < s.quiet_until;
             }
             if rms > threshold {
                 if started.is_none() {
@@ -671,8 +733,9 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
     let (speaking, ours, detail) = {
         let s = shared.lock().unwrap_or_else(|e| e.into_inner());
         let quiet = Instant::now() < s.quiet_until;
-        (s.speaking || over_speech || quiet, s.language.clone(),
-         format!("speaking_now={} over_speech={over_speech} in_quiet={quiet}", s.speaking))
+        // A request running counts as speaking: what is said now can stop it, never become another question.
+        (s.speaking || s.busy || over_speech || quiet, s.language.clone(),
+         format!("speaking_now={} busy={} over_speech={over_speech} in_quiet={quiet}", s.speaking, s.busy))
     };
     let seconds = turn.len() as f32 / WHISPER_RATE as f32;
     shared.lock().unwrap_or_else(|e| e.into_inner()).set(Mode::Transcribing);
@@ -712,7 +775,7 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
         return;
     }
     if speaking {
-        log("-> ignored (bla was speaking)");
+        log("-> ignored (bla was speaking or working)");
         // Our own voice through the room, written down a little wrong: never a question.
         shared.lock().unwrap_or_else(|e| e.into_inner()).set(Mode::Listening);
         return;
@@ -1340,6 +1403,39 @@ pub fn iso639_1(language: &str) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_microphone_waits_while_a_request_runs_and_esc_drops_only_a_turn() {
+        let watch = Watch(Arc::new(Mutex::new(Shared::new(None, Engine::Local))));
+        assert_eq!(watch.status().mode, Mode::Listening);
+        watch.set_busy(true);
+        assert_eq!(watch.status().mode, Mode::Waiting, "no new question while one is being answered");
+        assert!(!watch.drop_turn(), "nothing being heard: Esc goes on to stop the request");
+        watch.0.lock().unwrap().mode = Mode::Hearing;
+        assert_eq!(watch.status().mode, Mode::Hearing, "a possible stop word is still shown as heard");
+        assert!(watch.drop_turn());
+        assert!(watch.0.lock().unwrap().discard);
+        watch.set_busy(false);
+        assert_eq!(watch.status().mode, Mode::Listening);
+    }
+
+    #[test]
+    fn ctrl_t_mutes_and_drops_what_was_being_heard() {
+        let watch = Watch(Arc::new(Mutex::new(Shared::new(None, Engine::Local))));
+        watch.0.lock().unwrap().level = 0.7;
+        assert!(watch.toggle_mute());
+        let status = watch.status();
+        assert_eq!(status.mode, Mode::Muted);
+        assert_eq!(status.level, 0.0);
+        assert!(watch.0.lock().unwrap().discard);
+        watch.set_busy(true);
+        assert_eq!(watch.status().mode, Mode::Muted, "off beats waiting");
+        assert!(!watch.toggle_mute());
+        assert_eq!(watch.status().mode, Mode::Waiting);
+        watch.0.lock().unwrap().speaking = true;
+        watch.0.lock().unwrap().mode = Mode::Speaking;
+        assert!(!watch.drop_turn(), "Esc while speaking hushes, it doesn't drop a turn");
+    }
+
     use super::*;
 
     #[test]
