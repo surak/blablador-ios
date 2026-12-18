@@ -761,6 +761,11 @@ impl Screen {
         terminal::enable_raw_mode().map_err(|e| format!("terminal: {e}"))?;
         // Before the screen's thread starts reading keys, which would swallow the terminal's answer.
         let typed: Vec<char> = crate::colours::detect().chars().collect();
+        // Ctrl-C while the terminal was asked: stop, with the terminal as it was.
+        if crate::colours::interrupted() {
+            let _ = terminal::disable_raw_mode();
+            std::process::exit(130);
+        }
         let mut out = std::io::stdout();
         execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange).map_err(|e| format!("terminal: {e}"))?;
         // Also before the key thread, since the terminal answers on stdin; and on the alternate screen, so a terminal
@@ -2010,7 +2015,10 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
             if at >= top && at + h <= top + height {
                 let area = Rect { x: transcript.x + 5, y: transcript.y + (at - top) as u16, width: shown.size().width, height: h as u16 };
                 frame.render_widget(ratatui_image::Image::new(shown), area);
-                pictures.push(area);
+                // kitty keeps the picture's id in these cells' colour; half blocks are colours like any other.
+                if s.graphics.as_ref().is_some_and(|g| g.protocol_type() == ratatui_image::picker::ProtocolType::Kitty) {
+                    pictures.push(area);
+                }
             }
         }
         start += n;

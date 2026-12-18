@@ -284,15 +284,19 @@ impl Provider for OpenAi {
             }
         }
         // A model that can't see refuses pictures: ask again with a note in their place, and remember.
+        let mut unseen = None;
         let first = match self.post("chat/completions", &body) {
             Err(e) if pictures && see && (e.starts_with("HTTP 400") || e.starts_with("HTTP 422")) => {
-                let seeing = std::mem::replace(&mut body["messages"], Value::from(wire(request.system, request.messages, false)));
+                let blind_messages = Value::from(wire(request.system, request.messages, false));
+                let seeing = std::mem::replace(&mut body["messages"], blind_messages.clone());
                 let again = self.post("chat/completions", &body);
                 if again.is_ok() {
                     self.blind.lock().unwrap().insert(request.model.to_string());
                 } else {
-                    // Not the pictures after all (an optional field, say): they go back for the retry below.
+                    // Maybe not the pictures (an optional field, say): they go back for the retries below, which
+                    // fall back to these messages if the model refuses both.
                     body["messages"] = seeing;
+                    unseen = Some(blind_messages);
                 }
                 again
             }
@@ -319,7 +323,17 @@ impl Provider for OpenAi {
                         if let Some(b) = body.as_object_mut() {
                             b.remove("stream_options");
                         }
-                        self.post("chat/completions", &body)?
+                        match (self.post("chat/completions", &body), unseen) {
+                            (Ok(r), _) => r,
+                            // Refused for the pictures and a field both: without either.
+                            (Err(_), Some(messages)) => {
+                                body["messages"] = messages;
+                                let r = self.post("chat/completions", &body)?;
+                                self.blind.lock().unwrap().insert(request.model.to_string());
+                                r
+                            }
+                            (Err(e), None) => return Err(e),
+                        }
                     }
                 }
             }
@@ -527,5 +541,44 @@ mod tests {
         // The audit then waits for the network and tries again instead of setting the model aside.
         assert!(blablador_models::audit::is_network_error(&error), "{error}");
     }
-}
 
+    #[test]
+    fn a_model_that_refuses_pictures_and_a_field_still_answers_without_both() {
+        // Refuses any body with a picture or stream_options; answers the rest.
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let mut got = Vec::new();
+                let mut buf = [0u8; 65536];
+                // Head and body: read until the declared length has come.
+                loop {
+                    let n = socket.read(&mut buf).unwrap_or(0);
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).to_string();
+                    let Some(end) = text.find("\r\n\r\n") else { if n == 0 { break } else { continue } };
+                    let length = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    if got.len() >= end + 4 + length || n == 0 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&got);
+                if text.contains("image_url") || text.contains("stream_options") {
+                    let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\nconnection: close\r\n\r\nno");
+                } else {
+                    let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+                }
+            }
+        });
+        let provider = OpenAi::new(&address, "k".into(), false).unwrap();
+        let mut asked = Message::user("what is this?");
+        asked.images = vec!["data:image/png;base64,AAAA".into()];
+        let messages = vec![asked];
+        let request = Request { model: "m", system: "", messages: &messages, tools: &[], effort: None };
+        let answer = provider.stream(&request, &mut |_| {}, &AtomicBool::new(false));
+        assert!(answer.is_ok(), "{:?}", answer.err());
+        assert!(provider.blind.lock().unwrap().contains("m"));
+    }
+}

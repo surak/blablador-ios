@@ -38,6 +38,13 @@ pub fn strong_text(text: &str) -> String {
 }
 
 /// Asks the terminal for its background, once. Returns what the user typed meanwhile, so it isn't lost.
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ctrl-C was pressed while [detect] waited for the terminal, in raw mode that the caller had turned on.
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn detect() -> String {
     if LIGHT.get().is_some() {
         return String::new();
@@ -91,12 +98,15 @@ fn ask() -> Vec<u8> {
             }
         }
     }
+    // Raw mode turned Ctrl-C into a plain byte; it still means stop.
     if !was_raw {
         let _ = terminal::disable_raw_mode();
-    }
-    // Raw mode turned Ctrl-C into a plain byte; it still means stop, in a chat (whose raw mode was on already) too.
-    if got.contains(&3) {
-        let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::INT);
+        if got.contains(&3) {
+            let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::INT);
+        }
+    } else if got.contains(&3) {
+        // In a chat, whose screen has raw mode on already: the screen stops, putting the terminal back first.
+        INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     got
 }
@@ -278,5 +288,10 @@ mod tests {
         assert_eq!(b.content[7].fg, Color::Rgb(1, 2, 3));
         assert!(!matches!(b.content[0].fg, Color::Rgb(..)));
         assert!(!matches!(b.content[5].fg, Color::Rgb(..)));
+        // Half blocks are drawn as colours, so with no kitty picture listed they are turned into 256 like the rest.
+        let mut b = Buffer::empty(ratatui::layout::Rect::new(0, 0, 2, 1));
+        b.content[0].bg = Color::Rgb(0xf2, 0xb1, 0x34);
+        to_256(&mut b, &[]);
+        assert_eq!(b.content[0].bg, Color::Indexed(215));
     }
 }
