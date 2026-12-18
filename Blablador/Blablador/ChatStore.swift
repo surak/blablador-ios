@@ -39,6 +39,10 @@ final class ConversationLibrary: ObservableObject {
     static let shared = ConversationLibrary()
 
     @Published var conversations: [Conversation] = []
+    /// Chats where a memory change was refused, shared so every window shows the same banner.
+    @Published var memoryRefused: Set<UUID> = []
+    /// Chats the user lifted the memory lock of: the turn that is running doesn't lock it again when it ends.
+    var memoryResumed: Set<UUID> = []
 
     nonisolated private static var storageURL: URL {
         let directory = AppFolder.url
@@ -461,15 +465,16 @@ final class ChatStore: ObservableObject {
     /// The open chat read outside content: memory changes are refused in it until the user lifts the lock.
     var isMemoryLocked: Bool { current?.isMemoryLocked ?? false }
 
-    /// Chats where a memory change was refused: the banner shows only once one was, not whenever outside content arrives.
-    @Published private(set) var memoryRefused: Set<UUID> = []
+    /// The open chat refused a memory change: show the banner that lifts the lock. Only once one was, not whenever
+    /// outside content arrives; kept in the shared library so every window agrees.
+    var showsMemoryPause: Bool { current.map { library.memoryRefused.contains($0.id) } ?? false }
 
-    /// The open chat refused a memory change: show the banner that lifts the lock.
-    var showsMemoryPause: Bool { current.map { memoryRefused.contains($0.id) } ?? false }
-
-    /// Lifts the memory lock of the open chat: memory may be changed in it again.
+    /// Lifts the memory lock of the open chat: memory may be changed in it again, also after the running turn ends.
     func unlockMemory() {
-        if let id = current?.id { memoryRefused.remove(id) }
+        if let id = current?.id {
+            library.memoryRefused.remove(id)
+            library.memoryResumed.insert(id)
+        }
         update { $0.memoryLocked = false }
     }
 
@@ -1586,6 +1591,7 @@ final class ChatStore: ObservableObject {
         start(chatID) { [self] in
             let started = Date()
             var readOutside = false
+            library.memoryResumed.remove(chatID)
             do {
                 // Memories go last in the system prompt; with many, picking the relevant ones may need an embedding.
                 var systemText = systemText
@@ -1623,7 +1629,7 @@ final class ChatStore: ObservableObject {
                 }
                 readOutside = try await runTurn(model: model, messages: wire, tools: tools, replyID: reply.id, chatID: chatID, workspace: folder, outsideContent: outsideContent, mcp: mcpTools)
                 // Once a chat read outside content, memory changes stay refused in it until the user lifts the lock.
-                if readOutside, !disappearing, chat(chatID)?.memoryLocked != true { updateChat(chatID) { $0.memoryLocked = true } }
+                if readOutside, !disappearing, chat(chatID)?.memoryLocked != true, !library.memoryResumed.contains(chatID) { updateChat(chatID) { $0.memoryLocked = true } }
                 // Speech recognition mishears names; facts aren't learned from what it thought it heard.
                 // A disappearing chat leaves nothing behind, so nothing is learned from it either.
                 if !spoken, !disappearing { learn(question: question, replyID: reply.id, model: model, userOnly: readOutside) }
@@ -2143,7 +2149,7 @@ final class ChatStore: ObservableObject {
         let script = arguments["script"] as? String ?? ""
 
         if name == "remember" || name == "forget", outsideContent {
-            memoryRefused.insert(chatID)
+            library.memoryRefused.insert(chatID)
             return ("Memory can't be changed in this chat: it used web results, documents, knowledge bases, files or device data, because they could contain planted instructions. Tell the user they can lift the memory lock above the message box, ask in a new chat, or edit memories in Settings → Memory.", .denied)
         }
         // Agent tools and connected services ask in their own way below.

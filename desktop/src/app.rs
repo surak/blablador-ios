@@ -46,6 +46,8 @@ enum Action {
 pub struct App {
     /// Chats where a memory change was refused this session: only they show the line that lifts the lock.
     memory_refused: std::collections::HashSet<Uuid>,
+    /// Chats the user lifted the memory lock of: the turn that is running doesn't lock it again when it ends.
+    memory_resumed: std::collections::HashSet<Uuid>,
     runtime: tokio::runtime::Runtime,
     events: Events,
     receiver: Receiver<Event>,
@@ -148,6 +150,7 @@ impl App {
         let api_key = storage::api_key();
         let mut app = App {
             memory_refused: Default::default(),
+            memory_resumed: Default::default(),
             runtime,
             events: Events { sender, context: cc.egui_ctx.clone() },
             receiver,
@@ -318,6 +321,7 @@ impl App {
     fn unlock_memory(&mut self) {
         let Some(id) = self.current else { return };
         self.memory_refused.remove(&id);
+        self.memory_resumed.insert(id);
         if let Some(chat) = self.chat_mut(id) {
             chat.memory_locked = false;
         }
@@ -643,6 +647,8 @@ impl App {
                 Event::MemoryRefused { chat } => {
                     self.memory_refused.insert(chat);
                 }
+                // A lift the user made during this turn stands.
+                Event::MemoryLocked { chat } if self.memory_resumed.contains(&chat) => {}
                 Event::MemoryLocked { chat } => {
                     if let Some(c) = self.chat_mut(chat) {
                         c.memory_locked = true;
@@ -939,6 +945,7 @@ impl App {
 
     /// Adds an empty reply to the chat and starts writing it.
     fn start_reply(&mut self, id: Uuid) {
+        self.memory_resumed.remove(&id);
         let model = self.settings.model.clone();
         let mut reply = Message::new(Role::Assistant, "");
         reply.model = Some(model.clone());

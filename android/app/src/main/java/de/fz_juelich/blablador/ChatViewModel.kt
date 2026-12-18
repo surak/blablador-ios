@@ -499,9 +499,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** The open chat refused a memory change: show the banner that lifts the lock. */
     val showsMemoryPause: Boolean get() = currentId?.let { it in memoryRefused } == true
 
-    /** Lifts the memory lock of the open chat: memory may be changed in it again. */
+    /** Chats the user lifted the memory lock of: the turn that is running doesn't lock it again when it ends. */
+    private val memoryResumed = mutableSetOf<String>()
+
+    /** Lifts the memory lock of the open chat: memory may be changed in it again, also after the running turn ends. */
     fun unlockMemory() {
-        currentId?.let { memoryRefused = memoryRefused - it }
+        currentId?.let { memoryRefused = memoryRefused - it; memoryResumed += it }
         update { it.copy(memoryLocked = false) }
     }
 
@@ -1200,9 +1203,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         "\n\nTools named <service>__<tool> belong to services the user connected (MCP). Use them when they fit the request."
                     messages = listOf(buildJsonObject { put("role", "system"); put("content", system) }) + messages.drop(1)
                 }
+                memoryResumed -= id
                 val readOutside = runTurn(model, messages, tools + mcpTools.map { it.definition }, reply.id, id, outsideContent, mcpTools)
-                // Once a chat read outside content, memory changes stay refused in it until the user lifts the lock.
-                if (readOutside && !conversation.isEphemeral && conversations.firstOrNull { it.id == id }?.memoryLocked != true) {
+                // Once a chat read outside content, memory changes stay refused in it until the user lifts the lock;
+                // a lift during this turn stands.
+                if (readOutside && !conversation.isEphemeral && id !in memoryResumed && conversations.firstOrNull { it.id == id }?.memoryLocked != true) {
                     updateChat(id) { it.copy(memoryLocked = true) }
                 }
                 // A disappearing chat leaves nothing behind, so nothing is learned from it either.
