@@ -697,10 +697,10 @@ impl App {
                     }
                 }
                 Event::EndTalk(chat) => self.talk_ending = Some(chat),
-                Event::Heard(result, overlapped) => {
+                Event::Heard(result, overlapped, busy) => {
                     self.talk_busy = false;
                     match result {
-                        Ok(text) => self.heard(text, overlapped),
+                        Ok(text) => self.heard(text, overlapped, busy),
                         Err(error) => self.error = Some(error),
                     }
                 }
@@ -1192,8 +1192,21 @@ impl App {
 
     /// A turn heard while talking: our own voice coming back is dropped, talking while Blablador speaks stops it,
     /// and anything else is asked in the open chat.
-    fn heard(&mut self, text: String, overlapped: bool) {
+    fn heard(&mut self, text: String, overlapped: bool, busy: bool) {
         if self.talk.is_none() || text.trim().is_empty() {
+            return;
+        }
+        // "Stop" in a short turn, or right after the tail of our own voice: be quiet and stop the answer.
+        let stop = audio::is_stop(&audio::words(&text)) || (overlapped && audio::is_stop(&audio::words(&audio::echo_rest(&text, &self.talk_said))));
+        if stop {
+            self.stop_playing();
+            if let Some(id) = self.current.filter(|id| self.running.contains_key(id)) {
+                self.stop(id);
+            }
+            return;
+        }
+        // Heard while a request ran or the answer played: only a stop counts.
+        if busy && self.player.is_none() {
             return;
         }
         // The tail of our own voice and the user answering it, heard as one turn: only the user's part is asked.
@@ -1248,9 +1261,11 @@ impl App {
                 let api = self.api();
                 let language = self.settings.speech_language.clone();
                 let events = self.events.clone();
+                // Judged now, when the turn was heard, not once Whisper is done and the request may have ended.
+                let busy = self.player.is_some() || self.current.is_some_and(|id| self.running.contains_key(&id));
                 self.runtime.spawn(async move {
                     let text = media::transcribe(&api, &wav, Some(&language)).await.map_err(|e| format!("Whisper: {e:#}"));
-                    events.send(Event::Heard(text, overlapped));
+                    events.send(Event::Heard(text, overlapped, busy));
                 });
             }
         }

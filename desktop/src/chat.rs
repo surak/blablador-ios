@@ -84,7 +84,9 @@ pub enum Event {
     /// Whisper's text of what was dictated.
     Dictated(Result<String, String>),
     /// Whisper's text of a turn while talking (/talk).
-    Heard(Result<String, String>, bool),
+    /// What Whisper wrote down; whether the turn overlapped our own voice; whether a request ran or an answer
+    /// played when it was heard (then only a stop counts, even if that is over by now).
+    Heard(Result<String, String>, bool, bool),
     /// The model understood the user is done talking (`end_voice`): talking ends once the answer has been said.
     /// The model ended the spoken conversation in this chat: once its goodbye has been said.
     EndTalk(Uuid),

@@ -477,7 +477,7 @@ pub const SPOKEN_PROMPT: &str = "The user is talking with you by voice and your 
 short, natural spoken sentences in the user's language, no Markdown, headings, lists, tables, emoji, code or links unless they ask; \
 write numbers, units and abbreviations the way they are spoken. Answer within a few sentences and offer the detail instead of giving it.";
 
-pub use blablador_models::voice::{after_echo, is_barge_in, is_echo, words, END_TOOL, END_TOOL_DESCRIPTION};
+pub use blablador_models::voice::{after_echo, echo_rest, is_barge_in, is_echo, is_stop, words, END_TOOL, END_TOOL_DESCRIPTION};
 
 // ── what is said ─────────────────────────────────────────────────────────────
 
