@@ -492,34 +492,39 @@ pub fn after_echo(text: &str, spoken: &VecDeque<String>) -> Option<String> {
     let tokens: Vec<&str> = text.split_whitespace().collect();
     let heard: Vec<(usize, String)> = tokens.iter().enumerate().flat_map(|(i, t)| words(t).into_iter().map(move |w| (i, w))).collect();
     let ours: Vec<&String> = spoken.iter().collect();
-    // Where the echo starts: one of the first two words heard, in what we said lately.
-    let recent = ours.len().saturating_sub(heard.len() + 20);
-    let start = heard.iter().take(2).enumerate().find_map(|(i, (_, w))| (recent..ours.len()).find(|&j| same(w, ours[j])).map(|j| (i, j)));
+    // Where the echo starts: one of the first two words heard, somewhere in what we said lately. Every place they
+    // occur is tried, and the one that follows our words furthest wins.
+    let recent = ours.len().saturating_sub(heard.len() + 40);
     let mut cut = 0;
-    if let Some((first, mut j)) = start {
-        let mut misses = 0;
-        for (token, w) in heard.iter().skip(first) {
-            if j >= ours.len() {
-                break;
-            }
-            match (j..(j + 4).min(ours.len())).find(|&k| same(w, ours[k])) {
-                Some(k) => {
-                    j = k + 1;
-                    misses = 0;
-                    cut = token + 1;
+    for (first, (_, w)) in heard.iter().take(2).enumerate() {
+        for start in (recent..ours.len()).filter(|&j| same(w, ours[j])) {
+            let (mut j, mut misses, mut reach) = (start, 0, 0);
+            for (token, w) in heard.iter().skip(first) {
+                if j >= ours.len() {
+                    break;
                 }
-                None => {
-                    misses += 1;
-                    if misses > 1 {
-                        break;
+                match (j..(j + 6).min(ours.len())).find(|&k| same(w, ours[k])) {
+                    Some(k) => {
+                        j = k + 1;
+                        misses = 0;
+                        reach = token + 1;
+                    }
+                    None => {
+                        misses += 1;
+                        if misses > 2 {
+                            break;
+                        }
                     }
                 }
             }
+            cut = cut.max(reach);
         }
     }
     let rest = &tokens[cut.min(tokens.len())..];
-    let new: usize = rest.iter().map(|t| words(t).len()).sum();
-    (new >= KEPT_WORDS).then(|| rest.join(" "))
+    // What is left must be the user's own words, not more of ours the alignment lost its way in.
+    let left: Vec<String> = rest.iter().flat_map(|t| words(t)).collect();
+    let new = left.iter().filter(|w| !said(w, spoken)).count();
+    (new >= KEPT_WORDS && new as f32 >= left.len() as f32 * (1.0 - ECHO_SHARE)).then(|| rest.join(" "))
 }
 
 /// The same word, or one Whisper could have written down for it: the same start ("angstrom"/"angstroms").
@@ -1489,6 +1494,10 @@ mod tests {
         assert_eq!(after_echo("keeping yes please", &said).as_deref(), Some("yes please"));
         let said = spoken("Notably, this comes weeks after November strikes, and Zelensky is pushing to extend the holiday ceasefire beyond January 8.");
         assert_eq!(after_echo("beyond January 8th.", &said), None, "the tail of a long answer, cut from the turn before");
+        let said = spoken("Then the bridge is gone as a link, and Russia would need the ferry; it would take two years to repair it.");
+        assert_eq!(after_echo("to repair it.", &said), None);
+        let said = spoken("Russia says it's rebuilding: Khusnullin says plans are finalized and crews are working at full speed, but they won't give a timeline.");
+        assert_eq!(after_echo("Russia says it's rebuilding, Kuznulin says plans are finalized and crews are working at full speed, but they won't give a timeline.", &said), None);
     }
     #[test]
     fn the_microphone_waits_while_a_request_runs_and_esc_drops_only_a_turn() {
