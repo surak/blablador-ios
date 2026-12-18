@@ -150,7 +150,7 @@ impl Tool for ExternalTool {
     }
     fn run(&self, args: &Value, ctx: &ToolCtx) -> ToolOutput {
         match self.conn.call_cancellable("tool", json!({"name": self.name, "arguments": args, "cwd": ctx.cwd}), TOOL_TIMEOUT, Some(ctx.cancel)) {
-            Ok(r) => ToolOutput { content: r["content"].as_str().unwrap_or_default().to_string(), is_error: r["is_error"].as_bool().unwrap_or(false) },
+            Ok(r) => ToolOutput { content: r["content"].as_str().unwrap_or_default().to_string(), is_error: r["is_error"].as_bool().unwrap_or(false), images: Vec::new() },
             Err(e) => ToolOutput::err(e),
         }
     }

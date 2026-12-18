@@ -161,11 +161,17 @@ struct MessageView: View {
             HStack(alignment: .top, spacing: 12) {
                 AvatarView(isActive: isLast && isStreaming)
                 VStack(alignment: .leading, spacing: 10) {
-                    if let status = message.status {
-                        Label(status, systemImage: status.hasPrefix("Search") ? "globe" : status.contains("image") ? "paintbrush.pointed" : status.hasPrefix("Speaking") ? "waveform" : status.contains("nowledge") ? "books.vertical" : status.hasPrefix("Running") || status.hasPrefix("Waiting") ? "terminal" : "ellipsis")
+                    // One line, kept for the whole reply while it is written: a status that came and went, or wrapped a
+                    // long search query onto three lines, moved everything under it at every step.
+                    if let status = message.status ?? (isLast && isStreaming ? "" : nil) {
+                        Label(status.isEmpty ? " " : status, systemImage: status.hasPrefix("Search") ? "globe" : status.contains("image") ? "paintbrush.pointed" : status.hasPrefix("Speaking") ? "waveform" : status.contains("nowledge") ? "books.vertical" : status.hasPrefix("Running") || status.hasPrefix("Waiting") ? "terminal" : "ellipsis")
                             .scaledFont(.subheadline)
                             .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                            .truncationMode(.tail)
                             .symbolEffect(.pulse)
+                            .opacity(status.isEmpty ? 0 : 1)
+                            .accessibilityHidden(status.isEmpty)
                     }
                     if !message.plan.isEmpty {
                         PlanCard(items: message.plan)

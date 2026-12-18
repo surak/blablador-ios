@@ -175,6 +175,25 @@ struct Item {
     cache: Option<(u16, Vec<Row>)>,
     /// Page: the panel to draw.
     page: Option<std::sync::Arc<crate::picker::Panel>>,
+    /// Tool: a picture it read, drawn under it.
+    picture: Option<Picture>,
+}
+
+/// A picture in the transcript: the image, and what the terminal is sent for it at one width.
+struct Picture {
+    image: image::DynamicImage,
+    shown: Option<(u16, ratatui_image::protocol::Protocol)>,
+}
+
+/// Largest a picture is drawn, in cells.
+const PICTURE_COLUMNS: u16 = 60;
+const PICTURE_ROWS: u16 = 16;
+
+/// A data URL's picture, decoded.
+fn picture_of(url: &str) -> Option<image::DynamicImage> {
+    use base64::Engine;
+    let data = base64::engine::general_purpose::STANDARD.decode(url.split_once(";base64,")?.1).ok()?;
+    image::load_from_memory(&data).ok()
 }
 
 impl Item {
@@ -192,6 +211,7 @@ impl Item {
             verb: VERBS[0],
             cache: None,
             page: None,
+            picture: None,
         }
     }
 
@@ -468,6 +488,8 @@ impl Picker {
 
 struct State {
     items: Vec<Item>,
+    /// How this terminal shows pictures: kitty, Sixel or iTerm2 graphics, or coloured half blocks.
+    graphics: Option<ratatui_image::picker::Picker>,
     input: Vec<char>,
     cursor: usize,
     history: Vec<String>,
@@ -564,6 +586,7 @@ impl State {
     fn empty() -> State {
         State {
             items: Vec::new(),
+            graphics: None,
             input: Vec::new(),
             cursor: 0,
             history: Vec::new(),
@@ -731,6 +754,10 @@ impl Screen {
         let typed: Vec<char> = crate::colours::detect().chars().collect();
         let mut out = std::io::stdout();
         execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange).map_err(|e| format!("terminal: {e}"))?;
+        // Also before the key thread, since the terminal answers on stdin; and on the alternate screen, so a terminal
+        // that prints the question instead of answering it leaves nothing behind.
+        let graphics = (std::env::var_os("BLA_NO_PICTURES").is_none()).then(|| ratatui_image::picker::Picker::from_query_stdio().unwrap_or_else(|_| ratatui_image::picker::Picker::halfblocks()));
+        let _ = execute!(out, terminal::Clear(terminal::ClearType::All));
         // Shift-Enter for a new line where the terminal can tell it apart.
         if terminal::supports_keyboard_enhancement().unwrap_or(false) {
             let _ = execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
@@ -742,6 +769,7 @@ impl Screen {
         }));
         let state = Arc::new(Mutex::new(State {
             items: Vec::new(),
+            graphics,
             cursor: typed.len(),
             input: typed,
             history,
@@ -922,6 +950,11 @@ impl Screen {
         let (send, receive) = channel();
         self.with(|s| s.sessions = Some((dialog, send)));
         receive.recv().ok()
+    }
+
+    /// Puts text in the message box to be edited and sent, as `/tree` does with a message written again.
+    pub fn draft(&self, text: &str) {
+        self.with(|s| s.set_input(text));
     }
 
     pub fn set_commands(&self, commands: Vec<(String, String)>) {
@@ -1234,7 +1267,8 @@ impl Ui for Screen {
                 Some(item) => {
                     // A plan is always shown in full.
                     item.open = name == "update_plan";
-                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error });
+                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new() });
+                    item.picture = output.images.first().and_then(|url| picture_of(url)).map(|image| Picture { image, shown: None });
                     item.done = true;
                     item.took = item.started.elapsed();
                     item.cache = None;
@@ -1245,7 +1279,7 @@ impl Ui for Screen {
                 None => {
                     let mut item = Item::new(Kind::Tool, name);
                     s.verb = next_verb(&mut s.last_verb);
-                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error });
+                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new() });
                     s.push(item);
                 }
             }
@@ -1659,6 +1693,10 @@ fn render(item: &Item, width: usize, tick: usize) -> Vec<Row> {
                     rows.extend(wrapped("(click to hide)", width, ("    ", dim), ("    ", dim), dim));
                 }
             }
+            // Room for the picture: drawn over these rows (see draw), so they must stay the item's last.
+            if let Some((_, shown)) = item.picture.as_ref().and_then(|p| p.shown.as_ref()) {
+                rows.extend((0..shown.size().height).map(|_| Row { line: Line::from(""), plain: String::new() }));
+            }
         }
         Kind::Output => rows.extend(wrapped(&item.text, width, ("", Style::default()), ("", Style::default()), Style::default())),
         Kind::Page => {
@@ -1902,6 +1940,15 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
         y = transcript.height;
     } else {
     let mut flat: Vec<(usize, usize)> = Vec::new();
+    for item in s.items.iter_mut() {
+        if let (Some(picture), Some(graphics)) = (item.picture.as_mut(), s.graphics.as_ref()) {
+            if picture.shown.as_ref().map(|p| p.0) != Some(width as u16) {
+                let size = ratatui::layout::Size::new((width as u16).saturating_sub(6).clamp(1, PICTURE_COLUMNS), PICTURE_ROWS);
+                picture.shown = graphics.new_protocol(picture.image.clone(), size, ratatui_image::Resize::Fit(None)).ok().map(|p| (width as u16, p));
+                item.cache = None;
+            }
+        }
+    }
     for (i, item) in s.items.iter_mut().enumerate() {
         let animated = !item.done;
         if animated || item.cache.as_ref().map(|c| c.0) != Some(width as u16) {
@@ -1935,6 +1982,21 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
                 }
             }
         }
+    }
+    // Pictures, over the rows kept for them, when all of a picture is on screen: one cut off at the edge would be
+    // drawn over the box or the status line.
+    let mut start = 0;
+    for item in &s.items {
+        let n = item.cache.as_ref().map(|c| c.1.len()).unwrap_or(0);
+        if let Some((_, shown)) = item.picture.as_ref().and_then(|p| p.shown.as_ref()) {
+            let h = shown.size().height as usize;
+            let at = start + n - h.min(n);
+            if at >= top && at + h <= top + height {
+                let area = Rect { x: transcript.x + 5, y: transcript.y + (at - top) as u16, width: shown.size().width, height: h as u16 };
+                frame.render_widget(ratatui_image::Image::new(shown), area);
+            }
+        }
+        start += n;
     }
     // The scroll bar, when there is more than fits.
     if total > height && height > 0 {

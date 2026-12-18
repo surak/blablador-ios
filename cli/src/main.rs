@@ -20,6 +20,7 @@ mod plugins;
 mod price;
 mod secret;
 mod session;
+mod tree;
 mod speed;
 mod telegram;
 mod telegram_setup;
@@ -1009,6 +1010,7 @@ const CHAT_HELP: &str = "/help         this list
 /new          start a new session
 /resume [ID|WORDS]  pick or resume a conversation
 /rename [NAME]  name this session (--reset restores the automatic title)
+/tree         every branch of this conversation: go back to any point and carry on from there
 /status       session, model, context and what has been used
 /context      print how full the model's context window is
 /config       see and change settings
@@ -1196,6 +1198,35 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                     if saved {
                         // The key is live from here (secret::save), so the next question works without a restart.
                         screen.notice("Key saved. Ask your question.");
+                    }
+                }
+                "tree" => {
+                    if agent.session.nodes.is_empty() {
+                        screen.notice("Nothing to show yet: the tree grows as you talk.");
+                        continue;
+                    }
+                    let Some(chosen) = screen.session_dialog(picker::Dialog::tree(tree::View::new(&agent.session))) else { continue };
+                    let chosen: serde_json::Value = serde_json::from_str(&chosen).unwrap_or_default();
+                    for pair in chosen["labels"].as_array().into_iter().flatten() {
+                        if let (Some(node), Some(label)) = (pair[0].as_u64(), pair[1].as_str()) {
+                            agent.session.label(node as usize, label);
+                        }
+                    }
+                    if chosen["go_to"].is_object() {
+                        let node = chosen["go_to"]["node"].as_u64().map(|n| n as usize);
+                        agent.session.go_to(node);
+                        screen.clear();
+                        replay(&mut screen, agent);
+                        screen.set_session(&shown_title(agent));
+                        let (sent, got) = session_totals(&agent.session.id);
+                        screen.set_usage(sent, got);
+                        let draft = chosen["draft"].as_str().unwrap_or_default();
+                        screen.draft(draft);
+                        screen.notice(if draft.is_empty() {
+                            "Carrying on from here. The other branch is kept: /tree shows it."
+                        } else {
+                            "Edit the message and send it to start a new branch. The old one is kept: /tree shows it."
+                        });
                     }
                 }
                 "rename" => {
@@ -1624,7 +1655,7 @@ fn replay(screen: &mut tui::Screen, agent: &agent::Agent) {
             "tool" => {
                 let name = m.tool_call_id.as_ref().and_then(|id| names.get(id)).cloned().unwrap_or_default();
                 let is_error = m.content.starts_with("Error") || m.content.starts_with("Not allowed");
-                screen.tool_end(&name, &crate::plugin::ToolOutput { content: m.content.clone(), is_error });
+                screen.tool_end(&name, &crate::plugin::ToolOutput { content: m.content.clone(), is_error, images: m.images.clone() });
             }
             _ => {}
         }

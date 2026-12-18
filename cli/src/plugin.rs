@@ -25,15 +25,17 @@ pub enum Kind {
 pub struct ToolOutput {
     pub content: String,
     pub is_error: bool,
+    /// Pictures for the model to see, as data URLs (reading an image file).
+    pub images: Vec<String>,
 }
 
 impl ToolOutput {
     pub fn ok(content: impl Into<String>) -> ToolOutput {
-        ToolOutput { content: content.into(), is_error: false }
+        ToolOutput { content: content.into(), is_error: false, images: Vec::new() }
     }
 
     pub fn err(content: impl Into<String>) -> ToolOutput {
-        ToolOutput { content: content.into(), is_error: true }
+        ToolOutput { content: content.into(), is_error: true, images: Vec::new() }
     }
 }
 

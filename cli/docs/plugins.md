@@ -23,7 +23,7 @@ in a new chat; `--yes` installs without asking, for a script that means it.
 | Plugin | Responsibility |
 |---|---|
 | openai | the model provider: streaming chat completions with tools, for any OpenAI-compatible endpoint |
-| core-tools | read, write, edit, bash, glob, grep; `bash_output`/`bash_kill` for whatever bash leaves running, and `job_status` for all of this conversation's background work |
+| core-tools | read (a PNG, JPEG, GIF or WebP up to 5 MB goes into the conversation for the model to see, and stays for later questions; a model that refuses pictures gets a note to use `look_at_image` instead), write, edit, bash, glob, grep; `bash_output`/`bash_kill` for whatever bash leaves running, and `job_status` for all of this conversation's background work |
 | context | `~/.bla/AGENTS.md`, then `AGENTS.md` or `CLAUDE.md` per directory from the project root to the working folder (40 KiB per file), the git branch and `@file` |
 | permissions | rules and modes (Shift+Tab, `/yolo`, `/safe`) |
 | hooks | shell hooks in the common agent hook format |

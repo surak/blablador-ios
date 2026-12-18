@@ -461,7 +461,7 @@ fun ChatScreen(vm: ChatViewModel) {
                 ActiveKnowledge(vm, onOpen = { open(Page.Knowledge(it)) })
                 vm.current?.goal?.let { goal -> GoalBanner(goal, vm.isStreaming, vm::continueGoal, vm::endGoal) }
                 if (vm.isDisappearing) DisappearingBanner(onEnd = { vm.newChat() })
-                if (vm.isMemoryLocked) MemoryLockBanner(onUnlock = { vm.unlockMemory() })
+                if (vm.showsMemoryPause) MemoryLockBanner(onUnlock = { vm.unlockMemory() })
                 Asides(vm)
                 QueuedMessages(vm) { item ->
                     vm.takeQueued(item.id)?.let {

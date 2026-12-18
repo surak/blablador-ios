@@ -168,34 +168,31 @@ struct DisappearingBanner: View {
     }
 }
 
-/// Above the composer once the chat read outside content: memory changes stay refused until the user lifts it.
+/// Above the composer once a memory change was refused because the chat read outside content: one small line to lift it.
 struct MemoryLockBanner: View {
     let onUnlock: () -> Void
 
     var body: some View {
-        HStack(alignment: .top, spacing: 10) {
+        HStack(spacing: 6) {
             Image(systemName: "lock.fill")
-                .scaledFont(.body)
-                .foregroundStyle(Theme.gradient)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("Memory is locked in this chat")
-                    .scaledFont(.caption, weight: .semibold)
-                    .foregroundStyle(.secondary)
-                Text("It read web pages, files or command output, so nothing is saved to or forgotten from memory here.")
-                    .scaledFont(.subheadline)
-                    .lineLimit(2)
-            }
+                .scaledFont(.caption2)
+                .foregroundStyle(.secondary)
+            Text("Memory paused: this chat read outside content")
+                .scaledFont(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
             Spacer(minLength: 4)
             Button(action: onUnlock) {
-                Text("Unlock").scaledFont(.caption, weight: .semibold)
+                Text("Resume").scaledFont(.caption, weight: .semibold)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Unlock memory in this chat")
+            .foregroundStyle(Theme.gradient)
+            .accessibilityLabel("Resume memory in this chat")
         }
-        .padding(10)
-        .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 14))
         .padding(.horizontal, 12)
-        .padding(.bottom, 4)
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }
 

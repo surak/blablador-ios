@@ -72,7 +72,7 @@ impl Tool for Read {
         "read"
     }
     fn description(&self) -> &str {
-        "Read a text file, with line numbers. Long files come in parts: give offset (first line, from 1) and limit. A folder lists its entries."
+        "Read a text file, with line numbers, or look at a picture (PNG, JPEG, GIF, WebP): you see it yourself, and can come back to it later. Long files come in parts: give offset (first line, from 1) and limit. A folder lists its entries."
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
@@ -107,6 +107,10 @@ impl Tool for Read {
             Ok(b) => b,
             Err(e) => return ToolOutput::err(format!("{given}: {e}")),
         };
+        if let Some(url) = picture(&bytes) {
+            self.seen.record(&path);
+            return ToolOutput { content: format!("Read the picture {given}: it is attached for you to see."), is_error: false, images: vec![url] };
+        }
         // UTF-16 (PowerShell's `>`, Notepad's "Unicode") has NUL bytes too, but is text.
         let Some((text, _)) = blablador_models::text::decode(&bytes) else {
             let image = bytes.starts_with(&[0x89, b'P', b'N', b'G']) || bytes.starts_with(&[0xff, 0xd8]) || bytes.starts_with(b"GIF8") || bytes.starts_with(b"RIFF");
@@ -322,6 +326,26 @@ impl Tool for Edit {
         let delta = changed.lines().count() as i64 - text.lines().count() as i64;
         ToolOutput::ok(format!("Edited {given}: {} change{}, {}{delta} lines.", edits.len(), if edits.len() == 1 { "" } else { "s" }, if delta >= 0 { "+" } else { "" }))
     }
+}
+
+/// Pictures the model is shown itself, up to this size; a bigger one goes through look_at_image.
+const MAX_PICTURE: usize = 5 * 1024 * 1024;
+
+/// A PNG, JPEG, GIF or WebP file as a data URL, by its first bytes.
+fn picture(bytes: &[u8]) -> Option<String> {
+    use base64::Engine;
+    let mime = if bytes.starts_with(&[0x89, b'P', b'N', b'G']) {
+        "image/png"
+    } else if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.len() > 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        "image/webp"
+    } else {
+        return None;
+    };
+    (bytes.len() <= MAX_PICTURE).then(|| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
 pub struct Bash;
@@ -589,6 +613,14 @@ impl Tool for Kill {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_picture_is_read_as_a_picture() {
+        let png = [&[0x89, b'P', b'N', b'G', b'\r', b'\n', 0x1a, b'\n', 0, 0, 0, 13][..], b"IHDR"].concat();
+        assert!(super::picture(&png).unwrap().starts_with("data:image/png;base64,"));
+        assert!(super::picture(b"plain text").is_none());
+        assert!(super::picture(&[&[0xff, 0xd8, 0xff][..], &vec![0; super::MAX_PICTURE]].concat()).is_none());
+    }
+
     /// job_status lists what this conversation has running and reads one: a job's last lines, and an agent's steps with a
     /// streamed reply joined into one; an id that is nothing here is an error, not an empty answer.
     #[test]

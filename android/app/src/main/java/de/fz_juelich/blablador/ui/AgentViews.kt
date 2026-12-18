@@ -321,22 +321,18 @@ fun DisappearingBanner(onEnd: () -> Unit) {
     }
 }
 
-/** Above the composer once the chat read outside content: memory changes stay refused until the user lifts it. */
+/** Above the composer once a memory change was refused because the chat read outside content: one small line to lift it. */
 @Composable
 fun MemoryLockBanner(onUnlock: () -> Unit) {
-    Row(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp).clip(RoundedCornerShape(14.dp))
-        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)).padding(10.dp),
-        verticalAlignment = Alignment.Top, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        Icon(Icons.Outlined.Lock, null, tint = Brand.violet)
-        Column(Modifier.weight(1f)) {
-            Text("Memory is locked in this chat", style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Text("It read web pages, files or command output, so nothing is saved to or forgotten from memory here.",
-                style = MaterialTheme.typography.bodyMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-        }
-        androidx.compose.material3.TextButton(onClick = onUnlock, modifier = Modifier.height(28.dp)) {
-            Text("Unlock")
-        }
+    Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 2.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Icon(Icons.Outlined.Lock, null, tint = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.size(14.dp))
+        Text("Memory paused: this chat read outside content", style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f))
+        Text("Resume", style = MaterialTheme.typography.labelMedium, color = Brand.violet,
+            modifier = Modifier.clip(RoundedCornerShape(6.dp)).clickable(onClickLabel = "Resume memory in this chat", onClick = onUnlock)
+                .padding(horizontal = 6.dp, vertical = 2.dp))
     }
 }
 
