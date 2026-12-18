@@ -682,12 +682,10 @@ fn narrow(path: &std::path::Path) {
     let _ = path;
 }
 
-/// A short sound so the user knows they were heard: `Heard` when a turn goes to the model, `Stopped` after a stop
-/// word. Shorter than `MIN_SPEECH`, so the microphone never takes it for a turn. Played by the system's own player
+/// A short sound after a stop word, so the user knows bla stopped on purpose and not by accident. Shorter than `MIN_SPEECH`, so the microphone never takes it for a turn. Played by the system's own player
 /// and sounds; silent where there are none.
 #[derive(Clone, Copy)]
 enum Chime {
-    Heard,
     Stopped,
 }
 
@@ -696,7 +694,6 @@ fn chime(kind: Chime) {
     let (program, args): (&str, Vec<String>) = (
         "afplay",
         vec!["-v".into(), "0.5".into(), match kind {
-            Chime::Heard => "/System/Library/Sounds/Tink.aiff".into(),
             Chime::Stopped => "/System/Library/Sounds/Pop.aiff".into(),
         }],
     );
@@ -704,7 +701,6 @@ fn chime(kind: Chime) {
     let (program, args): (&str, Vec<String>) = (
         "paplay",
         vec![match kind {
-            Chime::Heard => "/usr/share/sounds/freedesktop/stereo/message.oga".into(),
             Chime::Stopped => "/usr/share/sounds/freedesktop/stereo/dialog-information.oga".into(),
         }],
     );
@@ -712,7 +708,6 @@ fn chime(kind: Chime) {
     let (program, args): (&str, Vec<String>) = (
         "powershell",
         vec!["-NoProfile".into(), "-Command".into(), match kind {
-            Chime::Heard => "[System.Media.SystemSounds]::Asterisk.Play()".into(),
             Chime::Stopped => "[System.Media.SystemSounds]::Exclamation.Play()".into(),
         }],
     );
@@ -796,7 +791,7 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
     }
     drop(s);
     log(&format!("-> sent again={again} text={text:?}"));
-    chime(Chime::Heard);
+    // No sound: the question appears in the chat at once, and a chime on every turn was heard as constant beeping.
     let _ = sink.send(Some(text));
 }
 
