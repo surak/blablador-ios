@@ -382,17 +382,18 @@ pub fn stop(what: &str) -> String {
 /// A job's output as text. A shell job's log starts with `header`, "$ command" and a newline in UTF-8, whatever lines
 /// the command has; the rest is whatever the program wrote: on Windows that can be UTF-16 or the console's code page,
 /// which read as UTF-8 used to come back as nothing at all.
-fn output_text(bytes: &[u8], header: Option<&str>) -> String {
+fn output_text(bytes: &[u8], header: Option<&str>, growing: bool) -> String {
     let (head, rest) = match header {
         Some(h) if bytes.starts_with(h.as_bytes()) => bytes.split_at(h.len()),
         _ => (&[][..], bytes),
     };
-    format!("{}{}", String::from_utf8_lossy(head), blablador_models::text::lossy(complete(rest)))
+    format!("{}{}", String::from_utf8_lossy(head), blablador_models::text::lossy(if growing { complete(rest) } else { rest }))
 }
 
-/// What a growing log holds up to its last whole character: a multibyte character or UTF-16 code unit still being
-/// written is held back for the next read, rather than shown as a replacement whose length moves the read mark past
-/// the character once it is complete.
+/// What a log still being written holds up to its last whole character: a multibyte character, UTF-16 code unit or
+/// surrogate pair still being written is held back for the next read, rather than shown as a replacement whose length
+/// moves the read mark past the character once it is complete. Too little to tell its encoding is held back whole.
+/// A finished job's output is shown as it is.
 fn complete(bytes: &[u8]) -> &[u8] {
     use blablador_models::text::{decode, Encoding};
     match decode(bytes).map(|(_, e)| e) {
@@ -400,7 +401,15 @@ fn complete(bytes: &[u8]) -> &[u8] {
             Err(e) if e.error_len().is_none() => &bytes[..e.valid_up_to()],
             _ => bytes,
         },
-        Some(_) => &bytes[..bytes.len() & !1],
+        Some(e) => {
+            let even = &bytes[..bytes.len() & !1];
+            let last = match even {
+                [.., a, b] => Some(if matches!(e, Encoding::Utf16Be { .. }) { u16::from_be_bytes([*a, *b]) } else { u16::from_le_bytes([*a, *b]) }),
+                _ => None,
+            };
+            if last.is_some_and(|u| (0xD800..0xDC00).contains(&u)) { &even[..even.len() - 2] } else { even }
+        }
+        None if bytes.len() < 16 => &[],
         None => bytes,
     }
 }
@@ -501,14 +510,15 @@ impl Jobs {
     ///
     /// A shell job writes to its own file, so reading is reading that file and nothing is held in memory for
     /// it. Work on a thread has no file of its own and writes into the ring.
-    fn said(&self, job: &Job) -> String {
+    /// `growing` when it is still running, so a character still being written is left for the next read.
+    fn said(&self, job: &Job, growing: bool) -> String {
         // A team's output is what it has done: its plan and the latest of its board, not its process's log.
         if let (Sort::Team, Some(dir)) = (job.sort, &job.dir) {
             return crate::team::status_text(dir);
         }
         match &job.log {
-            Some(path) => std::fs::read(path).map(|b| output_text(&b, Some(&format!("$ {}\n", job.what)))).unwrap_or_default(),
-            None => output_text(&job.output.lock().unwrap().data, None),
+            Some(path) => std::fs::read(path).map(|b| output_text(&b, Some(&format!("$ {}\n", job.what)), growing)).unwrap_or_default(),
+            None => output_text(&job.output.lock().unwrap().data, None, growing),
         }
     }
 
@@ -550,7 +560,7 @@ impl Jobs {
     pub fn peek(&self, id: usize, lines: usize) -> Option<String> {
         let list = self.list.lock().unwrap();
         let job = list.iter().find(|j| j.id == id)?;
-        let text = self.said(job);
+        let text = self.said(job, false);
         // The first line of a shell job's file is the command, which the page already shows above it.
         let all: Vec<&str> = text.trim_end().lines().skip(usize::from(Self::starts_with_command(job))).collect();
         let skip = all.len().saturating_sub(lines);
@@ -616,9 +626,10 @@ impl Jobs {
     pub fn output(&self, id: usize, since_last: bool) -> Result<String, String> {
         let mut list = self.list.lock().unwrap();
         let at = list.iter().position(|j| j.id == id).ok_or(format!("There is no background job {id}; /jobs lists them."))?;
+        let growing = list[at].running();
         let whole = {
             let job = &list[at];
-            self.said(job)
+            self.said(job, growing)
         };
         let job = &mut list[at];
         let status = job.status();
@@ -755,7 +766,7 @@ impl Jobs {
             job.tell = None;
             let ended = job.status();
             let tail: String = {
-                let text = self.said(job);
+                let text = self.said(job, false);
                 let all: Vec<&str> = text.trim_end().lines().skip(usize::from(Self::starts_with_command(job))).collect();
                 all[all.len().saturating_sub(20)..].join("\n")
             };
@@ -823,10 +834,19 @@ impl Jobs {
 #[cfg(test)]
 mod tests {
     #[test]
+    fn a_finished_job_keeps_its_last_byte_and_a_running_one_holds_back_half_a_pair() {
+        assert_eq!(output_text(b"caf\xe9", None, false), "caf\u{FFFD}");
+        let mut log = blablador_models::text::encode("hi there \u{1F600}", blablador_models::text::Encoding::Utf16Le { bom: false });
+        log.truncate(log.len() - 2);
+        assert_eq!(output_text(&log, None, true), "hi there ");
+        assert_eq!(output_text(b"a\0", None, true), "");
+    }
+
+    #[test]
     fn a_character_split_between_reads_is_delivered_whole() {
-        let first = output_text("$ x\na\u{e4}".as_bytes().split_last().unwrap().1, Some("$ x\n"));
+        let first = output_text("$ x\na\u{e4}".as_bytes().split_last().unwrap().1, Some("$ x\n"), true);
         assert_eq!(first, "$ x\na");
-        let second = output_text("$ x\na\u{e4}\n".as_bytes(), Some("$ x\n"));
+        let second = output_text("$ x\na\u{e4}\n".as_bytes(), Some("$ x\n"), true);
         assert!(second.starts_with(&first));
         assert_eq!(&second[first.len()..], "\u{e4}\n");
     }
@@ -836,8 +856,8 @@ mod tests {
         let header = "$ cmd /u /c echo hi\nsecond line\n";
         let out = blablador_models::text::encode("hi there\r\n", blablador_models::text::Encoding::Utf16Le { bom: false });
         let log = [header.as_bytes(), &out].concat();
-        assert_eq!(super::output_text(&log, Some(header)), format!("{header}hi there\r\n"));
-        assert_eq!(super::output_text(b"plain", None), "plain");
+        assert_eq!(super::output_text(&log, Some(header), false), format!("{header}hi there\r\n"));
+        assert_eq!(super::output_text(b"plain", None, false), "plain");
     }
 
     use super::*;

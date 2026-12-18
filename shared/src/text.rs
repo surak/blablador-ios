@@ -17,6 +17,9 @@ pub fn decode(bytes: &[u8]) -> Option<(String, Encoding)> {
         return None;
     }
     if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        if rest.iter().take(8000).any(|&b| b == 0) {
+            return None;
+        }
         return Some((String::from_utf8_lossy(rest).into_owned(), Encoding::Utf8 { bom: true }));
     }
     for (mark, big) in [([0xFF, 0xFE], false), ([0xFE, 0xFF], true)] {
@@ -111,7 +114,13 @@ fn unmarked_utf16(bytes: &[u8]) -> Option<bool> {
     }
     // The side with most NULs gives the likely order; the other is tried too.
     let likely = even > odd;
-    [likely, !likely].into_iter().find(|&big| is_text(head, big) && (big == likely || !is_text(head, likely)))
+    match (is_text(head, false), is_text(head, true)) {
+        (true, true) if odd > 0 => Some(false),
+        (true, true) => Some(likely),
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        (false, false) => None,
+    }
 }
 
 #[cfg(test)]
@@ -183,5 +192,12 @@ mod review {
         let (text, encoding) = decode(&bytes).unwrap();
         assert_eq!(text, "A\u{FFFD}");
         assert_ne!(encode(&text, encoding), bytes);
+    }
+
+    #[test]
+    fn a_marked_utf8_binary_is_binary_and_le_wins_a_tie() {
+        assert_eq!(decode(b"\xEF\xBB\xBFa\0b"), None);
+        let text = "\u{4E00}\u{4E8C} a\n";
+        assert_eq!(decode(&encode(text, Encoding::Utf16Le { bom: false })).unwrap().0, text);
     }
 }
