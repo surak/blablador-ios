@@ -99,6 +99,8 @@ class VoiceConversation(private val context: Context, private val vm: ChatViewMo
     enum class Phase { Starting, Listening, Thinking, Speaking, Paused }
 
     var phase by mutableStateOf(Phase.Starting); private set
+    /** The microphone is off. A reply being made or spoken still finishes; then it waits, paused, until unmuted. */
+    var muted by mutableStateOf(false); private set
     var heard by mutableStateOf(""); private set
     var level by mutableFloatStateOf(0f); private set
     var error by mutableStateOf<String?>(null)
@@ -200,26 +202,39 @@ class VoiceConversation(private val context: Context, private val vm: ChatViewMo
     fun tap() {
         when (phase) {
             Phase.Thinking, Phase.Speaking -> interrupt("")
-            Phase.Paused -> listen()
+            Phase.Paused -> { muted = false; listen() }
             Phase.Listening -> if (heard.isNotBlank()) submit(heard)
             Phase.Starting -> {}
         }
     }
 
+    /**
+     * The microphone button: mutes or unmutes. Muting doesn't stop the reply: one being made or spoken goes on to its
+     * end, unheard by the microphone, and only then does the conversation wait.
+     */
     fun togglePause() {
-        if (phase == Phase.Paused) listen()
-        else {
-            interrupt("")
-            phase = Phase.Paused
-            turn++
-            recognizer?.cancel()
-            heard = ""
+        if (muted || phase == Phase.Paused) {
+            muted = false
+            if (phase == Phase.Paused) listen()
+            return
         }
+        muted = true
+        if (phase != Phase.Thinking && phase != Phase.Speaking) stopListening()
+        else { turn++; recognizer?.cancel(); transcript = "" }
+    }
+
+    private fun stopListening() {
+        phase = Phase.Paused
+        turn++
+        recognizer?.cancel()
+        heard = ""
     }
 
     // Listening
 
     private fun listen() {
+        // Muted while the reply played: it has ended, so wait instead of listening.
+        if (muted) { stopListening(); return }
         carried = ""
         phase = Phase.Listening
         newTurn()
@@ -227,6 +242,7 @@ class VoiceConversation(private val context: Context, private val vm: ChatViewMo
 
     /** Starts recognition afresh; what was heard before is dropped. */
     private fun newTurn() {
+        if (muted) return
         val recognizer = recognizer ?: return
         val id = ++turn
         transcript = ""
@@ -293,7 +309,7 @@ class VoiceConversation(private val context: Context, private val vm: ChatViewMo
             Phase.Listening ->
                 if (heard.isNotBlank() && System.currentTimeMillis() - lastHeard > Talk.PAUSE_MS) submit(heard)
             Phase.Thinking, Phase.Speaking -> {
-                if (Talk.interrupts(transcript, spoken)) {
+                if (!muted && Talk.interrupts(transcript, spoken)) {
                     interrupt(if (Talk.onlyStopWord(transcript, spoken)) "" else transcript)
                     return
                 }
@@ -498,10 +514,10 @@ fun VoiceConversationScreen(vm: ChatViewModel, onClose: () -> Unit) {
                 maxLines = 6, modifier = Modifier.heightIn(min = 120.dp))
             Spacer(Modifier.weight(1f))
             Row(horizontalArrangement = Arrangement.spacedBy(40.dp), modifier = Modifier.padding(bottom = 24.dp)) {
-                val paused = conversation.phase == VoiceConversation.Phase.Paused
+                val paused = conversation.muted || conversation.phase == VoiceConversation.Phase.Paused
                 IconButton(onClick = conversation::togglePause,
                     modifier = Modifier.size(64.dp).clip(CircleShape).background(Color.White.copy(alpha = if (paused) 0.3f else 0.12f))) {
-                    Icon(if (paused) Icons.Filled.MicOff else Icons.Filled.Mic, if (paused) "Resume listening" else "Pause listening", tint = Color.White)
+                    Icon(if (paused) Icons.Filled.MicOff else Icons.Filled.Mic, if (paused) "Unmute" else "Mute", tint = Color.White)
                 }
                 IconButton(onClick = ::close, modifier = Modifier.size(64.dp).clip(CircleShape).background(Color.Red)) {
                     Icon(Icons.Filled.CallEnd, "End conversation", tint = Color.White)
@@ -549,8 +565,8 @@ private fun status(conversation: VoiceConversation, vm: ChatViewModel?): String 
     VoiceConversation.Phase.Starting -> "Starting…"
     VoiceConversation.Phase.Listening -> if (conversation.heard.isEmpty()) "Listening…" else "Listening…"
     VoiceConversation.Phase.Thinking -> conversation.replyId?.let { vm?.messageById(it)?.status } ?: "Potatoing…"
-    VoiceConversation.Phase.Speaking -> "Speaking · talk or tap the circle to interrupt"
-    VoiceConversation.Phase.Paused -> "Paused · tap the circle to talk"
+    VoiceConversation.Phase.Speaking -> if (conversation.muted) "Speaking · muted · tap the circle to interrupt" else "Speaking · talk or tap the circle to interrupt"
+    VoiceConversation.Phase.Paused -> if (conversation.muted) "Muted · tap the microphone or the circle to talk" else "Paused · tap the circle to talk"
 }
 
 private fun caption(conversation: VoiceConversation): String = when (conversation.phase) {

@@ -16,6 +16,8 @@ final class VoiceConversation: ObservableObject {
     enum Speaker: String { case blablador, device }
 
     @Published private(set) var phase: Phase = .starting
+    /// The microphone is off. A reply being made or spoken still finishes; then it waits, paused, until unmuted.
+    @Published private(set) var muted = false
     @Published private(set) var heard = ""
     @Published private(set) var level: Float = 0
     @Published var errorMessage: String?
@@ -348,7 +350,9 @@ final class VoiceConversation: ObservableObject {
         }
         switch phase {
         case .thinking, .speaking: interrupt(keeping: "")
-        case .paused: listen()
+        case .paused:
+            muted = false
+            listen()
         case .listening:
             if usesWhisper {
                 if speechStarted != nil { sendNow = true }
@@ -359,21 +363,37 @@ final class VoiceConversation: ObservableObject {
         }
     }
 
+    /// The microphone button: mutes or unmutes. Muting doesn't stop the reply: one being made or spoken goes on to
+    /// its end, unheard by the microphone, and only then does the conversation wait.
     func togglePause() {
-        if phase == .paused {
-            listen()
-        } else {
-            interrupt(keeping: "")
-            phase = .paused
-            task?.cancel()
-            requests.set(nil)
-            heard = ""
+        if muted || phase == .paused {
+            muted = false
+            if phase == .paused { listen() }
+            return
         }
+        muted = true
+        bargeTicks = 0
+        switch phase {
+        case .thinking, .speaking: break
+        case .listening, .starting, .paused: stopListening()
+        }
+    }
+
+    private func stopListening() {
+        phase = .paused
+        task?.cancel()
+        requests.set(nil)
+        heard = ""
     }
 
     // MARK: - Listening
 
     private func listen() {
+        // Muted while the reply played: it has ended, so wait instead of listening.
+        if muted {
+            stopListening()
+            return
+        }
         Self.log.notice("listening")
         carried = ""
         phase = .listening
@@ -493,7 +513,7 @@ final class VoiceConversation: ObservableObject {
                 // On speakers the reply's echo is as loud as a voice; a tap interrupts.
                 peak = 0
             }
-            else if usesWhisper, phase == .speaking || playing != nil, store.commandApproval == nil {
+            else if usesWhisper, !muted, phase == .speaking || playing != nil, store.commandApproval == nil {
                 // Talking over the reply: a voice clearly louder than the room (and than the reply's echo)
                 // for about half a second stops it and starts the next question.
                 // Clearly louder than the reply's own echo; a level not counted as a voice is learnt as echo.
@@ -520,7 +540,7 @@ final class VoiceConversation: ObservableObject {
                     return
                 }
             }
-            else if usesWhisper, phase == .thinking, store.commandApproval == nil, playing == nil, queue.isEmpty, playLoop == nil,
+            else if usesWhisper, !muted, phase == .thinking, store.commandApproval == nil, playing == nil, queue.isEmpty, playLoop == nil,
                     Date().timeIntervalSince(submittedAt) > 1.5 {
                 // Nothing is playing, so a voice now is the user's: stop the reply and take the new question,
                 // keeping what is being recorded.
@@ -542,7 +562,7 @@ final class VoiceConversation: ObservableObject {
                     return
                 }
             }
-            if let approval = store.commandApproval {
+            if !muted, let approval = store.commandApproval {
                 if askedApproval != approval.id {
                     askedApproval = approval.id
                     approvalHeard = false
@@ -569,7 +589,7 @@ final class VoiceConversation: ObservableObject {
             let fresh = words.filter { !said($0) }
             let stopWord = words.last.map { Self.stopWords.contains($0) && !spokenWords.contains($0) } ?? false
             // Over speakers the recogniser mishears the reply's echo, so it takes three new words.
-            if (fresh.count >= 3 && !isEcho(transcript)) || stopWord {
+            if !muted, (fresh.count >= 3 && !isEcho(transcript)) || stopWord {
                 interrupt(keeping: stopWord && fresh.count < 2 ? "" : transcript)
                 return
             }
@@ -1343,12 +1363,12 @@ struct VoiceConversationView: View {
 #endif
             HStack(spacing: 40) {
                 Button { conversation.togglePause() } label: {
-                    Image(systemName: conversation.phase == .paused ? "mic.slash.fill" : "mic.fill")
+                    Image(systemName: conversation.muted || conversation.phase == .paused ? "mic.slash.fill" : "mic.fill")
                         .scaledFont(.title2)
                         .frame(width: 64, height: 64)
-                        .background(.white.opacity(conversation.phase == .paused ? 0.3 : 0.12), in: Circle())
+                        .background(.white.opacity(conversation.muted || conversation.phase == .paused ? 0.3 : 0.12), in: Circle())
                 }
-                .accessibilityLabel(conversation.phase == .paused ? "Resume listening" : "Pause listening")
+                .accessibilityLabel(conversation.muted || conversation.phase == .paused ? "Unmute" : "Mute")
                 Button { close() } label: {
                     Image(systemName: "phone.down.fill")
                         .scaledFont(.title2)
@@ -1436,7 +1456,7 @@ struct VoiceConversationView: View {
     }
 
     private var interruptHint: String {
-        conversation.canTalkOver ? "talk or tap the circle to interrupt" : "tap the circle to interrupt"
+        conversation.muted ? "muted · tap the circle to interrupt" : conversation.canTalkOver ? "talk or tap the circle to interrupt" : "tap the circle to interrupt"
     }
 
     private var phaseStatus: String {
@@ -1468,7 +1488,7 @@ struct VoiceConversationView: View {
             } else {
                 "Speaking · \(interruptHint)"
             }
-        case .paused: "Paused · tap the circle to talk"
+        case .paused: conversation.muted ? "Muted · tap the microphone or the circle to talk" : "Paused · tap the circle to talk"
         }
     }
 
