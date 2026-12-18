@@ -75,7 +75,9 @@ flowchart LR
   [when outside content makes a chat ask](../../shared/src/outside.rs),
   [which addresses a page fetch may reach](../../shared/src/public_net.rs),
   [audit rules](../../shared/src/audit.rs), [molecular job definitions](../../shared/src/molecular.rs) and
-  [text decoding and encoding](../../shared/src/text.rs) (UTF-8 and UTF-16, for files and command output).
+  [text decoding and encoding](../../shared/src/text.rs) (UTF-8 and UTF-16, for files and command output), and
+  [the voice rules](../../shared/src/voice.rs) both Rust clients use in a spoken conversation: echo, barge-in,
+  stop, language and the model's `end_voice` tool.
   Each client uses a subset.
 - Swift and Kotlin implement model selection and tool handling independently. Changing a Rust alias cannot
   update either client. See [shared definitions](../../shared/CLAUDE.md) for paired changes. The address rule in

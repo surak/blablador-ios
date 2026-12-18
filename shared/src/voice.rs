@@ -82,6 +82,15 @@ pub fn after_echo(text: &str, spoken: &[String]) -> Option<String> {
     (left.len() >= KEPT_WORDS && in_our_order(&left, &ours) < ECHO_SHARE).then(|| rest.join(" "))
 }
 
+/// Whether a turn heard while the answer is read aloud is a person cutting in rather than the loudspeaker: at least
+/// three words that are not ours in our order, and most of the turn. Whisper never writes the echo back word for
+/// word, and a person's question uses the answer's words too, so order tells them apart, not vocabulary.
+pub fn is_barge_in(heard: &[String], spoken: &[String]) -> bool {
+    let ours: Vec<&String> = spoken.iter().collect();
+    let new = heard.len() as f32 * (1.0 - in_our_order(heard, &ours));
+    new >= 3.0 && new >= heard.len() as f32 * ECHO_SHARE
+}
+
 /// The share of these words that stand next to a neighbour the way they stood in what we said.
 fn in_our_order(heard: &[String], ours: &[&String]) -> f32 {
     if heard.is_empty() {
@@ -180,6 +189,16 @@ mod tests {
 
     fn spoken(text: &str) -> Vec<String> {
         words(text)
+    }
+
+    #[test]
+    fn our_sentence_misheard_is_neither_a_question_nor_someone_cutting_in() {
+        let long = words("the heat equation describes how temperature spreads through a rod over time and it smooths every sharp corner");
+        let echo = words("the heat equations describe how temperatures spread through the road over time and smooth every sharp corners");
+        assert!(is_echo(&echo, &long));
+        assert!(!is_barge_in(&echo, &long));
+        assert!(is_barge_in(&words("wait can you explain the boundary conditions please"), &long));
+        assert!(is_barge_in(&words("why does it smooth the corners at all"), &long), "a question in the answer's words");
     }
 
     #[test]

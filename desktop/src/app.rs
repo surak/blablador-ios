@@ -137,6 +137,8 @@ pub struct App {
     talk_reply: Option<Uuid>,
     talk_said: Vec<String>,
     talk_busy: bool,
+    /// The model ended the conversation (`end_voice`): talking stops once its goodbye has been said.
+    talk_ending: bool,
     /// The next reply is to a spoken question.
     spoken_next: bool,
 }
@@ -212,6 +214,7 @@ impl App {
             talk_reply: None,
             talk_said: Vec::new(),
             talk_busy: false,
+            talk_ending: false,
             spoken_next: false,
         };
         media::clear_decrypted();
@@ -693,10 +696,11 @@ impl App {
                         Err(error) => self.error = Some(error),
                     }
                 }
-                Event::Heard(result) => {
+                Event::EndTalk => self.talk_ending = true,
+                Event::Heard(result, overlapped) => {
                     self.talk_busy = false;
                     match result {
-                        Ok(text) => self.heard(text),
+                        Ok(text) => self.heard(text, overlapped),
                         Err(error) => self.error = Some(error),
                     }
                 }
@@ -1187,12 +1191,21 @@ impl App {
 
     /// A turn heard while talking: our own voice coming back is dropped, talking while Blablador speaks stops it,
     /// and anything else is asked in the open chat.
-    fn heard(&mut self, text: String) {
+    fn heard(&mut self, text: String, overlapped: bool) {
         if self.talk.is_none() || text.trim().is_empty() {
             return;
         }
+        // The tail of our own voice and the user answering it, heard as one turn: only the user's part is asked.
+        let text = if overlapped {
+            match audio::after_echo(&text, &self.talk_said) {
+                Some(rest) => rest,
+                None => return,
+            }
+        } else {
+            text
+        };
         let words = audio::words(&text);
-        if audio::is_echo(&words, &self.talk_said) {
+        if !overlapped && audio::is_echo(&words, &self.talk_said) {
             return;
         }
         if self.current.is_some_and(|id| self.running.contains_key(&id)) {
@@ -1225,7 +1238,7 @@ impl App {
             }
         }
         if let Some(talk) = &self.talk {
-            while let Ok(turn) = talk.turns.try_recv() {
+            while let Ok((turn, overlapped)) = talk.turns.try_recv() {
                 if self.talk_busy {
                     continue;
                 }
@@ -1236,9 +1249,14 @@ impl App {
                 let events = self.events.clone();
                 self.runtime.spawn(async move {
                     let text = media::transcribe(&api, &wav, Some(&language)).await.map_err(|e| format!("Whisper: {e:#}"));
-                    events.send(Event::Heard(text));
+                    events.send(Event::Heard(text, overlapped));
                 });
             }
+        }
+        // The goodbye has been said (or there was none to say): the conversation ends.
+        if self.talk_ending && self.player.is_none() && !self.current.is_some_and(|id| self.running.contains_key(&id)) {
+            self.talk_ending = false;
+            self.set_talk(false);
         }
         if self.player.is_some() || self.recorder.is_some() || self.talk.is_some() {
             ctx.request_repaint_after(std::time::Duration::from_millis(100));

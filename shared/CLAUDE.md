@@ -8,6 +8,8 @@
   Kotlin. Specialized job models must stay out of the chat picker. Check [audit::ROSTER](src/audit.rs) when
   the served catalog changes. Keep family identities consistent across routes. See
   [model and command rules](../.claude/rules/cross-platform.md).
+- [voice.rs](src/voice.rs) holds the spoken-conversation rules of bla and desktop; their tests live here. See the
+  [voice rules](../.claude/rules/cross-platform.md#voice-and-timing).
 - [handoff.rs](src/handoff.rs) defines token request and response data. CLI and desktop use different HTTP
   clients. [shell.rs](src/shell.rs) is consumed by both permission paths. [molecular.rs](src/molecular.rs)
   supplies desktop job types and checks.

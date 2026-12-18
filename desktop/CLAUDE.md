@@ -13,6 +13,7 @@ This is the egui client, including the Rust GUI available on macOS. For the Swif
 - In [api.rs](src/api.rs) preserve HTTP/2 pings and TCP keep-alives. A video request can go quiet for minutes.
   The ignored `media::live_video_probe` makes a real video. Keep [media.rs](src/media.rs) replay and
   [audio.rs](src/audio.rs) interruption behavior aligned with
+  [the shared voice rules](../shared/src/voice.rs) and
   [other clients](../.claude/rules/cross-platform.md).
 - The GUI starts a separate `bla` for audits, proofs and [Telegram setup](src/telegram.rs).
   [find_bla](src/audit.rs) checks beside the executable first. Ensure integration tests use the intended binary. See

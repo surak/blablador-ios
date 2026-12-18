@@ -84,7 +84,9 @@ pub enum Event {
     /// Whisper's text of what was dictated.
     Dictated(Result<String, String>),
     /// Whisper's text of a turn while talking (/talk).
-    Heard(Result<String, String>),
+    Heard(Result<String, String>, bool),
+    /// The model understood the user is done talking (`end_voice`): talking ends once the answer has been said.
+    EndTalk,
     /// A Speech reply is ready: play it.
     PlayFile(String),
     Error(String),
@@ -301,6 +303,13 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
     if turn.settings.commands && folder.is_some() {
         tool_list.push(tools::run_command_tool());
     }
+    if turn.spoken {
+        // Ending the conversation is said in the user's own words, so the model decides it (as in bla).
+        tool_list.push(json!({
+            "type": "function",
+            "function": {"name": crate::audio::END_TOOL, "description": crate::audio::END_TOOL_DESCRIPTION, "parameters": {"type": "object", "properties": {}}}
+        }));
+    }
 
     let mut round = 0;
     // Output tokens and seconds of streaming after the first token, over every model request of the turn.
@@ -514,6 +523,10 @@ async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<
             let removed = turn.memory.lock().unwrap().forget(number as usize);
             events.send(Event::MemoriesChanged);
             Ok(removed.map_or(format!("There is no memory number {number}."), |m| format!("Forgot: {}", m.text)))
+        }
+        name if name == crate::audio::END_TOOL => {
+            events.send(Event::EndTalk);
+            Ok("Talking ends when this answer has been said. Say a one-line goodbye, nothing more.".to_string())
         }
         "search_chats" => Ok(tools::search_chats(arguments["query"].as_str().unwrap_or(""), &turn.other_chats)),
         "run_command" => {

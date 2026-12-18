@@ -55,9 +55,12 @@ the Rust clients where they support the feature. A shared product name does not 
 - Compare `VoiceConversation.said`, Android `Talk.interrupts` and desktop `audio::is_barge_in`. A stop word
   or at least three new words making up most of the turn can interrupt playback. Preserve the stem comparison
   and echo window. Test an echoed sentence with a few transcription errors as well as a real interruption.
-- The terminal has different echo handling. During playback and while a request runs,
-  [voice::is_stop](../../cli/src/voice.rs) accepts only a short stop request. A turn that runs on from the echo
-  keeps what follows bla's own words (`voice::after_echo`). Test language switching separately.
+- bla and desktop share [shared/src/voice.rs](../../shared/src/voice.rs): change echo, barge-in, stop, language
+  or `end_voice` rules there, never in one client. Echo is told from the user by word order, not vocabulary, since
+  a follow-up reuses the answer's words. A turn that runs on from the echo keeps what follows (`after_echo`). The
+  model ends a conversation through `end_voice`, never a phrase list; Swift and Kotlin should follow the same rules.
+- During playback and while a request runs, bla accepts only a short stop request (`is_stop`). Test language
+  switching separately: a short turn never settles the conversation's language, and the voice follows the answer's.
 - Check first-word latency and generation throughput separately. Compare Swift `Planning.swift`, Android
   `data/Latency.kt`, desktop `timing.rs` and CLI `speed.rs`. Preserve first-request queue time and per-model
   baselines. Look for corresponding latency tests and the CLI JSON `speed` event.
