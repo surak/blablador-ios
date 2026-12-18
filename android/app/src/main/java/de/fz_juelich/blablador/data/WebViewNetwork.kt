@@ -20,12 +20,18 @@ object WebViewNetwork {
 
     private val main = Handler(Looper.getMainLooper())
     /** What is set: null for nothing, false for no host, true for Python's hosts. */
-    private var set: Boolean? = null
+    private var state: Boolean? = null
+    /** For tests: what is set now. */
+    internal val current: Boolean? get() = state
+    /** A change is under way; the next one waits for it. */
+    private var changing = false
+    /** Callers waiting for the setting the runs need now. */
+    private val waiting = mutableListOf<() -> Unit>()
     private var pythonRuns = 0
 
     /** For the test that shows what a page does without the limit. */
     internal fun lift(then: () -> Unit) {
-        ProxyController.getInstance().clearProxyOverride({ main.post(it) }) { set = null; then() }
+        ProxyController.getInstance().clearProxyOverride({ main.post(it) }) { state = null; pythonRuns = 0; then() }
     }
 
     fun canLimit() = WebViewFeature.isFeatureSupported(WebViewFeature.PROXY_OVERRIDE)
@@ -34,23 +40,43 @@ object WebViewNetwork {
     fun canLock() = canLimit() && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
 
     /** Runs [then] on the main thread once the limit holds; at once where the web view can't be limited. Main thread only. */
-    fun limit(then: () -> Unit) = apply(pythonRuns > 0, then)
+    fun limit(then: () -> Unit) {
+        waiting += then
+        settle()
+    }
 
     /** Lets Python's hosts through until [pythonDone]; [then] runs once that holds. Main thread only. */
     fun forPython(then: () -> Unit) {
         pythonRuns++
-        apply(true, then)
+        limit(then)
     }
 
     /** A Python run is over: with none left, no host gets through. Main thread only. */
     fun pythonDone() {
-        if (pythonRuns > 0 && --pythonRuns == 0) apply(false) {}
+        if (pythonRuns > 0) pythonRuns--
+        settle()
     }
 
-    private fun apply(python: Boolean, then: () -> Unit) {
-        if (!canLimit() || set == python) return then()
-        val config = ProxyConfig.Builder().addProxyRule("127.0.0.1:9").removeImplicitRules()
-        if (python) hosts.forEach { config.addBypassRule(it) }
-        ProxyController.getInstance().setProxyOverride(config.build(), { main.post(it) }) { set = python; then() }
+    /**
+     * Brings the setting to what the runs need now, one change at a time, and only then lets the waiting callers go: a
+     * change asked for while another is under way can't be overtaken by the older one finishing.
+     */
+    private fun settle() {
+        if (changing) return
+        val python = pythonRuns > 0
+        if (canLimit() && state != python) {
+            changing = true
+            val config = ProxyConfig.Builder().addProxyRule("127.0.0.1:9").removeImplicitRules()
+            if (python) hosts.forEach { config.addBypassRule(it) }
+            ProxyController.getInstance().setProxyOverride(config.build(), { main.post(it) }) {
+                state = python
+                changing = false
+                settle()
+            }
+            return
+        }
+        val ready = waiting.toList()
+        waiting.clear()
+        ready.forEach { it() }
     }
 }

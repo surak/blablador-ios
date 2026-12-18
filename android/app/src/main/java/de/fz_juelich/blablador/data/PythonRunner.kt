@@ -256,9 +256,11 @@ boot();
         // Without these the page can't be kept to Pyodide and PyPI: model code could reach any host.
         if (!WebViewNetwork.canLock()) throw IllegalStateException("Python needs a newer Android System WebView; update it from the Play Store.")
         val opened = CompletableDeferred<Unit>()
-        withContext(Dispatchers.Main) { WebViewNetwork.forPython { opened.complete(Unit) } }
-        opened.await()
-        try { return@withLock runLocked(code, files, session) } finally {
+        try {
+            withContext(Dispatchers.Main) { WebViewNetwork.forPython { opened.complete(Unit) } }
+            opened.await()
+            return@withLock runLocked(code, files, session)
+        } finally {
             withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) { WebViewNetwork.pythonDone() }
         }
     }
@@ -275,14 +277,17 @@ boot();
             kotlinx.serialization.json.JsonPrimitive(code),
             buildJsonObject { files.forEach { (name, bytes) -> put(name, Base64.encodeToString(bytes, Base64.NO_WRAP)) } },
         )))
-        withContext(Dispatchers.Main) {
-            // Waits for the page to load: the script runs once pyodide.js and start() exist.
-            val view = webView()
-            withTimeoutOrNull(TIMEOUT_MS) { pageLoaded.await() }
-            if (webView === view) view.evaluateJavascript("(function wait(){ if (typeof start === 'function') { const a = $args; start($id, a[0], a[1]); } else setTimeout(wait, 100); })();", null)
-        }
+        // One deadline for loading the page and running the code; a page that never loads ends like a runaway run.
         val json = try {
-            withTimeout(TIMEOUT_MS) { answer.await() }
+            withTimeout(TIMEOUT_MS) {
+                withContext(Dispatchers.Main) {
+                    // The script runs once pyodide.js and start() exist.
+                    val view = webView()
+                    pageLoaded.await()
+                    if (webView === view) view.evaluateJavascript("(function wait(){ if (typeof start === 'function') { const a = $args; start($id, a[0], a[1]); } else setTimeout(wait, 100); })();", null)
+                }
+                answer.await()
+            }
         } catch (e: TimeoutCancellationException) {
             runs.remove(id)
             // A runaway loop blocks the page; start over with a fresh one next time.
@@ -328,10 +333,21 @@ boot();
         // Only the page itself loads: an address the code goes to could carry what it knows.
         view.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
+            // The page's policy can be got round with its own nonce, which the code can read: nothing outside
+            // Pyodide's folder and PyPI loads, whatever the policy lets through.
+            override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): android.webkit.WebResourceResponse? {
+                val url = request.url.toString()
+                // The page itself comes as data: under its own address.
+                if (url.startsWith("data:") || url.startsWith("blob:") || url.startsWith("https://blablador.local/")) return null
+                if (reachable.any { url.startsWith(it) }) return null
+                return android.webkit.WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+            }
             override fun onPageFinished(view: WebView, url: String?) { finished.complete(Unit) }
         }
         WebViewCompat.addDocumentStartJavaScript(view, WebViewNetwork.NO_PEERS, setOf("*"))
         val head = appContext.assets.open("python-head.html").use { it.readBytes().decodeToString() }
+        reachable = listOfNotNull(Regex("const pyodideURL = '([^']+)'").find(head)?.groupValues?.get(1)) +
+            listOf("https://pypi.org/", "https://files.pythonhosted.org/")
         val page = (head + PAGE).replace("%NONCE%", UUID.randomUUID().toString())
         webView = view
         // run() has let Python's hosts through already.
@@ -339,6 +355,9 @@ boot();
     }
 
     private var pageLoaded = CompletableDeferred<Unit>()
+
+    /** What the page may load: Pyodide's folder, as python-head.html names it, and PyPI. */
+    @Volatile private var reachable = emptyList<String>()
 
     private fun reset() {
         webView?.destroy()

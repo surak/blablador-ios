@@ -175,6 +175,9 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
             store.proxyConfigurations = [OfflineRules.nowhere(except: Self.hosts)]
             configuration.websiteDataStore = store
             configuration.userContentController.addUserScript(OfflineRules.noPeers)
+            // The page's policy can be got round with its own nonce, which the code can read: the web view itself
+            // loads nothing outside Pyodide's folder and PyPI.
+            configuration.userContentController.add(try await Self.rules())
             let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300), configuration: configuration)
             webView.navigationDelegate = self
 #if os(iOS)
@@ -234,6 +237,31 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
 
     /// Where Pyodide and packages come from; the web view reaches no other host.
     private static let hosts = ["cdn.jsdelivr.net", "pypi.org", "files.pythonhosted.org"]
+
+    /// The addresses the page may load: Pyodide's folder, as python-head.html names it, and PyPI.
+    static var reachable: [String] {
+        let head = WebBlock.asset("python-head.html")
+        let folder = head.range(of: #"const pyodideURL = '([^']+)'"#, options: .regularExpression)
+            .map { String(head[$0]).components(separatedBy: "'")[1] }
+        return (folder.map { [$0] } ?? []) + ["https://pypi.org/", "https://files.pythonhosted.org/"]
+    }
+
+    private static var compiledRules: WKContentRuleList?
+
+    /// Blocks every load but those from [reachable], whatever the page's policy lets through.
+    private static func rules() async throws -> WKContentRuleList {
+        if let compiledRules { return compiledRules }
+        let escape = { (url: String) in NSRegularExpression.escapedPattern(for: url) }
+        let allowed = ["^about:", "^data:", "^blob:", "^https://blablador\\.local/"] + reachable.map { "^" + escape($0) }
+        let entries: [[String: Any]] = [["trigger": ["url-filter": ".*"], "action": ["type": "block"]]]
+            + allowed.map { ["trigger": ["url-filter": $0], "action": ["type": "ignore-previous-rules"]] }
+        let json = String(decoding: try JSONSerialization.data(withJSONObject: entries), as: UTF8.self)
+        guard let list = try await WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "python", encodedContentRuleList: json) else {
+            throw CocoaError(.featureUnsupported)
+        }
+        compiledRules = list
+        return list
+    }
 
     private static var page: String {
         (WebBlock.asset("python-head.html") + body).replacingOccurrences(of: "%NONCE%", with: UUID().uuidString)

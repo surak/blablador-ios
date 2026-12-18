@@ -333,8 +333,13 @@ final class PythonScriptTests: XCTestCase {
         s = document.createElement('script')
         s.src = 'https://cdn.jsdelivr.net/npm/marked@4.3.0/marked.min.js'
         document.head.appendChild(s)
+        # The page's own nonce, which the code can read, doesn't help either.
+        n = document.createElement('script')
+        n.setAttribute('nonce', document.querySelector('script[nonce]').nonce)
+        n.src = 'https://cdn.jsdelivr.net/npm/dompurify@3.0.0/dist/purify.min.js'
+        document.head.appendChild(n)
         await asyncio.sleep(3)
-        print('loaded' if hasattr(window, 'marked') else 'refused')
+        print('loaded' if hasattr(window, 'marked') or hasattr(window, 'DOMPurify') else 'refused')
         """)
         XCTAssertEqual(result.output.trimmingCharacters(in: .whitespacesAndNewlines), "refused", result.error ?? "")
     }

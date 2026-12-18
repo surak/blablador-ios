@@ -38,5 +38,43 @@ class PythonPageTest {
         """.trimIndent())
         assertEquals("refused refused undefined", out.value)
         assertTrue(python.run("1").value == "1")
+        // A script from elsewhere on the CDN, with or without the page's own nonce, doesn't load.
+        val script = python.run("""
+            import asyncio
+            from js import document, window
+            for src, nonce in [('https://cdn.jsdelivr.net/npm/marked@4.3.0/marked.min.js', None),
+                               ('https://cdn.jsdelivr.net/npm/dompurify@3.0.0/dist/purify.min.js', document.querySelector('script[nonce]').nonce)]:
+                s = document.createElement('script')
+                if nonce: s.setAttribute('nonce', nonce)
+                s.src = src
+                document.head.appendChild(s)
+            await asyncio.sleep(3)
+            'loaded' if hasattr(window, 'marked') or hasattr(window, 'DOMPurify') else 'refused'
+        """.trimIndent())
+        assertEquals("refused", script.value)
+    }
+
+    /** Runs that overlap get Python's hosts until the last one ends, and the setting changes one step at a time. */
+    @Test fun overlappingRunsKeepTheHostsUntilTheLastEnds() {
+        assumeTrue(de.fz_juelich.blablador.data.WebViewNetwork.canLock())
+        val net = de.fz_juelich.blablador.data.WebViewNetwork
+        val done = java.util.concurrent.CountDownLatch(3)
+        val seen = mutableListOf<Boolean?>()
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            net.forPython { seen += net.current; done.countDown() }
+            net.pythonDone()
+            net.forPython { seen += net.current; done.countDown() }
+            net.limit { seen += net.current; done.countDown() }
+        }
+        assertTrue(done.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(listOf<Boolean?>(true, true, true), seen)
+        val closed = java.util.concurrent.CountDownLatch(1)
+        var after: Boolean? = null
+        InstrumentationRegistry.getInstrumentation().runOnMainSync {
+            net.pythonDone()
+            net.limit { after = net.current; closed.countDown() }
+        }
+        assertTrue(closed.await(10, java.util.concurrent.TimeUnit.SECONDS))
+        assertEquals(false, after)
     }
 }
