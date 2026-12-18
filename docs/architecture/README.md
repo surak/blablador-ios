@@ -64,6 +64,9 @@ flowchart LR
     cli --> models["shared/src<br/>blablador-models"]
     desktop["desktop/"] --> models
     xbox["xbox/"] -->|"two constants"| models
+    android -->|"assets"| web["shared/web<br/>preview page and libraries"]
+    swift2["Apple app resources"] --> web
+    assets["scripts/web-assets.py"] -->|"writes, CI verifies"| web
 ```
 
 - [CLI](../../cli/Cargo.toml), [desktop](../../desktop/Cargo.toml) and [Xbox](../../xbox/Cargo.toml) depend on
@@ -83,6 +86,9 @@ flowchart LR
   [embeds Markdown](../../cli/src/plugins/skills.rs) and
   [a Swift test](../../Tests/BlabladorTests/BuiltInSkillsTests.swift) checks the native copy. These are
   product skills. [Contributor workflows](../../.claude/skills) are separate.
+- The previews and Python in both apps load their page and libraries from [shared/web](../../shared/web):
+  Android [as assets](../../android/app/build.gradle.kts), Apple as bundle resources. The libraries come from npm
+  through [web-assets.py](../../scripts/web-assets.py); see [Previews](integrations.md#previews).
 - Mac packaging adds executables to the app bundle. That does not change the Swift chat loop. See
   [how the GUI finds bla](agent-engine.md#which-bla-runs).
 

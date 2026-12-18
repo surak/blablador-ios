@@ -253,6 +253,17 @@ boot();
 
     /** Runs code with the given files placed in /data, in the chat's own session. Cancelling stops the code. */
     suspend fun run(code: String, files: Map<String, ByteArray> = emptyMap(), session: String? = null): Result = lock.withLock {
+        // Without these the page can't be kept to Pyodide and PyPI: model code could reach any host.
+        if (!WebViewNetwork.canLock()) throw IllegalStateException("Python needs a newer Android System WebView; update it from the Play Store.")
+        val opened = CompletableDeferred<Unit>()
+        withContext(Dispatchers.Main) { WebViewNetwork.forPython { opened.complete(Unit) } }
+        opened.await()
+        try { return@withLock runLocked(code, files, session) } finally {
+            withContext(Dispatchers.Main + kotlinx.coroutines.NonCancellable) { WebViewNetwork.pythonDone() }
+        }
+    }
+
+    private suspend fun runLocked(code: String, files: Map<String, ByteArray>, session: String?): Result {
         if (session != this.session) {
             withContext(Dispatchers.Main) { reset() }
             this.session = session
@@ -293,7 +304,7 @@ boot();
                 o["name"]!!.jsonPrimitive.content to Base64.decode(o["data"]!!.jsonPrimitive.content, Base64.DEFAULT)
             }.getOrNull()
         }
-        Result(
+        return Result(
             output = result["out"]?.jsonPrimitive?.contentOrNull.orEmpty(),
             value = result["result"]?.jsonPrimitive?.contentOrNull,
             error = result["error"]?.jsonPrimitive?.contentOrNull,
@@ -319,11 +330,12 @@ boot();
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest) = true
             override fun onPageFinished(view: WebView, url: String?) { finished.complete(Unit) }
         }
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) WebViewCompat.addDocumentStartJavaScript(view, WebViewNetwork.NO_PEERS, setOf("*"))
+        WebViewCompat.addDocumentStartJavaScript(view, WebViewNetwork.NO_PEERS, setOf("*"))
         val head = appContext.assets.open("python-head.html").use { it.readBytes().decodeToString() }
         val page = (head + PAGE).replace("%NONCE%", UUID.randomUUID().toString())
         webView = view
-        WebViewNetwork.limit { if (webView === view) view.loadDataWithBaseURL("https://blablador.local/", page, "text/html", "utf-8", null) }
+        // run() has let Python's hosts through already.
+        view.loadDataWithBaseURL("https://blablador.local/", page, "text/html", "utf-8", null)
     }
 
     private var pageLoaded = CompletableDeferred<Unit>()

@@ -321,6 +321,25 @@ final class PythonTests: XCTestCase {
     }
 }
 
+final class PythonScriptTests: XCTestCase {
+    /// Model code may not load a script from elsewhere on Pyodide's CDN: only the app's own scripts run.
+    @MainActor
+    func testCodeCannotAddAScript() async throws {
+        try XCTSkipUnless(ProcessInfo.processInfo.environment["BLABLADOR_NETWORK_TESTS"] == "1", "set BLABLADOR_NETWORK_TESTS=1")
+        WebBlock.assets = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("shared/web")
+        let result = try await PythonRunner.shared.run("""
+        import asyncio
+        from js import document, window
+        s = document.createElement('script')
+        s.src = 'https://cdn.jsdelivr.net/npm/marked@4.3.0/marked.min.js'
+        document.head.appendChild(s)
+        await asyncio.sleep(3)
+        print('loaded' if hasattr(window, 'marked') else 'refused')
+        """)
+        XCTAssertEqual(result.output.trimmingCharacters(in: .whitespacesAndNewlines), "refused", result.error ?? "")
+    }
+}
+
 /// Which part of the lecture script that hung the Mac app is slow in Pyodide (BLABLADOR_PROBE=path).
 @MainActor
 final class PythonProbeTests: XCTestCase {

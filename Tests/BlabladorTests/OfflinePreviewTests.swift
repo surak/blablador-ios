@@ -108,7 +108,7 @@ final class OfflinePreviewTests: XCTestCase {
         <html><body><button id=b onclick="window.pressed=1">x</button><SCRIPT type=module>window.mod=1</SCRIPT><script>window.text="<script src=x>";
         const s=document.createElement('script'); s.textContent='window.made=eval("1+1")'; document.body.append(s); document.getElementById('b').click();</script></body></html>
         """))
-        try await wait(try XCTUnwrap(found), for: "window.pressed === 1 && window.mod === 1 && window.made === 2 && window.text.startsWith('<script')")
+        try await wait(try XCTUnwrap(found), for: "window.pressed === 1 && window.mod === 1 && window.made === 2 && window.text === '<script src=x>'")
         window.close()
     }
 

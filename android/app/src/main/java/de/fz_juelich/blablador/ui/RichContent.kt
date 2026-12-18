@@ -77,7 +77,7 @@ object MathDetection {
 }
 
 /** Whether this phone's WebView can keep a document the model wrote offline; without it only the code is shown. */
-fun canPreviewDocuments() = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) && WebViewNetwork.canLimit()
+fun canPreviewDocuments() = WebViewNetwork.canLock()
 
 /**
  * The model's document behind the policy that keeps it offline. Its scripts are marked as the ones that may run, so a
@@ -85,7 +85,46 @@ fun canPreviewDocuments() = WebViewFeature.isFeatureSupported(WebViewFeature.DOC
  */
 fun documentPage(policy: String, content: String): String {
     val nonce = UUID.randomUUID().toString()
-    return policy.replace("%NONCE%", nonce) + content.replace(Regex("<script(?=[\\s>/])", RegexOption.IGNORE_CASE), "<script nonce=$nonce")
+    return policy.replace("%NONCE%", nonce) + markScripts(content, nonce)
+}
+
+private val rawText = setOf("script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript")
+
+/**
+ * Marks the script elements of a page with a nonce: only real start tags, as a browser reads them, so "<script" in a
+ * comment, an attribute or the text of a script, style or textarea stays as it was. The same on Apple.
+ */
+fun markScripts(html: String, nonce: String): String {
+    val out = StringBuilder(html.length + 64)
+    var i = 0
+    while (i < html.length) {
+        if (html.startsWith("<!--", i)) {
+            val end = html.indexOf("-->", i + 4).let { if (it < 0) html.length else it + 3 }
+            out.append(html, i, end); i = end; continue
+        }
+        if (html[i] != '<' || i + 1 >= html.length || !html[i + 1].isLetter()) { out.append(html[i]); i++; continue }
+        var j = i + 1
+        while (j < html.length && (html[j].isLetterOrDigit() || html[j] == '-')) j++
+        val name = html.substring(i + 1, j).lowercase()
+        // The end of the tag, past quoted attribute values.
+        var k = j
+        var quote: Char? = null
+        while (k < html.length) {
+            val c = html[k]
+            if (quote != null) { if (c == quote) quote = null } else if (c == '"' || c == '\'') quote = c else if (c == '>') break
+            k++
+        }
+        val end = minOf(k + 1, html.length)
+        out.append(html, i, j)
+        if (name == "script") out.append(" nonce=\"").append(nonce).append('"')
+        out.append(html, j, end)
+        i = end
+        if (name in rawText) {
+            val close = html.indexOf("</$name", i, ignoreCase = true).let { if (it < 0) html.length else it }
+            out.append(html, i, close); i = close
+        }
+    }
+    return out.toString()
 }
 
 /** Where a document is served from: by the app itself, so it can come with a header. */
@@ -209,7 +248,7 @@ fun WebBlock(kind: WebBlockKind, content: String, modifier: Modifier = Modifier)
                         .replace("%LINK%", hex(Brand.blue))
                         .replace("%SCHEME%", if (dark) "dark" else "light")
                         .replace("%SCRIPTS%", style + scripts)
-                    view.loadDataWithBaseURL(null, template, "text/html", "utf-8", null)
+                    WebViewNetwork.limit { view.loadDataWithBaseURL(null, template, "text/html", "utf-8", null) }
                 }
                 state.pageLoaded -> run(view, content)
                 else -> state.pending = content
@@ -222,7 +261,7 @@ fun WebBlock(kind: WebBlockKind, content: String, modifier: Modifier = Modifier)
 @Composable
 fun ArtifactBlock(language: String, code: String) {
     var showCode by remember { mutableStateOf(false) }
-    val previews = language == "mermaid" || canPreviewDocuments()
+    val previews = canPreviewDocuments()
     val kind = if (language == "mermaid") WebBlockKind.Mermaid else WebBlockKind.Document
     val document = if (language == "svg" && !code.contains("<html", ignoreCase = true))
         "<!doctype html><html><head><meta name=viewport content='width=device-width'><style>body{margin:0}svg{max-width:100%;height:auto}</style></head><body>$code</body></html>"

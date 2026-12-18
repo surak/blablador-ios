@@ -3,7 +3,7 @@
      user's data files: it may load Pyodide and packages from PyPI, and reach nothing else. What the app loads itself is checked
      against the hashes below; Pyodide checks its own packages against its lock file. To update Pyodide, change the version
      everywhere in this file and recompute: openssl dgst -sha384 -binary FILE | base64. -->
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-%NONCE%' 'strict-dynamic' 'unsafe-eval'; style-src 'unsafe-inline'; img-src data: blob:; connect-src https://cdn.jsdelivr.net/pyodide/v0.29.0/full/ https://pypi.org https://files.pythonhosted.org; base-uri 'none'; form-action 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-%NONCE%' 'unsafe-eval' https://cdn.jsdelivr.net/pyodide/v0.29.0/full/; style-src 'unsafe-inline'; img-src data: blob:; connect-src https://cdn.jsdelivr.net/pyodide/v0.29.0/full/ https://pypi.org https://files.pythonhosted.org; base-uri 'none'; form-action 'none'">
 <meta http-equiv="x-dns-prefetch-control" content="off">
 <script nonce="%NONCE%">
 const pyodideURL = 'https://cdn.jsdelivr.net/pyodide/v0.29.0/full/';

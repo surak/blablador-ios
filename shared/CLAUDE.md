@@ -20,3 +20,8 @@
   from the repository root with the sibling frontend available. Review both generated outputs together,
   [Swift](../Blablador/Blablador/DecisionExamples.swift) and
   [Android](../android/app/src/main/assets/decision-examples.json). Do not hand-edit them.
+- [web/](web) holds the page and libraries both apps use for previews and Python. The six `*.min.*` files and
+  `LICENSES.txt` come from [web-assets.py](../scripts/web-assets.py), which pins each npm package's SHA-512; CI runs
+  it with `--verify`. Never edit them by hand: change the version and hash there and run it. A preview must reach
+  no network. [python-head.html](web/python-head.html) pins Pyodide's version, its file hashes and the Office
+  wheels, and allows scripts only from Pyodide's folder: no `'strict-dynamic'`.

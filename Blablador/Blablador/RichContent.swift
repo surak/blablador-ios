@@ -55,7 +55,56 @@ struct WebBlock: View {
         let policy = asset("document.html")
         let nonce = UUID().uuidString
         return policy.isEmpty ? "" : policy.replacingOccurrences(of: "%NONCE%", with: nonce)
-            + content.replacingOccurrences(of: "<script(?=[\\s>/])", with: "<script nonce=\(nonce)", options: [.regularExpression, .caseInsensitive])
+            + ScriptTags.mark(content, nonce: nonce)
+    }
+}
+
+/// Marks the script elements of a page with a nonce: only real start tags, as a browser reads them, so "<script" in a
+/// comment, an attribute or the text of a script, style or textarea stays as it was. The same on Android.
+enum ScriptTags {
+    private static let raw: Set<String> = ["script", "style", "textarea", "title", "xmp", "iframe", "noembed", "noframes", "noscript"]
+
+    static func mark(_ html: String, nonce: String) -> String {
+        let s = Array(html.unicodeScalars)
+        var out = String.UnicodeScalarView()
+        var i = 0
+        func starts(_ text: String, at at: Int) -> Bool {
+            let t = Array(text.unicodeScalars)
+            guard at + t.count <= s.count else { return false }
+            return (0..<t.count).allSatisfy { String(s[at + $0]).lowercased() == String(t[$0]) }
+        }
+        func find(_ text: String, from: Int) -> Int? {
+            var j = from
+            while j < s.count { if starts(text, at: j) { return j }; j += 1 }
+            return nil
+        }
+        while i < s.count {
+            if starts("<!--", at: i) {
+                let end = find("-->", from: i + 4).map { $0 + 3 } ?? s.count
+                out.append(contentsOf: s[i..<end]); i = end; continue
+            }
+            guard s[i] == "<", i + 1 < s.count, CharacterSet.letters.contains(s[i + 1]) else { out.append(s[i]); i += 1; continue }
+            var j = i + 1
+            while j < s.count, CharacterSet.alphanumerics.contains(s[j]) || s[j] == "-" { j += 1 }
+            let name = String(String.UnicodeScalarView(s[(i + 1)..<j])).lowercased()
+            // The end of the tag, past quoted attribute values.
+            var k = j
+            var quote: Unicode.Scalar?
+            while k < s.count {
+                if let q = quote { if s[k] == q { quote = nil } } else if s[k] == "\"" || s[k] == "'" { quote = s[k] } else if s[k] == ">" { break }
+                k += 1
+            }
+            let end = min(k + 1, s.count)
+            out.append(contentsOf: s[i..<j])
+            if name == "script" { out.append(contentsOf: " nonce=\"\(nonce)\"".unicodeScalars) }
+            out.append(contentsOf: s[j..<end])
+            i = end
+            if raw.contains(name) {
+                let close = find("</" + name, from: i) ?? s.count
+                out.append(contentsOf: s[i..<close]); i = close
+            }
+        }
+        return String(out)
     }
 }
 

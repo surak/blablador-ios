@@ -1,12 +1,13 @@
 #!/usr/bin/env python3
 """Puts the libraries the apps' previews use into shared/web, from npm packages of the versions below.
 
-    scripts/web-assets.py
+    scripts/web-assets.py            write the files
+    scripts/web-assets.py --verify   check that the files in shared/web are exactly what this would write (CI runs it)
 
 Each package is checked against the SHA-512 npm lists for it, recorded here. To update one, change its version, run
 this, and put the hash it prints in place of the old one after checking it against npm. Nothing in a package is run.
 """
-import base64, hashlib, io, pathlib, re, tarfile, urllib.request
+import base64, hashlib, io, pathlib, re, sys, tarfile, urllib.request
 
 PACKAGES = {
     "katex": ("0.16.47", "Eeo8Ys1doU1z+x8AZsPpQu+p/QcZBI5PeOo7QGQdy2x2m0MU/hYagBbGOmXwr5KVbEfVuWv9LpnQWeehogurjg=="),
@@ -15,6 +16,8 @@ PACKAGES = {
     "dompurify": ("3.5.1", "9fRTM0QJhaSDzR2y4Ym59AW3J3wvNIsQrFQmDilCsExEA/Daks2t5UXh75tE38PB7v8S2/3+JP1UT89Zo9YvEg=="),
 }
 OUT = pathlib.Path(__file__).resolve().parent.parent / "shared" / "web"
+VERIFY = sys.argv[1:] == ["--verify"]
+differ = []
 
 
 def package(name):
@@ -33,7 +36,11 @@ def write(name, data):
     # They are placed inside the page, where this would end the script.
     if b"</script" in data.lower():
         raise SystemExit(f"{name} contains </script")
-    (OUT / name).write_bytes(data)
+    if VERIFY:
+        if not (OUT / name).is_file() or (OUT / name).read_bytes() != data:
+            differ.append(name)
+    else:
+        (OUT / name).write_bytes(data)
 
 
 katex, marked, mermaid, purify = (package(n) for n in ("katex", "marked", "mermaid", "dompurify"))
@@ -54,4 +61,8 @@ css = re.sub(r'src:url\(fonts/([\w-]+)\.woff2\) format\("woff2"\)[^;}]*', font, 
 assert "url(fonts/" not in css
 write("katex.min.css", css.encode())
 licences = [("KaTeX", katex("LICENSE")), ("marked", marked("LICENSE.md")), ("Mermaid", mermaid("LICENSE")), ("DOMPurify", purify("LICENSE"))]
-(OUT / "LICENSES.txt").write_text("\n\n".join(f"===== {name} =====\n\n{text.decode().strip()}" for name, text in licences) + "\n")
+write("LICENSES.txt", ("\n\n".join(f"===== {name} =====\n\n{text.decode().strip()}" for name, text in licences) + "\n").encode())
+if differ:
+    raise SystemExit("not as npm publishes them: " + ", ".join(differ) + " (run scripts/web-assets.py)")
+if VERIFY:
+    print("shared/web: the libraries are as npm publishes them")

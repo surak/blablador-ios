@@ -18,7 +18,11 @@ relative to the configured base URL. [Swift](../../Blablador/Blablador/Blablador
 
 The web view downloads Pyodide and installs document libraries on demand. Both apps start their page with
 [python-head.html](../../shared/web/python-head.html): it pins the Pyodide version and the hashes of its core
-files and of the document libraries, and allows no host but Pyodide's and PyPI's. Change the version there, and
+files and of the document libraries, and allows no host but Pyodide's and PyPI's. Scripts may come only from
+Pyodide's own folder, never by `'strict-dynamic'`: code the model wrote could otherwise add a script from anywhere
+on the same CDN ([PythonScriptTests](../../Tests/BlabladorTests/NetworkTests.swift) checks this). On Android,
+Python runs only where the WebView supports document-start scripts and proxy control, and its hosts pass the
+app-wide proxy only while a run lasts. Change the version there, and
 in the Android and Apple web view allowlists if a host changes. When upgrading, test a dashed Matplotlib line, which hung older WebKit
 combinations. Keep the 600-second Swift timeout and cancellation independent of the running code. A busy
 WebContent process can outlive a page cancellation. Keep the timer and the run racing for one continuation so
@@ -106,7 +110,10 @@ The outer HTTP response does not always contain a finished chat message.
 Maths, Markdown, Mermaid and the HTML and SVG the model writes are drawn by
 [RichContent.swift](../../Blablador/Blablador/RichContent.swift) and
 [RichContent.kt](../../android/app/src/main/java/de/fz_juelich/blablador/ui/RichContent.kt) from the same page and
-libraries in [shared/web](../../shared/web), which [web-assets.py](../../scripts/web-assets.py) fetches and checks.
+libraries in [shared/web](../../shared/web), which [web-assets.py](../../scripts/web-assets.py) fetches and checks;
+the lint job runs `web-assets.py --verify`, so the six libraries are byte for byte npm's. A document's scripts are
+marked by a small HTML scanner (`ScriptTags` on Apple, `markScripts` on Android), so `<script` in text, comments or
+attributes stays as written.
 The model writes what is shown, so a preview must reach no network. A policy in the page allows only scripts the
 app marked, the web view blocks every load (a content rule list on Apple, `blockNetworkLoads` and a refusing
 `shouldInterceptRequest` on Android), early connections go to a proxy that isn't there, WebRTC is removed in every
