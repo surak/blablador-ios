@@ -3734,7 +3734,8 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
             // Cleared and drawn again in one synchronized update, so terminals that support it (Ghostty, kitty, WezTerm,
             // recent VTE) never show the empty screen in between.
             let full = s.repaint || repainted.elapsed() > REPAINT_EVERY;
-            let animating = s.busy || s.items.iter().any(|i| !i.done);
+            // Voice mode's meter and state change with the room, not with keys: it is drawn every tick while on.
+            let animating = s.busy || s.voice.is_some() || s.items.iter().any(|i| !i.done);
             // The logo blinks even while nothing else on the screen changes.
             let blink = blinking(tick);
             let drawing = full || s.dirty || blink != was_blinking || (animating && tick != last_tick);
