@@ -21,6 +21,8 @@ pub struct OpenAi {
     /// so the wasted round-trip happens once rather than on every request, and so the pages can say the
     /// effort is being ignored instead of showing a level that never leaves the machine.
     no_effort: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Models that refused a request with pictures and took it without: they get notes in place of pictures.
+    blind: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The endpoint's model list and when it was read, kept a minute: the context window and the real model behind an
     /// alias both come from it, and both are asked for at the start and at every /model.
     listing: std::sync::Mutex<Option<(std::time::Instant, Value)>>,
@@ -49,7 +51,7 @@ impl OpenAi {
             return Err(format!("{endpoint} is not an http(s) address"));
         }
         let agent = crate::http::agent(Duration::from_secs(20), Some(SILENCE));
-        Ok(OpenAi { endpoint, key, agent, no_effort: Default::default(), listing: Default::default() })
+        Ok(OpenAi { endpoint, key, agent, no_effort: Default::default(), blind: Default::default(), listing: Default::default() })
     }
 
     /// The same, giving up after `silence` without a byte instead of `SILENCE` (the tests' short wait).
@@ -112,12 +114,48 @@ impl OpenAi {
 }
 
 /// The OpenAI wire form of the history.
+#[cfg(test)]
 pub fn wire_messages(system: &str, messages: &[Message]) -> Vec<Value> {
+    wire(system, messages, true)
+}
+
+/// Says where a picture was, for a model that can't see: what it would have been shown.
+const UNSEEN: &str = "[A picture was here, but this model can't see pictures: use look_at_image to ask about it.]";
+
+/// The messages as the endpoint takes them. With `see`, pictures go as image parts; a tool's go in a user message
+/// right after the tool results, since a tool message carries only text. Without, each becomes a note.
+fn wire(system: &str, messages: &[Message], see: bool) -> Vec<Value> {
     let mut out = Vec::with_capacity(messages.len() + 1);
     if !system.is_empty() {
         out.push(json!({"role": "system", "content": system}));
     }
-    for m in messages {
+    let parts = |text: &str, images: &[String]| -> Value {
+        let mut parts = vec![json!({"type": "text", "text": text})];
+        parts.extend(images.iter().map(|url| json!({"type": "image_url", "image_url": {"url": url}})));
+        Value::from(parts)
+    };
+    let mut pending: Vec<String> = Vec::new();
+    for (n, m) in messages.iter().enumerate() {
+        let text = if !see && !m.images.is_empty() { format!("{}\n{UNSEEN}", m.content).trim().to_string() } else { m.content.clone() };
+        match m.role.as_str() {
+            "tool" => {
+                out.push(json!({"role": "tool", "tool_call_id": m.tool_call_id, "content": text}));
+                if see {
+                    pending.extend(m.images.iter().cloned());
+                }
+                if !pending.is_empty() && messages.get(n + 1).is_none_or(|next| next.role != "tool") {
+                    out.push(json!({"role": "user", "content": parts("The picture from the tool result above.", &pending)}));
+                    pending.clear();
+                }
+                continue;
+            }
+            "user" if see && !m.images.is_empty() => {
+                out.push(json!({"role": "user", "content": parts(&text, &m.images)}));
+                continue;
+            }
+            _ => {}
+        }
+        let m = &Message { content: text, ..m.clone() };
         match m.role.as_str() {
             "assistant" => {
                 let mut v = json!({"role": "assistant", "content": if m.content.is_empty() && !m.tool_calls.is_empty() { Value::Null } else { Value::from(m.content.clone()) }});
@@ -130,7 +168,6 @@ pub fn wire_messages(system: &str, messages: &[Message]) -> Vec<Value> {
                 }
                 out.push(v);
             }
-            "tool" => out.push(json!({"role": "tool", "tool_call_id": m.tool_call_id, "content": m.content})),
             _ => out.push(json!({"role": m.role, "content": m.content})),
         }
     }
@@ -211,7 +248,7 @@ impl StreamState {
             }
         }
         Reply {
-            message: Message { role: "assistant".into(), content: self.content, tool_calls: self.calls, tool_call_id: None, reasoning: self.reasoning },
+            message: Message { role: "assistant".into(), content: self.content, tool_calls: self.calls, tool_call_id: None, reasoning: self.reasoning, images: Vec::new() },
             usage: self.usage,
             finish: self.finish,
         }
@@ -228,9 +265,11 @@ impl Provider for OpenAi {
     }
 
     fn stream(&self, request: &Request, on: &mut dyn FnMut(Delta), cancel: &AtomicBool) -> Result<Reply, String> {
+        let pictures = request.messages.iter().any(|m| !m.images.is_empty());
+        let see = !self.blind.lock().unwrap().contains(request.model);
         let mut body = json!({
             "model": request.model,
-            "messages": wire_messages(request.system, request.messages),
+            "messages": wire(request.system, request.messages, see),
             "stream": true,
             "stream_options": {"include_usage": true},
         });
@@ -244,8 +283,20 @@ impl Provider for OpenAi {
                 b.extend(extra);
             }
         }
+        // A model that can't see refuses pictures: ask again with a note in their place, and remember.
+        let first = match self.post("chat/completions", &body) {
+            Err(e) if pictures && see && (e.starts_with("HTTP 400") || e.starts_with("HTTP 422")) => {
+                body["messages"] = Value::from(wire(request.system, request.messages, false));
+                let again = self.post("chat/completions", &body);
+                if again.is_ok() {
+                    self.blind.lock().unwrap().insert(request.model.to_string());
+                }
+                again
+            }
+            other => other,
+        };
         // Servers that don't know an optional field answer 400; ask again without them.
-        let response = match self.post("chat/completions", &body) {
+        let response = match first {
             Err(e) if e.starts_with("HTTP 400") || e.starts_with("HTTP 422") => {
                 let had_effort = body.as_object().is_some_and(|b| b.contains_key("reasoning_effort"));
                 if let Some(b) = body.as_object_mut() {
@@ -367,6 +418,29 @@ impl Plugin for OpenAiPlugin {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_tools_picture_follows_the_tool_results_and_a_blind_model_gets_a_note() {
+        let mut called = Message::assistant_text("");
+        called.tool_calls = vec![ToolCall { id: "1".into(), name: "read".into(), arguments: "{}".into() }, ToolCall { id: "2".into(), name: "read".into(), arguments: "{}".into() }];
+        let mut seen = Message::tool("1", "Read the picture a.png");
+        seen.images = vec!["data:image/png;base64,AAAA".into()];
+        let mut asked = Message::user("and this?");
+        asked.images = vec!["data:image/jpeg;base64,BBBB".into()];
+        let messages = vec![called, seen, Message::tool("2", "text"), asked];
+        let w = wire("", &messages, true);
+        let roles: Vec<&str> = w.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        // Nothing comes between the tool results; the picture follows them.
+        assert_eq!(roles, ["assistant", "tool", "tool", "user", "user"]);
+        assert_eq!(w[3]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        assert_eq!(w[4]["content"][0]["text"], "and this?");
+        assert_eq!(w[4]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,BBBB");
+        let blind = wire("", &messages, false);
+        assert_eq!(blind.len(), 4);
+        assert!(blind[1]["content"].as_str().unwrap().contains("look_at_image"));
+        assert!(blind[3]["content"].as_str().unwrap().starts_with("and this?"));
+        assert!(!serde_json::to_string(&blind).unwrap().contains("base64"));
+    }
+
     use super::*;
 
     #[test]

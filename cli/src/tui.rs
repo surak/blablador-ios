@@ -1234,7 +1234,7 @@ impl Ui for Screen {
                 Some(item) => {
                     // A plan is always shown in full.
                     item.open = name == "update_plan";
-                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error });
+                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new() });
                     item.done = true;
                     item.took = item.started.elapsed();
                     item.cache = None;
@@ -1245,7 +1245,7 @@ impl Ui for Screen {
                 None => {
                     let mut item = Item::new(Kind::Tool, name);
                     s.verb = next_verb(&mut s.last_verb);
-                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error });
+                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new() });
                     s.push(item);
                 }
             }

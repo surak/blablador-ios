@@ -706,6 +706,7 @@ impl Agent {
         }
 
         for (call, output) in calls.iter().zip(outputs) {
+            let images = output.as_ref().map(|o| o.images.clone()).unwrap_or_default();
             let mut content = match output {
                 Some(o) if o.is_error && !o.content.starts_with("Error") => format!("Error: {}", o.content),
                 Some(o) => o.content,
@@ -716,7 +717,9 @@ impl Agent {
             if *seen >= REPEAT_NOTE_AT {
                 content.push_str(&repeat_note(*seen));
             }
-            self.session.push(Message::tool(&call.id, content));
+            let mut message = Message::tool(&call.id, content);
+            message.images = images;
+            self.session.push(message);
         }
     }
 }

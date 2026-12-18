@@ -17,7 +17,7 @@ const IMAGE_MODEL: &str = blablador_models::IMAGE_MODELS[0];
 const MAX_INPUT: u64 = 25_000_000;
 
 const GUIDE: &str = "Blablador's models and what to use them for (call the tools; never install OCR, image or speech software or write your own):\n\
-- Pictures (photos, screenshots, diagrams, charts, scans): look_at_image, which sends the file to a vision model with your question. Use it whenever you need to see or describe an image.\n\
+- Pictures (photos, screenshots, diagrams, charts, scans): read the file, and you see the picture yourself and keep it for later questions. look_at_image instead asks a separate vision model one question and gives you only its words: use it when you can't see pictures.\n\
 - The exact text of a scanned page or photo of a document: ocr_image (alias-ocr, LightOnOCR). Only when the user wants the text itself transcribed; for anything else use look_at_image.\n\
 - Making a picture: generate_image (alias-flux2, FLUX.2).\n\
 - Speech in an audio or video file to text: transcribe_audio (Whisper large-v3).\n\

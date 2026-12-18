@@ -25,7 +25,13 @@ pub struct Message {
     /// The model's thinking: kept in the log, never sent back.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
+    /// Pictures that go with it, as data URLs: the model itself sees them, in this turn and every later one.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<String>,
 }
+
+/// What one picture counts for in [Message::size].
+pub const IMAGE_SIZE: usize = 6000;
 
 impl Message {
     pub fn user(text: impl Into<String>) -> Message {
@@ -42,7 +48,8 @@ impl Message {
 
     /// Size in characters, for deciding when to compact.
     pub fn size(&self) -> usize {
-        self.content.len() + self.tool_calls.iter().map(|c| c.name.len() + c.arguments.len()).sum::<usize>()
+        // A picture costs the model about a thousand or two tokens, whatever its size in bytes.
+        self.content.len() + self.tool_calls.iter().map(|c| c.name.len() + c.arguments.len()).sum::<usize>() + self.images.len() * IMAGE_SIZE
     }
 }
 
