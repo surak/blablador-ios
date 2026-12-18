@@ -298,9 +298,15 @@ impl Voice {
         if let Some(tx) = &self.sentences {
             // Counted only once the speaker has it: with no loudspeaker its thread is gone, and a count nobody
             // takes back would leave bla "speaking" for the rest of voice mode.
-            self.shared.lock().unwrap_or_else(|e| e.into_inner()).pending += 1;
+            // Counted and queued under one lock, which drain also holds while it empties the queue: a sentence
+            // can't slip in between, either counted and thrown away or queued after the hush.
+            let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            // An answer the user stopped stays unsaid (feed checked too, but not under this lock).
+            if s.silenced {
+                return;
+            }
+            s.pending += 1;
             if tx.send(sentence).is_err() {
-                let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
                 s.pending = s.pending.saturating_sub(1);
             }
         }
@@ -817,6 +823,9 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
         text = rest;
         heard = words(&text);
     }
+    // Whisper judged the language over the whole turn, our echo included: for an overlapped turn the user's part
+    // alone says it (or says nothing, and the conversation's stands).
+    let heard_in = if overlapped { language_of(&text).map(str::to_string) } else { heard_in };
     let (language, again) = settle_language(ours.as_deref(), heard_in.as_deref(), heard.len());
     if again {
         if let Ok((t, _)) = api.transcribe_detect(&wav, language.as_deref()) {
@@ -1180,9 +1189,10 @@ fn drain(shared: &Arc<Mutex<Shared>>, queue: &Receiver<String>, play: &Arc<Mutex
     s.reply_language = None;
     s.quiet_until = Instant::now() + AFTER_SPEAKING;
     s.mode = Mode::Listening;
+    // Emptied under the lock that send counts and queues under.
+    while queue.try_recv().is_ok() {}
     drop(s);
     play.lock().unwrap_or_else(|e| e.into_inner()).clear();
-    while queue.try_recv().is_ok() {}
     true
 }
 
