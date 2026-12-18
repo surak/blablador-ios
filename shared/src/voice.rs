@@ -172,7 +172,8 @@ pub fn language_of(text: &str) -> Option<&'static str> {
     let mut scores: Vec<(&str, usize)> = SMALL.iter().map(|(l, small)| (*l, words.iter().filter(|w| small.contains(&w.as_str())).count())).collect();
     scores.sort_by(|a, b| b.1.cmp(&a.1));
     let (best, second) = (scores[0], scores[1]);
-    (best.1 >= 2 && best.1 > second.1).then_some(best.0)
+    // One small word is enough when no other language claims as many: "What's happening in Estonia now?" is English.
+    (best.1 >= 1 && best.1 > second.1).then_some(best.0)
 }
 
 /// The tool the model is given in voice mode to end it.
@@ -216,6 +217,9 @@ mod tests {
         assert_eq!(language_of("Der Zug fährt heute nicht, aber morgen ist es wieder möglich."), Some("de"));
         assert_eq!(language_of("Жаир Болсонару отбывает наказание."), Some("ru"));
         assert_eq!(language_of("Jair Bolsonaro."), None, "a name says nothing");
+        assert_eq!(language_of("What's happening in Estonia now?"), Some("en"));
+        assert_eq!(language_of("A few things stand out today."), None, "no small word: the question's language is used");
+        assert_eq!(language_of("Is Bolsonaro alive?"), None, "\"is\" is Dutch too");
     }
 
     #[test]

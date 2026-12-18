@@ -116,7 +116,10 @@ struct Shared {
     local_voice: Option<(Option<String>, Option<String>)>,
     /// The language of the answer being read, from its own words: the voice follows what it reads, not what Whisper
     /// guessed the user spoke. None until the answer's first sentence says.
-    reply_language: Option<String>,
+    reply_language: Option<Option<String>>,
+    /// The language of the user's last question, from its words: the answer's language when its first sentence
+    /// doesn't say.
+    question_language: Option<String>,
     /// Drama 3's first sentence, as the reference for the rest: (WAV as base64, its text).
     reference: Option<(String, String)>,
 }
@@ -151,6 +154,7 @@ impl Shared {
             engine,
             local_voice: None,
             reply_language: None,
+            question_language: None,
             reference: None,
         }
     }
@@ -772,6 +776,7 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
     }
     drop(s);
     log(&format!("-> sent again={again} text={text:?}"));
+    shared.lock().unwrap_or_else(|e| e.into_inner()).question_language = language_of(&text).map(str::to_string);
     // No sound: the question appears in the chat at once, and a chime on every turn was heard as constant beeping.
     let _ = sink.send(Some(text));
 }
@@ -909,11 +914,14 @@ fn speak(shared: Arc<Mutex<Shared>>, api: Api, voice: Option<String>, queue: Rec
 fn synthesize(shared: &Arc<Mutex<Shared>>, api: &Api, voice: Option<&str>, sentence: &str) -> Result<(Vec<f32>, u32), String> {
     let (engine, language, cached, reference) = {
         let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-        // One voice for the whole answer: the language of its first sentence that says which it is.
+        // One voice for the whole answer, settled on its first sentence: that sentence's language, else the question's,
+        // else the conversation's. Never changed halfway ("A few things stand out today." says no language, and the
+        // next sentence switched to another voice).
         if s.reply_language.is_none() {
-            s.reply_language = language_of(sentence).map(str::to_string);
+            let settled = language_of(sentence).map(str::to_string).or_else(|| s.question_language.clone()).or_else(|| s.language.clone());
+            s.reply_language = Some(settled);
         }
-        let language = s.reply_language.clone().or_else(|| s.language.clone());
+        let language = s.reply_language.clone().flatten();
         (s.engine, language, s.local_voice.clone(), s.reference.clone())
     };
     if engine == Engine::Local {
