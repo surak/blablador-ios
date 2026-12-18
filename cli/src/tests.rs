@@ -989,3 +989,46 @@ fn a_chat_begun_with_a_command_is_named_by_it() {
     assert_eq!(agent.session.title(), "/swarm fix the parser");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_models_answer_becomes_a_one_line_title() {
+    assert_eq!(crate::clean_title("\"Fixing the egui renderer\"\n").as_deref(), Some("Fixing the egui renderer"));
+    assert_eq!(crate::clean_title("<think>hmm</think>\n\n**Christmas tree picture**").as_deref(), Some("Christmas tree picture"));
+    assert_eq!(crate::clean_title("  \n\"\"\n"), None);
+}
+
+#[test]
+fn a_new_chat_is_named_on_the_side() {
+    // A fake endpoint that answers every request with a title.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let seen = asked.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        if let Ok((mut socket, _)) = listener.accept() {
+            let mut got = Vec::new();
+            let mut buf = [0u8; 65536];
+            loop {
+                let n = socket.read(&mut buf).unwrap_or(0);
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got).to_string();
+                let Some(end) = text.find("\r\n\r\n") else { if n == 0 { break } else { continue } };
+                let length = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                if got.len() >= end + 4 + length || n == 0 {
+                    break;
+                }
+            }
+            *seen.lock().unwrap() = String::from_utf8_lossy(&got).to_string();
+            let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"\\\"Egui paint callbacks\\\"\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+        }
+    });
+    let provider: std::sync::Arc<dyn crate::llm::Provider> = std::sync::Arc::new(crate::plugins::openai::OpenAi::new(&address, "k".into(), false).unwrap());
+    let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let on_screen = shown.clone();
+    let rx = crate::name_chat(provider, "alias-fast".into(), "How do paint callbacks work in egui-wgpu?".into(), move |t| *on_screen.lock().unwrap() = t.to_string());
+    assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), "Egui paint callbacks");
+    assert_eq!(*shown.lock().unwrap(), "Egui paint callbacks");
+    let request = asked.lock().unwrap().clone();
+    assert!(request.contains("\"model\":\"alias-fast\""), "{request}");
+}

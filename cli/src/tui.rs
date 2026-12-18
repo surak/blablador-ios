@@ -891,6 +891,22 @@ impl Screen {
     /// The title bar is where a person looks to tell one window from another, and with several bla terminals
     /// open they are otherwise indistinguishable. Set again after /rename and /resume, because that is
     /// exactly when which conversation you are in has just changed.
+    /// For another thread: sets the session's name as [Screen::set_session] does.
+    pub fn namer(&self) -> impl Fn(&str) + Send + 'static {
+        let state = self.state.clone();
+        move |name: &str| {
+            {
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                s.info.name = crate::util::clip(name.trim(), 60).to_string();
+                s.dirty = true;
+            }
+            let clean: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+            let mut out = std::io::stdout();
+            let _ = write!(out, "\x1b]2;{clean} — bla\x07");
+            let _ = out.flush();
+        }
+    }
+
     pub fn set_session(&self, name: &str) {
         self.with(|s| s.info.name = crate::util::clip(name.trim(), 60).to_string());
         // OSC 2. Terminals that do not know it ignore it; the string is cleaned first so a conversation

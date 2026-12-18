@@ -967,6 +967,48 @@ fn name_by_command(agent: &mut Agent, name: &str, args: &str) {
 
 /// What the input box's top edge calls this conversation: its name, or nothing while it has none — a session id says
 /// nothing anyone would recognise.
+/// The fast model's title, kept with the session once it has come and the session is saved, unless the user named
+/// the chat meanwhile.
+fn keep_title(agent: &mut Agent, pending: &mut Option<std::sync::mpsc::Receiver<String>>) {
+    let Some(rx) = pending else { return };
+    match rx.try_recv() {
+        Ok(title) => {
+            *pending = None;
+            let first = agent.session.messages.iter().find(|m| m.role == "user").and_then(|m| crate::session::first_line(&m.content));
+            if first.is_some_and(|f| agent.session.title() == f) {
+                let _ = agent.session.rename(&title);
+            }
+        }
+        Err(std::sync::mpsc::TryRecvError::Disconnected) => *pending = None,
+        Err(std::sync::mpsc::TryRecvError::Empty) => {}
+    }
+}
+
+/// Asks `model` for a short title for a chat that starts with `first`, on its own thread; shows it with `show` and
+/// hands it back. Nothing comes back if the model fails or says nothing usable.
+fn name_chat(provider: std::sync::Arc<dyn crate::llm::Provider>, model: String, first: String, show: impl Fn(&str) + Send + 'static) -> std::sync::mpsc::Receiver<String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let system = "Write a title of at most six words for a chat that starts with this message. Answer with the title only, without quotes.";
+        let first: String = first.chars().take(2000).collect();
+        if let Ok(answer) = provider.complete(&model, system, &first) {
+            if let Some(title) = clean_title(&answer) {
+                show(&title);
+                let _ = tx.send(title);
+            }
+        }
+    });
+    rx
+}
+
+/// A model's answer as a one-line title: thinking, quotes and markup left out.
+fn clean_title(answer: &str) -> Option<String> {
+    let answer = answer.rsplit("</think>").next().unwrap_or(answer);
+    let line = answer.lines().map(str::trim).find(|l| !l.is_empty())?;
+    let title: String = line.trim_matches(|c: char| c == '"' || c == '\'' || c == '*' || c == '#' || c.is_whitespace()).chars().filter(|c| !c.is_control()).take(60).collect();
+    (!title.trim().is_empty()).then(|| title.trim().to_string())
+}
+
 fn shown_title(agent: &Agent) -> String {
     let title = agent.session.title();
     if title == agent.session.id { String::new() } else { title }
@@ -1101,7 +1143,10 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
         wizard = Some(w);
         screen.say(&format!("{} is a decision model, not a chat model; the chat is on {}.\n\n{first}", decide::MODEL, agent.model));
     }
+    // A title being made by the fast model for a new chat.
+    let mut pending_title: Option<std::sync::mpsc::Receiver<String>> = None;
     loop {
+        keep_title(agent, &mut pending_title);
         busy.store(false, Ordering::Relaxed);
         screen.accept_empty(wizard.is_some());
         // What was typed on the command line (`bla audit PATH`) comes first, as if typed here.
@@ -1569,10 +1614,18 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
             if let Some(title) = crate::session::first_line(input) {
                 screen.set_session(&title);
             }
+            // And a real title from a fast model, on the side: there while the first answer is still being made.
+            let model = if settings.title_model.trim().is_empty() {
+                blablador_models::helper_model(&settings.endpoint, &agent.model).to_string()
+            } else {
+                settings.title_model.trim().to_string()
+            };
+            pending_title = Some(name_chat(agent.provider.clone(), model, input.to_string(), screen.namer()));
         }
         if let Err(e) = agent.turn(input, &mut screen) {
             screen.error(&e);
         }
+        keep_title(agent, &mut pending_title);
         // A new chat is named by its first message, so the box's top edge says so from here on.
         screen.set_session(&shown_title(agent));
         // The same history as the app: this chat shows up there, and stays up to date.

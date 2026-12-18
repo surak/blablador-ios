@@ -56,7 +56,7 @@ The [command map](../../docs/commands.md) shows which spellings work in graphica
 | To… | Use |
 | --- | --- |
 | Start fresh or return to a conversation | `/new`, `/resume` (a picker, or `/resume ID`); `bla sessions` prints the list for scripts, `bla sessions --delete ID…` or `--delete-all` removes saved sessions |
-| Name the session | `/rename NAME`, or `/rename --reset` for the automatic title |
+| Name the session | A new chat is named from its first message by a fast model (`titleModel`, `alias-fast` on Blablador), shown on the input box at once. `/rename NAME` names it yourself, `/rename --reset` goes back to the first message |
 | Go back and try another way | `/tree` shows every branch of the session, the current one first. ↑/↓ move, ←/→ page, Ctrl+←/→ (or Alt+←/→, Option+←/→ on a Mac) step through your messages and branch starts and fold a branch, Enter carries on from the chosen point (a message of yours comes back into the message box to edit and send as a new branch), Ctrl+X copies, Shift+L labels a point, Shift+T shows when, typing searches, Ctrl+D/T/U/L/A filter (default, no tools, your messages, labelled, everything) and Ctrl+O cycles them. Nothing is deleted: every branch stays in the session's log |
 | See where the session stands | `/status` (session ID, agent ID, model, context and permissions, and on Blablador's own endpoint the account's group, such as internal or external, which sets each model's requests a minute), `/context` (how full the window is) |
 | See or change settings | `/config` — each setting and which file it came from; `/autocompact` opens the window size directly |
