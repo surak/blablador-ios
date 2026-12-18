@@ -209,7 +209,8 @@ pub fn fit(buffer: &mut Buffer, pictures: &[ratatui::layout::Rect]) {
 fn to_256(buffer: &mut Buffer, pictures: &[ratatui::layout::Rect]) {
     let area = buffer.area;
     for (i, cell) in buffer.content.iter_mut().enumerate() {
-        let at = ratatui::layout::Position { x: area.x + (i as u16 % area.width.max(1)), y: area.y + (i as u16 / area.width.max(1)) };
+        let width = area.width.max(1) as usize;
+        let at = ratatui::layout::Position { x: area.x + (i % width) as u16, y: area.y + (i / width) as u16 };
         if pictures.iter().any(|r| r.contains(at)) {
             continue;
         }
@@ -293,5 +294,11 @@ mod tests {
         b.content[0].bg = Color::Rgb(0xf2, 0xb1, 0x34);
         to_256(&mut b, &[]);
         assert_eq!(b.content[0].bg, Color::Indexed(215));
+        // A screen of more than 65,536 cells: positions past that still match.
+        let mut b = Buffer::empty(ratatui::layout::Rect::new(0, 0, 480, 180));
+        let last = b.content.len() - 1;
+        b.content[last].fg = Color::Rgb(1, 2, 3);
+        to_256(&mut b, &[ratatui::layout::Rect::new(479, 179, 1, 1)]);
+        assert_eq!(b.content[last].fg, Color::Rgb(1, 2, 3));
     }
 }
