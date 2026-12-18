@@ -856,51 +856,54 @@ fn speak(shared: Arc<Mutex<Shared>>, api: Api, voice: Option<String>, queue: Rec
         }
     };
     let _ = stream.play();
-    while let Ok(sentence) = queue.recv() {
+    // The next sentence is made while the one before it plays, so there is no silence between them: the
+    // loudspeaker buffer is fed as sentences come, and bla stops "speaking" only once it has run dry with
+    // nothing more queued.
+    loop {
         if shared.lock().unwrap_or_else(|e| e.into_inner()).stop {
             break;
         }
-        if drain(&shared, &queue, &play) {
-            continue;
-        }
-        let audio = match synthesize(&shared, &api, voice.as_deref(), &sentence) {
-            Ok(a) => a,
-            Err(e) => {
-                shared.lock().unwrap_or_else(|e| e.into_inner()).trouble = Some(e);
-                continue;
+        match queue.recv_timeout(Duration::from_millis(30)) {
+            Ok(sentence) => {
+                if drain(&shared, &queue, &play) {
+                    continue;
+                }
+                let audio = match synthesize(&shared, &api, voice.as_deref(), &sentence) {
+                    Ok(a) => a,
+                    Err(e) => {
+                        shared.lock().unwrap_or_else(|e| e.into_inner()).trouble = Some(e);
+                        continue;
+                    }
+                };
+                if drain(&shared, &queue, &play) {
+                    continue;
+                }
+                {
+                    let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    s.speaking = true;
+                    s.mode = Mode::Speaking;
+                    s.remember(&sentence);
+                }
+                log(&format!("say start {:.1}s {sentence:?}", audio.0.len() as f32 / audio.1 as f32));
+                play.lock().unwrap_or_else(|e| e.into_inner()).extend(resample(&audio.0, audio.1, rate, channels));
             }
-        };
-        if drain(&shared, &queue, &play) {
-            continue;
-        }
-        {
-            let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-            s.speaking = true;
-            s.mode = Mode::Speaking;
-            s.remember(&sentence);
-        }
-        log(&format!("say start {:.1}s {sentence:?}", audio.0.len() as f32 / audio.1 as f32));
-        {
-            let mut buf = play.lock().unwrap_or_else(|e| e.into_inner());
-            buf.extend(resample(&audio.0, audio.1, rate, channels));
-        }
-        // Wait for the loudspeaker to catch up, but keep an eye on Esc.
-        loop {
-            let left = play.lock().unwrap_or_else(|e| e.into_inner()).len();
-            if left == 0 {
-                break;
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
+                // Esc or a stop word between sentences; otherwise, the end of what there was to say.
+                if drain(&shared, &queue, &play) {
+                    continue;
+                }
+                let empty = play.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+                let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                if s.speaking && empty {
+                    s.speaking = false;
+                    s.quiet_until = Instant::now() + AFTER_SPEAKING;
+                    s.mode = Mode::Listening;
+                    drop(s);
+                    log("say end");
+                }
             }
-            if drain(&shared, &queue, &play) {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(30));
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
         }
-        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-        s.speaking = false;
-        s.quiet_until = Instant::now() + AFTER_SPEAKING;
-        s.mode = Mode::Listening;
-        drop(s);
-        log("say end");
     }
     let _ = stream.pause();
 }
