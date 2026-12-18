@@ -1,8 +1,8 @@
 ; The Windows installer: Blablador-<version>-windows-setup.exe, built by .github/workflows/desktop.yml with Inno Setup.
 ; Installs for the user alone (no admin rights) in %LOCALAPPDATA%\Programs\Blablador, the folder docs/app.ps1 uses,
 ; with the app, bla, a Start menu entry and an uninstaller, and puts the folder on the user's PATH so `bla` works in
-; a new terminal. Running a newer setup over an older one updates it; the key and chats live elsewhere and stay. The app
-; asks for a key on its first start.
+; a new terminal. Running a newer setup over an older one updates it; the key and chats live elsewhere and stay. With
+; no key, the app opens Settings, where "Get a Blablador API key" signs in through the browser.
 ;
 ;   iscc /DVersion=3.12.3 /DSource=<folder with Blablador.exe and bla.exe> blablador.iss
 
@@ -64,8 +64,8 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 Filename: "{app}\Blablador.exe"; Description: "Start Blablador"; Flags: nowait postinstall
 
 [Code]
-// No key page: Blablador signs in on first start, from the Token Generator in the browser, and an update keeps the
-// key it has.
+// No key page: with no key the app opens Settings, where "Get a Blablador API key" signs in through the browser; an
+// update keeps the key it has.
 
 function NotOnPath(Dir: string): Boolean;
 var

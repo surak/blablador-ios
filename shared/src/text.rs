@@ -59,23 +59,40 @@ fn utf16(bytes: &[u8], big: bool) -> String {
     char::decode_utf16(units).map(|c| c.unwrap_or(char::REPLACEMENT_CHARACTER)).collect()
 }
 
-/// UTF-16 without a mark: text in Latin script has a NUL in every other byte. Some(true) for big-endian.
+/// UTF-16 without a mark: every NUL byte on one side of its pair, almost none on the other, and the whole decodes to
+/// text (no stray control characters or broken surrogate pairs). Text in Latin script has a NUL in nearly every pair;
+/// Cyrillic, Greek or CJK text has them at least in its spaces and line breaks. Some(true) for big-endian. A file with
+/// no space, line break or other ASCII at all has no NUL to go by and isn't recognised.
 fn unmarked_utf16(bytes: &[u8]) -> Option<bool> {
     let head = &bytes[..bytes.len().min(8000) & !1];
     if head.len() < 4 {
         return None;
     }
-    let pairs = head.len() / 2;
     let even = head.iter().step_by(2).filter(|&&b| b == 0).count();
     let odd = head.iter().skip(1).step_by(2).filter(|&&b| b == 0).count();
-    // Nearly every pair has its NUL on one side and almost none on the other.
-    if odd * 10 >= pairs * 7 && even * 20 <= pairs {
-        Some(false)
-    } else if even * 10 >= pairs * 7 && odd * 20 <= pairs {
-        Some(true)
+    let big = if odd > 0 && even * 20 <= odd {
+        false
+    } else if even > 0 && odd * 20 <= even {
+        true
     } else {
-        None
+        return None;
+    };
+    let units: Vec<u16> = head.chunks_exact(2).map(|p| if big { u16::from_be_bytes([p[0], p[1]]) } else { u16::from_le_bytes([p[0], p[1]]) }).collect();
+    let mut decoded = char::decode_utf16(units.iter().copied()).peekable();
+    let mut text = true;
+    while let Some(c) = decoded.next() {
+        match c {
+            Ok(c) if c.is_control() && !matches!(c, '\t' | '\n' | '\r' | '\x0c') => text = false,
+            Ok('\u{FFFE}' | '\u{FFFF}') => text = false,
+            // A pair cut by the 8000-byte limit is fine; one broken in the middle is not text.
+            Err(_) if decoded.peek().is_some() => text = false,
+            _ => {}
+        }
+        if !text {
+            return None;
+        }
     }
+    Some(big)
 }
 
 #[cfg(test)]
@@ -94,6 +111,9 @@ mod tests {
         let big = encode(text, Encoding::Utf16Be { bom: true });
         assert_eq!(decode(&big), Some((text.into(), Encoding::Utf16Be { bom: true })));
         assert_eq!(decode(&encode(text, Encoding::Utf16Be { bom: false })).unwrap().1, Encoding::Utf16Be { bom: false });
+        for other in ["Привет мир\n", "你好，世界\r\n", "Γειά σου κόσμε\n"] {
+            assert_eq!(decode(&le(other, false)), Some((other.into(), Encoding::Utf16Le { bom: false })), "{other}");
+        }
     }
 
     #[test]

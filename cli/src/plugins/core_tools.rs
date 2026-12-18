@@ -299,11 +299,18 @@ impl Tool for Edit {
             return ToolOutput::err(e);
         }
         // Written back in the file's own encoding: a UTF-16 file stays UTF-16, a byte order mark stays.
-        let (text, encoding) = match std::fs::read(&path).map(|b| blablador_models::text::decode(&b)) {
-            Ok(Some(found)) => found,
-            Ok(None) => return ToolOutput::err(format!("{given} is a binary file.")),
+        let bytes = match std::fs::read(&path) {
+            Ok(b) => b,
             Err(e) => return ToolOutput::err(format!("{given}: {e}")),
         };
+        let Some((text, encoding)) = blablador_models::text::decode(&bytes) else {
+            return ToolOutput::err(format!("{given} is a binary file."));
+        };
+        // Only a file that reads back to its own bytes: one in another encoding (Latin-1, Shift-JIS) would come back
+        // with every character it couldn't read replaced, on lines the edit never touched.
+        if blablador_models::text::encode(&text, encoding) != bytes {
+            return ToolOutput::err(format!("{given} isn't UTF-8 or UTF-16, so editing it here would damage it: convert it first, or change it with a command."));
+        }
         let changed = match apply_edits(&text, &edits) {
             Ok(t) => t,
             Err(e) => return ToolOutput::err(e),
