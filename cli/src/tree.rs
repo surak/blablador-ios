@@ -30,6 +30,8 @@ struct Item {
     tools_only: bool,
     /// What was written, for copying and for writing a user message again.
     full: String,
+    /// The same on one line.
+    full_line: String,
 }
 
 /// One drawn line.
@@ -111,15 +113,16 @@ impl View {
                         .collect();
                     let content = one_line(&m.content);
                     let tools_only = role == "assistant" && content.is_empty() && !calls.is_empty();
+                    let full_line = content.clone();
                     let text = match (content.is_empty(), calls.is_empty()) {
                         (true, true) if role == "assistant" => "(aborted)".to_string(),
                         (_, true) => content,
                         (true, false) => calls.join(" "),
                         (false, false) => format!("{content} {}", calls.join(" ")),
                     };
-                    Item { parent: n.parent, role, text, tools_only, full: m.content.clone() }
+                    Item { parent: n.parent, role, text, tools_only, full: m.content.clone(), full_line }
                 }
-                NodeKind::Replace(list) => Item { parent: n.parent, role: "compacted", text: format!("{} messages", list.len()), tools_only: false, full: String::new() },
+                NodeKind::Replace(list) => Item { parent: n.parent, role: "compacted", text: format!("{} messages", list.len()), tools_only: false, full: String::new(), full_line: String::new() },
             })
             .collect();
         let mut view = View {
@@ -180,11 +183,20 @@ impl View {
         }
     }
 
+    /// What a line shows: without tool calls in the views of what was said.
+    fn shown_text(&self, n: usize) -> &str {
+        let item = &self.items[n];
+        match self.filter {
+            Filter::NoTools | Filter::UserOnly if !item.full.is_empty() => &item.full_line,
+            _ => &item.text,
+        }
+    }
+
     fn matches(&self, n: usize) -> bool {
         if self.query.is_empty() {
             return true;
         }
-        let text = format!("{} {} {}", self.items[n].role, self.items[n].text, self.labels.get(&n).map(|l| l.0.as_str()).unwrap_or_default()).to_lowercase();
+        let text = format!("{} {} {}", self.items[n].role, self.shown_text(n), self.labels.get(&n).map(|l| l.0.as_str()).unwrap_or_default()).to_lowercase();
         self.query.to_lowercase().split_whitespace().all(|w| text.contains(w))
     }
 
@@ -249,7 +261,8 @@ impl View {
             if !searching || self.matches(node) {
                 rows.push(Row { node, prefix: shown_prefix, on_path: path.contains(&node), folded, branch_point: mark.is_some() || kids.len() > 1, has_children: !kids.is_empty() });
             }
-            if folded {
+            // Folding is for browsing: a search looks inside folded branches too.
+            if folded && !searching {
                 continue;
             }
             let fork = kids.len() > 1;
@@ -494,7 +507,7 @@ impl View {
             }
             spans.push(Span::styled(format!("{}: ", item.role), role_style));
             let used: usize = spans.iter().map(|s| s.content.chars().count()).sum();
-            spans.push(Span::styled(crate::util::clip(&item.text, width.saturating_sub(used + 1)).to_string(), text_style));
+            spans.push(Span::styled(crate::util::clip(self.shown_text(row.node), width.saturating_sub(used + 1)).to_string(), text_style));
             lines.push(Line::from(spans));
         }
         if rows.is_empty() {
@@ -539,7 +552,7 @@ mod tests {
     /// Pushes without a log file: these tests never write under the user's home.
     fn add(s: &mut Session, m: Message) {
         let parent = s.leaf;
-        s.nodes.push(crate::session::Node { parent, kind: NodeKind::Message(m) });
+        s.nodes.push(crate::session::Node { parent, key: s.nodes.len() as u64, kind: NodeKind::Message(m) });
         s.leaf = Some(s.nodes.len() - 1);
     }
 
@@ -601,6 +614,9 @@ mod tests {
         assert_eq!(view.past_results(1), 2);
         view.key(press(KeyCode::Char('t'), KeyModifiers::CONTROL));
         assert_eq!(roles(&view), vec!["user", "assistant"]);
+        // A reply that also called tools shows only what it said here.
+        view.items[3].text = "the logs are fine [bash: grep]".into();
+        assert_eq!(view.shown_text(3), "the logs are fine");
         view.key(press(KeyCode::Char('a'), KeyModifiers::CONTROL));
         assert_eq!(roles(&view), vec!["user", "assistant", "tool", "assistant"]);
         view.key(press(KeyCode::Char('u'), KeyModifiers::CONTROL));
@@ -645,6 +661,10 @@ mod tests {
         let rows = view.rows();
         assert!(rows.iter().any(|r| r.node == 3 && r.folded));
         assert!(!rows.iter().any(|r| r.node == 4));
+        // A search still finds what is folded away.
+        view.query = "b".into();
+        assert!(view.rows().iter().any(|r| r.node == 4));
+        view.query.clear();
         view.key(press(KeyCode::Right, KeyModifiers::CONTROL));
         assert!(view.rows().iter().any(|r| r.node == 4));
     }

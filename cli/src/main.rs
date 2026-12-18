@@ -1217,6 +1217,9 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                         agent.session.go_to(node);
                         screen.clear();
                         replay(&mut screen, agent);
+                        screen.set_session(&shown_title(agent));
+                        let (sent, got) = session_totals(&agent.session.id);
+                        screen.set_usage(sent, got);
                         let draft = chosen["draft"].as_str().unwrap_or_default();
                         screen.draft(draft);
                         screen.notice(if draft.is_empty() {

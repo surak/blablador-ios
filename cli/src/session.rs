@@ -39,9 +39,17 @@ pub struct Session {
     pub leaf: Option<usize>,
     /// Names given to nodes in the tree, with when they were given.
     pub labels: std::collections::HashMap<usize, (String, String)>,
+    /// The id each node has in the log, which `parent`, `leaf` and `label` lines refer to. A line that
+    /// could not be read takes no place, so a position here and an id there can differ.
+    keys: std::collections::HashMap<u64, usize>,
+    next_key: u64,
+    /// The node added last, which a line without `parent` follows.
+    last: Option<usize>,
 }
 
 pub struct Node {
+    /// Its id in the log.
+    pub key: u64,
     pub parent: Option<usize>,
     pub kind: NodeKind,
 }
@@ -60,14 +68,6 @@ pub struct Summary {
     pub modified: SystemTime,
 }
 
-/// An entry's parent: the one it names, or for a log from before the tree, the one before it.
-fn parent_of(entry: &Value, leaf: Option<usize>) -> Option<usize> {
-    match entry.get("parent") {
-        Some(Value::Null) => None,
-        Some(p) => p.as_u64().map(|n| n as usize).or(leaf),
-        None => leaf,
-    }
-}
 
 pub fn dir() -> PathBuf {
     util::bla_home().join("sessions")
@@ -175,6 +175,9 @@ impl Session {
             nodes: Vec::new(),
             leaf: None,
             labels: Default::default(),
+            keys: Default::default(),
+            next_key: 0,
+            last: None,
         }
     }
 
@@ -196,23 +199,29 @@ impl Session {
                 }
                 Some("message") => {
                     if let Ok(m) = serde_json::from_value(entry["message"].clone()) {
-                        session.add(parent_of(&entry, session.leaf), NodeKind::Message(m));
+                        let (key, parent) = session.placed(&entry);
+                        session.add(key, parent, NodeKind::Message(m));
                     }
                 }
                 Some("replace") => {
                     if let Ok(list) = serde_json::from_value(entry["messages"].clone()) {
-                        session.add(parent_of(&entry, session.leaf), NodeKind::Replace(list));
+                        let (key, parent) = session.placed(&entry);
+                        session.add(key, parent, NodeKind::Replace(list));
                     }
                 }
                 Some("leaf") => {
-                    let node = entry["node"].as_u64().map(|n| n as usize);
-                    if node.map_or(true, |n| n < session.nodes.len()) {
+                    // `null` starts over; a node this log never had is left alone rather than guessed at.
+                    let target = match &entry["node"] {
+                        Value::Null => Some(None),
+                        v => v.as_u64().and_then(|k| session.keys.get(&k).copied()).map(Some),
+                    };
+                    if let Some(node) = target {
                         session.leaf = node;
                         session.rebuild();
                     }
                 }
                 Some("label") => {
-                    if let Some(n) = entry["node"].as_u64().map(|n| n as usize) {
+                    if let Some(&n) = entry["node"].as_u64().and_then(|k| session.keys.get(&k)) {
                         match entry["label"].as_str() {
                             Some(l) if !l.trim().is_empty() => {
                                 session.labels.insert(n, (l.to_string(), entry["at"].as_str().unwrap_or_default().to_string()));
@@ -310,17 +319,21 @@ impl Session {
     }
 
     pub fn push(&mut self, message: Message) {
-        self.append(json!({"type": "message", "id": self.nodes.len(), "parent": self.leaf, "at": util::timestamp(), "message": message}));
-        self.add(self.leaf, NodeKind::Message(message));
+        let key = self.next_key;
+        self.append(json!({"type": "message", "id": key, "parent": self.key_of(self.leaf), "at": util::timestamp(), "message": message}));
+        self.add(key, self.leaf, NodeKind::Message(message));
     }
 
     /// Adds a node under `parent` and goes on from it. Following the current point is the usual case and
     /// only extends the conversation; anything else is a branch, and the path is worked out again.
-    fn add(&mut self, parent: Option<usize>, kind: NodeKind) {
+    fn add(&mut self, key: u64, parent: Option<usize>, kind: NodeKind) {
         let parent = parent.filter(|&p| p < self.nodes.len());
         let follows = parent == self.leaf;
         let id = self.nodes.len();
-        self.nodes.push(Node { parent, kind });
+        self.nodes.push(Node { key, parent, kind });
+        self.keys.insert(key, id);
+        self.next_key = self.next_key.max(key + 1);
+        self.last = Some(id);
         self.leaf = Some(id);
         match (&self.nodes[id].kind, follows) {
             (NodeKind::Message(m), true) => self.messages.push(m.clone()),
@@ -331,6 +344,24 @@ impl Session {
             }
             (_, false) => self.rebuild(),
         }
+    }
+
+    /// The log id of a node.
+    fn key_of(&self, node: Option<usize>) -> Option<u64> {
+        node.map(|n| self.nodes[n].key)
+    }
+
+    /// Where a message or replace line goes: its id (a fresh one if it has none or a taken one) and its
+    /// parent. A line without `parent`, written before the tree or by a `bla` from before it, follows the
+    /// line before it; so does one whose parent this log never had.
+    fn placed(&self, entry: &Value) -> (u64, Option<usize>) {
+        let key = entry["id"].as_u64().filter(|k| !self.keys.contains_key(k)).unwrap_or(self.next_key);
+        let parent = match entry.get("parent") {
+            Some(Value::Null) => None,
+            Some(p) => p.as_u64().and_then(|k| self.keys.get(&k).copied()).or(self.last),
+            None => self.last,
+        };
+        (key, parent)
     }
 
     /// The conversation from the root, or the last rewrite, down to the current point.
@@ -359,7 +390,7 @@ impl Session {
     /// Goes on from another point of the tree: the next message is added under `node` (`None`: start over).
     pub fn go_to(&mut self, node: Option<usize>) {
         let node = node.filter(|&n| n < self.nodes.len());
-        self.append(json!({"type": "leaf", "node": node}));
+        self.append(json!({"type": "leaf", "node": self.key_of(node)}));
         self.leaf = node;
         self.rebuild();
         self.repair();
@@ -372,7 +403,7 @@ impl Session {
         }
         let label = label.trim();
         let at = util::timestamp();
-        self.append(json!({"type": "label", "node": node, "label": (!label.is_empty()).then_some(label), "at": at}));
+        self.append(json!({"type": "label", "node": self.nodes[node].key, "label": (!label.is_empty()).then_some(label), "at": at}));
         if label.is_empty() {
             self.labels.remove(&node);
         } else {
@@ -419,8 +450,9 @@ impl Session {
     }
 
     pub fn replace(&mut self, messages: Vec<Message>) {
-        self.append(json!({"type": "replace", "id": self.nodes.len(), "parent": self.leaf, "at": util::timestamp(), "messages": messages}));
-        self.add(self.leaf, NodeKind::Replace(messages));
+        let key = self.next_key;
+        self.append(json!({"type": "replace", "id": key, "parent": self.key_of(self.leaf), "at": util::timestamp(), "messages": messages}));
+        self.add(key, self.leaf, NodeKind::Replace(messages));
     }
 
     /// Whether there is a session with this id.
@@ -515,6 +547,36 @@ mod tests {
         assert!(c.labels.is_empty());
         // Everything ever said is still in the log.
         assert_eq!(Session::logged(&a.id).len(), 5);
+    }
+
+    #[test]
+    fn ids_in_the_log_survive_a_torn_line_and_a_parentless_line_follows_the_line_before() {
+        let id = format!("torn-{}", util::random_hex(8));
+        std::fs::create_dir_all(dir()).unwrap();
+        let msg = |key: u64, parent: Value, text: &str| json!({"type": "message", "id": key, "parent": parent, "message": Message::user(text)}).to_string();
+        let log = [
+            json!({"type": "meta", "id": id, "cwd": "/x", "model": "m"}).to_string(),
+            msg(0, Value::Null, "zero"),
+            "{torn".to_string(),
+            msg(2, json!(0), "two"),
+            msg(3, json!(2), "three"),
+            json!({"type": "leaf", "node": 2}).to_string(),
+            json!({"type": "label", "node": 3, "label": "end"}).to_string(),
+            // Written by a bla from before the tree: no id, no parent. It follows "three", not the leaf.
+            json!({"type": "message", "message": Message::user("old bla")}).to_string(),
+        ]
+        .join("\n");
+        std::fs::write(dir().join(format!("{id}.jsonl")), log + "\n").unwrap();
+        let mut s = Session::open(&id).unwrap();
+        let said = |s: &Session| s.messages.iter().map(|m| m.content.clone()).collect::<Vec<_>>();
+        assert_eq!(said(&s), ["zero", "two", "three", "old bla"]);
+        assert_eq!(s.labels.get(&2).map(|l| l.0.as_str()), Some("end"));
+        // New lines get ids the log has not used, and refer to nodes by them.
+        s.go_to(Some(1));
+        s.push(Message::user("branch"));
+        let s = Session::open(&id).unwrap();
+        assert_eq!(said(&s), ["zero", "two", "branch"]);
+        assert_eq!(s.nodes.iter().map(|n| n.key).collect::<Vec<_>>(), [0, 2, 3, 4, 5]);
     }
 
     #[test]
