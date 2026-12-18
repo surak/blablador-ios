@@ -109,7 +109,7 @@ impl Tool for Read {
         };
         if let Some(url) = picture(&bytes) {
             self.seen.record(&path);
-            return ToolOutput { content: format!("Read the picture {given}: it is attached for you to see."), is_error: false, images: vec![url] };
+            return ToolOutput { content: format!("Read the picture {given}: it is attached for you to see."), is_error: false, images: vec![url], shown: None };
         }
         // UTF-16 (PowerShell's `>`, Notepad's "Unicode") has NUL bytes too, but is text.
         let Some((text, _)) = blablador_models::text::decode(&bytes) else {

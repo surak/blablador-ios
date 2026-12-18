@@ -1561,6 +1561,13 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
         if let Some(me) = &agent.registered {
             me.lock().unwrap().name_from(input);
         }
+        // A new chat is named by its first message: on the box's top edge from the moment it is sent, not only once a
+        // long answer is over.
+        if shown_title(agent).is_empty() {
+            if let Some(title) = crate::session::first_line(input) {
+                screen.set_session(&title);
+            }
+        }
         if let Err(e) = agent.turn(input, &mut screen) {
             screen.error(&e);
         }
@@ -1655,7 +1662,7 @@ fn replay(screen: &mut tui::Screen, agent: &agent::Agent) {
             "tool" => {
                 let name = m.tool_call_id.as_ref().and_then(|id| names.get(id)).cloned().unwrap_or_default();
                 let is_error = m.content.starts_with("Error") || m.content.starts_with("Not allowed");
-                screen.tool_end(&name, &crate::plugin::ToolOutput { content: m.content.clone(), is_error, images: m.images.clone() });
+                screen.tool_end(&name, &crate::plugin::ToolOutput { content: m.content.clone(), is_error, images: m.images.clone(), shown: None });
             }
             _ => {}
         }

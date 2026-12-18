@@ -252,10 +252,11 @@ impl Tool for GenerateImage {
                 let _ = std::fs::create_dir_all(dir);
             }
             std::fs::write(&path, &bytes).map_err(|e| format!("{given}: {e}"))?;
-            Ok(format!("Saved {given} ({} KB).", bytes.len() / 1000))
+            Ok((format!("Saved {given} ({} KB).", bytes.len() / 1000), encoded.to_string()))
         });
         match result {
-            Ok(text) => ToolOutput::ok(text),
+            // The picture is drawn under the call for the user; the model made it and is told where it went.
+            Ok((text, encoded)) => ToolOutput { shown: Some(format!("data:image/png;base64,{encoded}")), ..ToolOutput::ok(text) },
             Err(e) => ToolOutput::err(e),
         }
     }

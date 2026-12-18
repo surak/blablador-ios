@@ -2,7 +2,7 @@
 name = "bla"
 version = "3.25.0"
 edition = "2021"
-rust-version = "1.80"
+rust-version = "1.90"
 description = "Blablador on the command line: a small, fast coding agent where everything is a plugin"
 license = "MIT"
 

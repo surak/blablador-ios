@@ -286,10 +286,13 @@ impl Provider for OpenAi {
         // A model that can't see refuses pictures: ask again with a note in their place, and remember.
         let first = match self.post("chat/completions", &body) {
             Err(e) if pictures && see && (e.starts_with("HTTP 400") || e.starts_with("HTTP 422")) => {
-                body["messages"] = Value::from(wire(request.system, request.messages, false));
+                let seeing = std::mem::replace(&mut body["messages"], Value::from(wire(request.system, request.messages, false)));
                 let again = self.post("chat/completions", &body);
                 if again.is_ok() {
                     self.blind.lock().unwrap().insert(request.model.to_string());
+                } else {
+                    // Not the pictures after all (an optional field, say): they go back for the retry below.
+                    body["messages"] = seeing;
                 }
                 again
             }

@@ -20,7 +20,7 @@ Homebrew, Cargo and Mac app builds use their own installation method for updates
 
 ## Pictures in the terminal
 
-A picture the model reads is drawn under its `read` call: with the kitty, Sixel or iTerm2 graphics protocol where
+A picture the model reads is drawn under its `read` call, and one it makes under its `generate_image` call: with the kitty, Sixel or iTerm2 graphics protocol where
 the terminal has one, and in coloured half blocks elsewhere (up to 60 columns by 16 rows). bla asks the terminal
 which it supports when it starts. `BLA_NO_PICTURES=1` leaves pictures out of the screen; the model still sees them.
 

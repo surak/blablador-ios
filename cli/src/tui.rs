@@ -189,6 +189,12 @@ struct Picture {
 const PICTURE_COLUMNS: u16 = 60;
 const PICTURE_ROWS: u16 = 16;
 
+/// A picture no bigger than the screen can show: a photo is often thousands of pixels across, and was copied whole on
+/// every change of width.
+fn fit_picture(image: image::DynamicImage) -> image::DynamicImage {
+    if image.width() > 1600 || image.height() > 1600 { image.thumbnail(1600, 1600) } else { image }
+}
+
 /// A data URL's picture, decoded.
 fn picture_of(url: &str) -> Option<image::DynamicImage> {
     use base64::Engine;
@@ -490,6 +496,8 @@ struct State {
     items: Vec<Item>,
     /// How this terminal shows pictures: kitty, Sixel or iTerm2 graphics, or coloured half blocks.
     graphics: Option<ratatui_image::picker::Picker>,
+    /// Where pictures were drawn in the last frame, so turning colours into 256 leaves them alone.
+    picture_areas: Vec<Rect>,
     input: Vec<char>,
     cursor: usize,
     history: Vec<String>,
@@ -587,6 +595,7 @@ impl State {
         State {
             items: Vec::new(),
             graphics: None,
+            picture_areas: Vec::new(),
             input: Vec::new(),
             cursor: 0,
             history: Vec::new(),
@@ -770,6 +779,7 @@ impl Screen {
         let state = Arc::new(Mutex::new(State {
             items: Vec::new(),
             graphics,
+            picture_areas: Vec::new(),
             cursor: typed.len(),
             input: typed,
             history,
@@ -1267,8 +1277,13 @@ impl Ui for Screen {
                 Some(item) => {
                     // A plan is always shown in full.
                     item.open = name == "update_plan";
-                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new() });
-                    item.picture = output.images.first().and_then(|url| picture_of(url)).map(|image| Picture { image, shown: None });
+                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new(), shown: None });
+                    // Only a terminal that can draw it decodes it, and only a copy the size of the screen is kept.
+                    item.picture = if s.graphics.is_some() {
+                        output.images.first().or(output.shown.as_ref()).and_then(|url| picture_of(url)).map(|image| Picture { image: fit_picture(image), shown: None })
+                    } else {
+                        None
+                    };
                     item.done = true;
                     item.took = item.started.elapsed();
                     item.cache = None;
@@ -1279,7 +1294,7 @@ impl Ui for Screen {
                 None => {
                     let mut item = Item::new(Kind::Tool, name);
                     s.verb = next_verb(&mut s.last_verb);
-                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new() });
+                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new(), shown: None });
                     s.push(item);
                 }
             }
@@ -1985,6 +2000,7 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
     }
     // Pictures, over the rows kept for them, when all of a picture is on screen: one cut off at the edge would be
     // drawn over the box or the status line.
+    let mut pictures = Vec::new();
     let mut start = 0;
     for item in &s.items {
         let n = item.cache.as_ref().map(|c| c.1.len()).unwrap_or(0);
@@ -1994,10 +2010,12 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
             if at >= top && at + h <= top + height {
                 let area = Rect { x: transcript.x + 5, y: transcript.y + (at - top) as u16, width: shown.size().width, height: h as u16 };
                 frame.render_widget(ratatui_image::Image::new(shown), area);
+                pictures.push(area);
             }
         }
         start += n;
     }
+    s.picture_areas = pictures;
     // The scroll bar, when there is more than fits.
     if total > height && height > 0 {
         let bar = Rect { x: transcript.width.saturating_sub(1), y: transcript.y, width: 1, height: transcript.height };
@@ -3728,7 +3746,9 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                 was_blinking = blink;
                 let _ = terminal.draw(|f| {
                     draw(f, &mut s, tick);
-                    crate::colours::fit(f.buffer_mut());
+                    // A picture's cells carry the kitty protocol's image id in their colour: left as they are.
+                    let pictures = std::mem::take(&mut s.picture_areas);
+                    crate::colours::fit(f.buffer_mut(), &pictures);
                 });
             }
             if drawing {
@@ -3851,6 +3871,14 @@ mod tests {
         }
         assert_eq!(fg("code"), Some(ACCENT));
         assert!(in_colour(md(), None).iter().flat_map(|r| &r.line.spans).any(|s| s.style.fg.is_none()), "an unknown background changes nothing");
+    }
+
+    #[test]
+    fn a_big_picture_is_kept_at_screen_size() {
+        let big = fit_picture(image::DynamicImage::new_rgb8(4000, 2000));
+        assert_eq!((big.width(), big.height()), (1600, 800));
+        let small = fit_picture(image::DynamicImage::new_rgb8(300, 200));
+        assert_eq!((small.width(), small.height()), (300, 200));
     }
 
     #[test]

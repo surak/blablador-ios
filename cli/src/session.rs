@@ -128,7 +128,7 @@ pub fn delete(id: &str) -> Result<(), String> {
     }
 }
 
-fn first_line(text: &str) -> Option<String> {
+pub fn first_line(text: &str) -> Option<String> {
     let line = text.trim().lines().next()?;
     Some(line.chars().filter(|c| !c.is_control()).take(70).collect())
 }
