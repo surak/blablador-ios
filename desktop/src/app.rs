@@ -139,6 +139,8 @@ pub struct App {
     talk_busy: bool,
     /// The chat open when the turn being heard began.
     talk_chat: Option<Option<Uuid>>,
+    /// Counts Talk sessions, so a late goodbye from an earlier one is told apart.
+    talk_session: u64,
     /// The model ended the conversation (`end_voice`): talking stops once its goodbye has been said.
     talk_ending: Option<Uuid>,
     /// The next reply is to a spoken question.
@@ -217,6 +219,7 @@ impl App {
             talk_said: Vec::new(),
             talk_busy: false,
             talk_chat: None,
+            talk_session: 0,
             talk_ending: None,
             spoken_next: false,
         };
@@ -701,8 +704,8 @@ impl App {
                 }
                 // Only for a conversation still going: one already ended has nothing left to end, and a late goodbye
                 // must not end the next.
-                Event::EndTalk(chat) if self.talk.is_some() => self.talk_ending = Some(chat),
-                Event::EndTalk(_) => {}
+                Event::EndTalk(chat, session) if self.talk.is_some() && session == self.talk_session => self.talk_ending = Some(chat),
+                Event::EndTalk(..) => {}
                 Event::Heard(result, overlapped, busy, chat) => {
                     self.talk_busy = false;
                     match result {
@@ -989,6 +992,7 @@ impl App {
             memory_locked,
             aside_questions: self.aside_questions.clone(),
             spoken: std::mem::take(&mut self.spoken_next),
+            talk: self.talk_session,
             reply: reply.clone(),
         };
         let reply_id = reply.id;
@@ -1190,6 +1194,7 @@ impl App {
             return;
         }
         self.talk_ending = None;
+        self.talk_session += 1;
         self.recorder = None;
         let context = self.events.context.clone();
         match audio::Talk::start(move || context.request_repaint()) {

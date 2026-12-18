@@ -90,7 +90,7 @@ pub enum Event {
     Heard(Result<String, String>, bool, bool, Option<Uuid>),
     /// The model understood the user is done talking (`end_voice`): talking ends once the answer has been said.
     /// The model ended the spoken conversation in this chat: once its goodbye has been said.
-    EndTalk(Uuid),
+    EndTalk(Uuid, u64),
     /// A Speech reply is ready: play it.
     PlayFile(String),
     Error(String),
@@ -135,6 +135,8 @@ pub struct Turn {
     pub aside_questions: Arc<Mutex<HashMap<Uuid, Vec<String>>>>,
     /// The user is talking (/talk): the answer is written to be heard.
     pub spoken: bool,
+    /// Which Talk session asked it: a goodbye ends that one, never one started after it.
+    pub talk: u64,
     pub reply: Message,
 }
 
@@ -531,7 +533,7 @@ async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<
         name if name == crate::audio::END_TOOL => {
             // Only a spoken answer can end talking, and only in its own chat.
             if turn.spoken {
-                events.send(Event::EndTalk(turn.chat));
+                events.send(Event::EndTalk(turn.chat, turn.talk));
             }
             Ok("Talking ends when this answer has been said. Say a one-line goodbye, nothing more.".to_string())
         }
@@ -683,6 +685,7 @@ mod tests {
             memory_locked: false,
             aside_questions: Default::default(),
             spoken: false,
+            talk: 0,
             reply: Message::new(Role::Assistant, ""),
         }
     }

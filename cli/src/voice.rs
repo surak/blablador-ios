@@ -127,6 +127,10 @@ struct Shared {
     /// A user turn began and its answer has not started streaming: the next piece fed opens a new answer. Not the
     /// end of a provider round, which a tool call ends halfway through one answer.
     new_answer: bool,
+    /// When the last request started and ended: sound waiting for Whisper is judged against these, by when it was
+    /// heard, not by whether a request runs when it is finally looked at.
+    busy_since: Instant,
+    busy_ended: Option<Instant>,
     /// Drama 3's first sentence, as the reference for the rest: (WAV as base64, its text).
     reference: Option<(String, String)>,
 }
@@ -163,6 +167,8 @@ impl Shared {
             reply_language: None,
             question_language: None,
             new_answer: false,
+            busy_since: Instant::now(),
+            busy_ended: None,
             reference: None,
         }
     }
@@ -350,6 +356,12 @@ impl Watch {
     /// The chat started or finished a request. While one runs the microphone waits: only a stop word counts.
     pub fn set_busy(&self, busy: bool) {
         let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if busy && !s.busy {
+            s.busy_since = Instant::now();
+            s.busy_ended = None;
+        } else if !busy && s.busy {
+            s.busy_ended = Some(Instant::now());
+        }
         s.busy = busy;
         if busy {
             s.new_answer = true;
@@ -590,8 +602,10 @@ fn listen(shared: Arc<Mutex<Shared>>, api: Api, sink: Sender<Option<String>>, ca
             }
             if started.is_some() || rms > threshold {
                 let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                over_speech |= s.speaking || s.pending > 0 || s.busy || heard_at < s.quiet_until;
-                during_request |= s.speaking || s.pending > 0 || s.busy;
+                // A request that ran while this was heard counts, even one over before Whisper let go of the last turn.
+                let in_request = heard_at >= s.busy_since && (s.busy || s.busy_ended.is_some_and(|e| heard_at <= e));
+                over_speech |= s.speaking || s.pending > 0 || in_request || heard_at < s.quiet_until;
+                during_request |= s.speaking || s.pending > 0 || in_request;
             }
             if rms > threshold {
                 if started.is_none() {
@@ -764,7 +778,13 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
         let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
         is_stop(&words(&echo_rest(&text, s.spoken.make_contiguous())))
     };
-    if is_stop(&heard) || stop_after_echo {
+    // Only while something can be stopped: a request, our voice, or the room still ringing with it. Idle, a short
+    // question with "para" in it is a question, as on desktop.
+    let active = busy || overlapped || {
+        let s = shared.lock().unwrap_or_else(|e| e.into_inner());
+        s.busy || s.speaking || s.pending > 0 || Instant::now() < s.quiet_until
+    };
+    if active && (is_stop(&heard) || stop_after_echo) {
         log("-> stop");
         chime(Chime::Stopped);
         let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
