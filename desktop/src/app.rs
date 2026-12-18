@@ -1205,8 +1205,8 @@ impl App {
             }
             return;
         }
-        // Heard while a request ran or the answer played: only a stop counts.
-        if busy && self.player.is_none() {
+        // Heard while a request ran: only a stop counts, even if its answer has started playing since.
+        if busy {
             return;
         }
         // The tail of our own voice and the user answering it, heard as one turn: only the user's part is asked.
@@ -1262,7 +1262,7 @@ impl App {
                 let language = self.settings.speech_language.clone();
                 let events = self.events.clone();
                 // Judged now, when the turn was heard, not once Whisper is done and the request may have ended.
-                let busy = self.player.is_some() || self.current.is_some_and(|id| self.running.contains_key(&id));
+                let busy = self.current.is_some_and(|id| self.running.contains_key(&id));
                 self.runtime.spawn(async move {
                     let text = media::transcribe(&api, &wav, Some(&language)).await.map_err(|e| format!("Whisper: {e:#}"));
                     events.send(Event::Heard(text, overlapped, busy));
