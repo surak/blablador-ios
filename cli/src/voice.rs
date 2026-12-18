@@ -20,6 +20,7 @@
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde_json::json;
 use std::collections::VecDeque;
+pub use blablador_models::voice::{after_echo, is_echo, is_stop, language_of, settle_language, words, END_TOOL, END_TOOL_DESCRIPTION, ECHO_AFTER};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -37,16 +38,6 @@ const MAX_SPEECH: Duration = Duration::from_secs(30);
 const PREROLL: Duration = Duration::from_millis(300);
 /// After we stop speaking the room still rings; ignore what the microphone hears until then.
 const AFTER_SPEAKING: Duration = Duration::from_millis(1200);
-/// A turn whose words are at least this share words we just said is the loudspeaker, not a person.
-const ECHO_SHARE: f32 = 0.6;
-/// How long after we stop speaking a turn is still tested for being our echo.
-const ECHO_AFTER: Duration = Duration::from_secs(3);
-/// New words a turn needs after our own voice is cut off it to be the user's.
-const KEPT_WORDS: usize = 2;
-/// A turn in another language than the conversation's needs this many words to switch it.
-const SWITCH_WORDS: usize = 6;
-/// A stop is a short turn: a stop word inside a long one is a sentence about stopping.
-const STOP_TURN_WORDS: usize = 4;
 /// How much of what we said is kept for the echo test.
 const SPOKEN_MEMORY: usize = 400;
 /// One frame of sound for the loudness test.
@@ -54,23 +45,6 @@ const FRAME: usize = (WHISPER_RATE as usize) / 50;
 /// Never ask Drama 3 for more than this at once.
 const MAX_SPOKEN: usize = 1000;
 
-/// In a short turn, these stop the reply and nothing else, in the languages people talk to bla in.
-const STOP_WORDS: &[&str] = &[
-    // English
-    "stop", "halt", "quiet", "shush", "enough", "cancel", "silence", "shut",
-    // Portuguese, Spanish, Italian
-    "para", "pare", "parar", "chega", "basta", "cala", "calado", "silêncio", "silencio", "alto", "detente", "callate", "cállate", "fermati", "ferma", "zitto", "smettila",
-    // German, Dutch, Scandinavian, Polish, Turkish
-    "stopp", "ruhe", "schluss", "aufhören", "genug", "hör", "genoeg", "ophouden", "sluta", "nok", "przestań", "dość", "dur", "yeter", "sus",
-    // French
-    "arrête", "arrete", "arrêtez", "assez", "tais", "silence",
-    // Russian, Ukrainian
-    "стоп", "хватит", "стой", "замолчи", "досить",
-    // Hebrew, Arabic
-    "די", "תפסיק", "עצור", "מספיק", "توقف", "كفى",
-    // Korean, Japanese, Chinese
-    "그만", "멈춰", "정지", "그만해", "止めて", "やめて", "ストップ", "停", "停止", "别说了", "够了", "停下",
-];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -118,6 +92,8 @@ struct Shared {
     spoken: VecDeque<String>,
     /// Drama 3 is playing right now.
     speaking: bool,
+    /// Sentences handed to the speaker and not yet playing: the answer is still being said between them.
+    pending: usize,
     /// Stop speaking and throw away what is queued.
     hush: bool,
     /// The user cut this reply off, so the rest of it is not said either.
@@ -163,6 +139,7 @@ impl Shared {
             quiet_until: Instant::now(),
             spoken: VecDeque::new(),
             speaking: false,
+            pending: 0,
             hush: false,
             silenced: false,
             stop: false,
@@ -298,6 +275,7 @@ impl Voice {
 
     fn send(&mut self, sentence: String) {
         if let Some(tx) = &self.sentences {
+            self.shared.lock().unwrap_or_else(|e| e.into_inner()).pending += 1;
             let _ = tx.send(sentence);
         }
     }
@@ -352,6 +330,12 @@ impl Watch {
     /// The chat started or finished a request. While one runs the microphone waits: only a stop word counts.
     pub fn set_busy(&self, busy: bool) {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).busy = busy;
+    }
+
+    /// An answer is being read aloud, counting the moments between its sentences.
+    pub fn speaking(&self) -> bool {
+        let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.speaking || s.pending > 0
     }
 
     /// Ctrl-T: turns the microphone off or back on, and says which it is now (true: muted). Whatever was
@@ -495,139 +479,6 @@ impl Cutter {
         }
         Some(crate::util::clip(&text, MAX_SPOKEN).to_string())
     }
-}
-
-/// The words of a piece of text, lowercase, for the echo test.
-fn words(text: &str) -> Vec<String> {
-    text.split(|c: char| !c.is_alphanumeric()).filter(|w| w.len() > 1).map(|w| w.to_lowercase()).collect()
-}
-
-/// What the user said after the tail of our own voice in one turn, or None when it is all ours. Our echo is what we
-/// said, in the order we said it, ending where we stopped: the turn is followed along our last words (a word Whisper
-/// dropped or wrote down wrong is passed over), and what comes after the last one it matched is the user's, if that
-/// is at least `KEPT_WORDS` words.
-pub fn after_echo(text: &str, spoken: &VecDeque<String>) -> Option<String> {
-    let tokens: Vec<&str> = text.split_whitespace().collect();
-    let heard: Vec<(usize, String)> = tokens.iter().enumerate().flat_map(|(i, t)| words(t).into_iter().map(move |w| (i, w))).collect();
-    let ours: Vec<&String> = spoken.iter().collect();
-    // Where the echo starts: one of the first two words heard, somewhere in what we said lately. Every place they
-    // occur is tried, and the one that follows our words furthest wins.
-    let recent = ours.len().saturating_sub(heard.len() + 40);
-    let mut cut = 0;
-    for (first, (_, w)) in heard.iter().take(2).enumerate() {
-        for start in (recent..ours.len()).filter(|&j| same(w, ours[j])) {
-            let (mut j, mut misses, mut reach) = (start, 0, 0);
-            for (token, w) in heard.iter().skip(first) {
-                if j >= ours.len() {
-                    break;
-                }
-                match (j..(j + 6).min(ours.len())).find(|&k| same(w, ours[k])) {
-                    Some(k) => {
-                        j = k + 1;
-                        misses = 0;
-                        reach = token + 1;
-                    }
-                    None => {
-                        misses += 1;
-                        if misses > 2 {
-                            break;
-                        }
-                    }
-                }
-            }
-            cut = cut.max(reach);
-        }
-    }
-    let rest = &tokens[cut.min(tokens.len())..];
-    // What is left must not be more of ours the alignment lost its way in. A follow-up uses our words ("why was this
-    // inquiry shelved?"), so that is no test; our echo says them in our order, so it is: most of its words come in
-    // pairs we said one after the other.
-    let left: Vec<String> = rest.iter().flat_map(|t| words(t)).collect();
-    (left.len() >= KEPT_WORDS && in_our_order(&left, &ours) < ECHO_SHARE).then(|| rest.join(" "))
-}
-
-/// The share of these words that stand next to a neighbour the way they stood in what we said.
-fn in_our_order(heard: &[String], ours: &[&String]) -> f32 {
-    if heard.is_empty() {
-        return 0.0;
-    }
-    let pair = |a: &str, b: &str| ours.windows(2).any(|w| same(a, w[0]) && same(b, w[1]));
-    let ordered = (0..heard.len())
-        .filter(|&i| (i + 1 < heard.len() && pair(&heard[i], &heard[i + 1])) || (i > 0 && pair(&heard[i - 1], &heard[i])))
-        .count();
-    ordered as f32 / heard.len() as f32
-}
-
-/// The same word, or one Whisper could have written down for it: the same start ("angstrom"/"angstroms").
-fn same(a: &str, b: &str) -> bool {
-    let stem = |w: &str| w.chars().take(5).collect::<String>();
-    a == b || (a.chars().count() >= 4 && b.chars().count() >= 4 && stem(a) == stem(b))
-}
-
-/// Whether what was heard is the loudspeaker: most of its words are words we just said.
-pub fn is_echo(heard: &[String], spoken: &VecDeque<String>) -> bool {
-    if heard.is_empty() {
-        return true;
-    }
-    // "Beleza!" after bla said "Belezinha" is the user answering: a turn of a word or two is never
-    // taken for the room (the echo of our own speech is ignored while we speak anyway).
-    if heard.len() < 3 {
-        return false;
-    }
-    // In our order, not merely our words: a follow-up question is made of the answer's words too.
-    in_our_order(heard, &spoken.iter().collect::<Vec<_>>()) >= ECHO_SHARE
-}
-
-/// A short turn with a stop word in it, in any language bla knows: "stop", "para!", "chega já",
-/// "그만해", "די". It stops the answer and is never sent as a question.
-pub fn is_stop(heard: &[String]) -> bool {
-    !heard.is_empty() && heard.len() <= STOP_TURN_WORDS && heard.iter().any(|w| STOP_WORDS.contains(&w.as_str()))
-}
-
-/// Which language to write a turn down in, given the conversation's and the one Whisper heard:
-/// (the conversation's language from now on, whether to transcribe again in it).
-pub fn settle_language(ours: Option<&str>, heard_in: Option<&str>, words: usize) -> (Option<String>, bool) {
-    match (ours, heard_in) {
-        // A short first turn doesn't settle it: "Is Bolsonaro alive?" is heard as Portuguese for the name in it.
-        (None, Some(l)) if words >= SWITCH_WORDS => (Some(l.to_string()), false),
-        (None, _) => (None, false),
-        (Some(o), Some(l)) if o != l && words >= SWITCH_WORDS => (Some(l.to_string()), false),
-        (Some(o), Some(l)) if o != l => (Some(o.to_string()), true),
-        (o, _) => (o.map(str::to_string), false),
-    }
-}
-
-/// The language a piece of text is written in, from its script or its most common small words; None when it doesn't
-/// say clearly (a name, a number, a word or two).
-pub fn language_of(text: &str) -> Option<&'static str> {
-    let script = |range: &dyn Fn(char) -> bool| text.chars().filter(|&c| range(c)).count();
-    let letters = text.chars().filter(|c| c.is_alphabetic()).count().max(1);
-    for (lang, range) in [
-        ("ru", &(|c: char| ('\u{400}'..='\u{4ff}').contains(&c)) as &dyn Fn(char) -> bool),
-        ("he", &|c: char| ('\u{590}'..='\u{5ff}').contains(&c)),
-        ("ar", &|c: char| ('\u{600}'..='\u{6ff}').contains(&c)),
-        ("ko", &|c: char| ('\u{ac00}'..='\u{d7af}').contains(&c)),
-        ("ja", &|c: char| ('\u{3040}'..='\u{30ff}').contains(&c)),
-        ("zh", &|c: char| ('\u{4e00}'..='\u{9fff}').contains(&c)),
-    ] {
-        if script(range) * 2 > letters {
-            return Some(lang);
-        }
-    }
-    const SMALL: &[(&str, &[&str])] = &[
-        ("en", &["the", "and", "is", "of", "to", "in", "it", "that", "for", "was", "his", "with", "this", "are", "you", "on", "not", "but", "be", "has", "have", "what", "after"]),
-        ("pt", &["o", "os", "as", "de", "do", "da", "dos", "das", "que", "não", "é", "em", "um", "uma", "com", "para", "por", "ele", "ela", "mas", "foi", "está", "isso", "no", "na", "você"]),
-        ("es", &["el", "los", "las", "de", "del", "que", "no", "es", "en", "un", "una", "con", "para", "por", "pero", "fue", "está", "y", "lo", "se", "usted"]),
-        ("fr", &["le", "la", "les", "de", "des", "du", "que", "ne", "pas", "est", "en", "un", "une", "et", "pour", "avec", "il", "elle", "vous", "nous", "mais", "dans", "sur"]),
-        ("de", &["der", "die", "das", "und", "ist", "nicht", "ein", "eine", "mit", "zu", "den", "dem", "von", "für", "sie", "er", "es", "auf", "ich", "auch", "aber"]),
-        ("it", &["il", "lo", "gli", "di", "che", "non", "è", "un", "una", "con", "per", "ma", "del", "della", "sono", "anche", "questo", "ha"]),
-        ("nl", &["de", "het", "een", "en", "van", "dat", "niet", "is", "met", "voor", "op", "ook", "maar", "zijn", "je", "wat"]),
-    ];
-    let words: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect();
-    let mut scores: Vec<(&str, usize)> = SMALL.iter().map(|(l, small)| (*l, words.iter().filter(|w| small.contains(&w.as_str())).count())).collect();
-    scores.sort_by(|a, b| b.1.cmp(&a.1));
-    let (best, second) = (scores[0], scores[1]);
-    (best.1 >= 2 && best.1 > second.1).then_some(best.0)
 }
 
 // ── the microphone ───────────────────────────────────────────────────────────
@@ -904,7 +755,7 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
     if overlapped {
         // The tail of our own voice and the user answering it, heard as one turn: what we said is cut off the
         // front, and what is left is the user's, if it is enough new words to be theirs.
-        match after_echo(&text, &s.spoken) {
+        match after_echo(&text, s.spoken.make_contiguous()) {
             Some(rest) => {
                 log(&format!("-> echo cut off, kept {rest:?}"));
                 text = rest;
@@ -914,7 +765,7 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
                 return;
             }
         }
-    } else if text.trim().is_empty() || (Instant::now() < s.quiet_until + ECHO_AFTER && is_echo(&heard, &s.spoken)) {
+    } else if text.trim().is_empty() || (Instant::now() < s.quiet_until + ECHO_AFTER && is_echo(&heard, s.spoken.make_contiguous())) {
         // Long after we spoke the room no longer rings: a turn sharing our words then is the user quoting us.
         log(&format!("-> ignored (echo or empty) again={again} text={text:?}"));
         return;
@@ -995,7 +846,12 @@ fn speak(shared: Arc<Mutex<Shared>>, api: Api, voice: Option<String>, queue: Rec
                 if drain(&shared, &queue, &play) {
                     continue;
                 }
-                let audio = match synthesize(&shared, &api, voice.as_deref(), &sentence) {
+                let made = synthesize(&shared, &api, voice.as_deref(), &sentence);
+                {
+                    let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    s.pending = s.pending.saturating_sub(1);
+                }
+                let audio = match made {
                     Ok(a) => a,
                     Err(e) => {
                         shared.lock().unwrap_or_else(|e| e.into_inner()).trouble = Some(e);
@@ -1021,7 +877,9 @@ fn speak(shared: Arc<Mutex<Shared>>, api: Api, voice: Option<String>, queue: Rec
                 }
                 let empty = play.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
                 let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
-                if s.speaking && empty {
+                // Between sentences of one answer (the next still being made, or still streaming in) bla is
+                // still speaking: the screen doesn't flicker to listening, and the microphone stays wary.
+                if s.speaking && empty && s.pending == 0 && !s.streaming {
                     s.speaking = false;
                     s.quiet_until = Instant::now() + AFTER_SPEAKING;
                     s.mode = Mode::Listening;
@@ -1229,6 +1087,7 @@ fn drain(shared: &Arc<Mutex<Shared>>, queue: &Receiver<String>, play: &Arc<Mutex
     }
     s.hush = false;
     s.speaking = false;
+    s.pending = 0;
     s.quiet_until = Instant::now() + AFTER_SPEAKING;
     s.mode = Mode::Listening;
     drop(s);
@@ -1525,13 +1384,6 @@ short sentences, no lists, no tables, no code blocks, no markdown decoration, no
 Say the one thing that answers them, in at most a few sentences, and offer the detail instead of giving it. \
 When you have to show code or a long file, say so in one sentence and put it on the screen rather than reading it out.";
 
-/// The tool the model is given in voice mode to end it.
-pub const END_TOOL: &str = "end_voice";
-pub const END_TOOL_DESCRIPTION: &str = "End the spoken conversation: the microphone closes and the user goes back to typing. \
-Call it when the user means they are done talking or want you to stop listening, however they put it and in any language \
-(\"that's all, thanks\", \"you can stop listening\", \"pode desligar\"). Not for \"stop\" alone, which only interrupts your answer, \
-and not when they are only talking about listening.";
-
 /// Whisper for a sound file somebody sent, rather than a turn at the microphone.
 pub fn transcribe_file(endpoint: &str, key: &str, audio: &[u8], filename: &str, content_type: &str, language: Option<&str>) -> Result<String, String> {
     Api::new(endpoint, key.to_string()).transcribe_file(audio, filename, content_type, language)
@@ -1559,45 +1411,9 @@ pub fn iso639_1(language: &str) -> String {
 #[cfg(test)]
 mod tests {
 
-    fn spoken(text: &str) -> VecDeque<String> {
-        words(text).into_iter().collect()
-    }
 
-    #[test]
-    fn a_follow_up_in_our_words_is_the_users_but_our_sentence_is_not() {
-        let said = spoken("He's serving 27 years for the coup plot. Today Moraes also shelved the old inquiry into his alleged interference in the Federal Police.");
-        assert_eq!(after_echo("Why was this inquiry shelved?", &said).as_deref(), Some("Why was this inquiry shelved?"));
-        assert_eq!(after_echo("police. Why was this inquiry shelved?", &said).as_deref(), Some("Why was this inquiry shelved?"));
-        assert_eq!(after_echo("Moraes also shelved the old inquiry", &said), None);
-    }
 
-    #[test]
-    fn the_voice_follows_the_language_of_the_answer() {
-        assert_eq!(language_of("Jair Bolsonaro is serving his sentence in closed regime in Brazil for the attempted coup."), Some("en"));
-        assert_eq!(language_of("Jair Bolsonaro está cumprindo pena em regime fechado no Brasil, e não deve sair tão cedo."), Some("pt"));
-        assert_eq!(language_of("Der Zug fährt heute nicht, aber morgen ist es wieder möglich."), Some("de"));
-        assert_eq!(language_of("Жаир Болсонару отбывает наказание."), Some("ru"));
-        assert_eq!(language_of("Jair Bolsonaro."), None, "a name says nothing");
-    }
 
-    #[test]
-    fn the_user_after_our_echo_is_kept_and_our_echo_alone_is_not() {
-        let said = spoken("Not much on my side, just ready when you are. What do you want to get into?");
-        assert_eq!(
-            after_echo("Not much on my side just ready when you are what do you want to get into I want to know what happened to the build", &said).as_deref(),
-            Some("I want to know what happened to the build")
-        );
-        assert_eq!(after_echo("Not much on my side just ready when you're what do you want to get into", &said), None);
-        let said = spoken("Because the first message was just a greeting, and the memory tool is for facts worth keeping.");
-        assert_eq!(after_echo("Because the first message was just a greeting and the memory tool is for fax worth keeping", &said), None, "one word written down wrong is still ours");
-        assert_eq!(after_echo("keeping yes please", &said).as_deref(), Some("yes please"));
-        let said = spoken("Notably, this comes weeks after November strikes, and Zelensky is pushing to extend the holiday ceasefire beyond January 8.");
-        assert_eq!(after_echo("beyond January 8th.", &said), None, "the tail of a long answer, cut from the turn before");
-        let said = spoken("Then the bridge is gone as a link, and Russia would need the ferry; it would take two years to repair it.");
-        assert_eq!(after_echo("to repair it.", &said), None);
-        let said = spoken("Russia says it's rebuilding: Khusnullin says plans are finalized and crews are working at full speed, but they won't give a timeline.");
-        assert_eq!(after_echo("Russia says it's rebuilding, Kuznulin says plans are finalized and crews are working at full speed, but they won't give a timeline.", &said), None);
-    }
     #[test]
     fn the_microphone_waits_while_a_request_runs_and_esc_drops_only_a_turn() {
         let watch = Watch(Arc::new(Mutex::new(Shared::new(None, Engine::Local))));
@@ -1611,6 +1427,14 @@ mod tests {
         assert!(watch.0.lock().unwrap().discard);
         watch.set_busy(false);
         assert_eq!(watch.status().mode, Mode::Listening);
+    }
+
+    #[test]
+    fn between_two_sentences_of_an_answer_bla_is_still_speaking() {
+        let watch = Watch(Arc::new(Mutex::new(Shared::new(None, Engine::Local))));
+        assert!(!watch.speaking());
+        watch.0.lock().unwrap().pending = 1;
+        assert!(watch.speaking(), "the next sentence is being made: Esc hushes, it doesn't mute");
     }
 
     #[test]

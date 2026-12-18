@@ -2086,7 +2086,7 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
         };
         // Each state says what Esc and Ctrl-T do in it, and nothing else.
         let hint = match status.mode {
-            crate::voice::Mode::Listening => "   Ctrl-T mutes · say you're done, or /voice off",
+            crate::voice::Mode::Listening => "   Esc or Ctrl-T mutes · say you're done, or /voice off",
             crate::voice::Mode::Hearing | crate::voice::Mode::Transcribing => "   Esc drops what you said · Ctrl-T mutes",
             crate::voice::Mode::Speaking => "   Esc or \"stop\" hushes it · Ctrl-T mutes",
             crate::voice::Mode::Waiting => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",
@@ -3116,23 +3116,30 @@ fn key(s: &mut State, k: KeyEvent, lines: &Sender<Option<String>>, cancel: &Atom
                 s.hide_suggestions = true;
             } else if s.selection.is_some() {
                 s.selection = None;
-            } else if s.voice.as_ref().is_some_and(|v| v.drop_turn()) {
-                // A turn being heard or written down is the nearest thing Esc can mean: only it goes.
-                s.toast("Dropped what you said");
             } else if s.busy {
+                // A request first: while it runs the microphone hears only a stop, so a turn being heard then (often
+                // the room) is never what Esc means. hush drops that turn as well.
                 cancel.store(true, Ordering::Relaxed);
                 if let Some(v) = &s.voice {
                     v.hush();
                 }
                 s.toast("Stopping…");
+            } else if s.voice.as_ref().is_some_and(|v| v.speaking()) {
+                if let Some(v) = &s.voice {
+                    v.hush();
+                }
+            } else if s.voice.as_ref().is_some_and(|v| v.drop_turn()) {
+                s.toast("Dropped what you said");
             } else if s.viewing.is_some() && s.input.is_empty() {
                 // The other way out of an agent or a conversation you went into: straight back to this one.
                 s.viewing = None;
                 s.agent_row = 0;
                 s.top = None;
             } else if let Some(v) = &s.voice {
-                // Not thinking, so the only thing left to stop is the voice reading the last answer.
-                v.hush();
+                // Nothing running, nothing said or being heard: what is left is the listening itself.
+                if !v.status().mode.eq(&crate::voice::Mode::Muted) && v.toggle_mute() {
+                    s.toast("Microphone off · Ctrl-T to talk");
+                }
                 s.top = None;
             } else {
                 s.top = None;

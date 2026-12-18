@@ -274,17 +274,6 @@ fn code_is_not_read_aloud() {
     assert_eq!(c.feed("That is the whole thing.\n"), vec!["That is the whole thing."]);
 }
 
-/// The microphone hears the loudspeaker; words we just said are not a new question.
-#[test]
-fn our_own_voice_is_not_a_question() {
-    let spoken: VecDeque<String> = ["the", "bond", "is", "three", "point", "eight", "angstrom", "wide"].iter().map(|s| s.to_string()).collect();
-    let heard = |t: &str| t.split(' ').filter(|w| w.len() > 1).map(|w| w.to_lowercase()).collect::<Vec<_>>();
-    assert!(voice::is_echo(&heard("the bond is three point eight angstrom"), &spoken));
-    assert!(!voice::is_echo(&heard("now fold the other sequence instead"), &spoken));
-    assert!(!voice::is_echo(&heard("why is the bond that wide"), &spoken), "our words in a question of the user's own");
-    // Nothing heard is not a question either.
-    assert!(voice::is_echo(&[], &spoken));
-}
 
 /// "Stop" in a short turn means be quiet, in any language people talk to bla in; it is never sent
 /// to the model as a question. A stop word inside a longer sentence is just a word.
