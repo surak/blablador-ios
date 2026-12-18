@@ -122,6 +122,9 @@ struct Shared {
     /// The language of the user's last question, from its words: the answer's language when its first sentence
     /// doesn't say.
     question_language: Option<String>,
+    /// A user turn began and its answer has not started streaming: the next piece fed opens a new answer. Not the
+    /// end of a provider round, which a tool call ends halfway through one answer.
+    new_answer: bool,
     /// Drama 3's first sentence, as the reference for the rest: (WAV as base64, its text).
     reference: Option<(String, String)>,
 }
@@ -157,6 +160,7 @@ impl Shared {
             local_voice: None,
             reply_language: None,
             question_language: None,
+            new_answer: false,
             reference: None,
         }
     }
@@ -245,7 +249,7 @@ impl Voice {
         {
             // Once the user stopped this answer (Esc or a stop word), the rest of it stays unsaid.
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
-            if !s.streaming {
+            if std::mem::take(&mut s.new_answer) {
                 // A new answer: its own language is found again, once the speaker gets there. Sentences of the last
                 // answer may still be waiting, and must not settle this one's.
                 if let Some(tx) = &self.sentences {
@@ -343,7 +347,11 @@ impl Watch {
 
     /// The chat started or finished a request. While one runs the microphone waits: only a stop word counts.
     pub fn set_busy(&self, busy: bool) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).busy = busy;
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.busy = busy;
+        if busy {
+            s.new_answer = true;
+        }
     }
 
     /// An answer is being read aloud, counting the moments between its sentences.
@@ -1487,6 +1495,24 @@ mod tests {
         assert!(watch.0.lock().unwrap().discard);
         watch.set_busy(false);
         assert_eq!(watch.status().mode, Mode::Listening);
+    }
+
+    #[test]
+    fn one_answer_keeps_its_voice_across_tool_calls() {
+        // Rounds of one answer (a tool call between them) are one answer: only a new user turn opens another.
+        let shared = Arc::new(Mutex::new(Shared::new(None, Engine::Local)));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let mut voice = Voice { shared: shared.clone(), sentences: Some(tx), cutter: Cutter::default(), threads: Vec::new() };
+        let marks = |rx: &std::sync::mpsc::Receiver<String>| rx.try_iter().filter(|s| s == NEW_ANSWER).count();
+        Watch(shared.clone()).set_busy(true);
+        voice.feed("Let me check that. ");
+        shared.lock().unwrap().streaming = false;
+        voice.feed("A few things stand out today. ");
+        assert_eq!(marks(&rx), 1);
+        Watch(shared.clone()).set_busy(false);
+        Watch(shared.clone()).set_busy(true);
+        voice.feed("Next answer. ");
+        assert_eq!(marks(&rx), 1);
     }
 
     #[test]
