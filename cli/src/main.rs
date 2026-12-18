@@ -516,7 +516,9 @@ fn main() {
         let (busy, last) = (busy.clone(), last.clone());
         let _ = ctrlc::set_handler(move || {
             let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0);
-            if !busy.load(Ordering::Relaxed) || now.saturating_sub(last.swap(now, Ordering::Relaxed)) < 1000 {
+            // A hang-up while an answer runs looks like one Ctrl-C, but with the terminal gone nobody is left to
+            // press the second: bla quits.
+            if !busy.load(Ordering::Relaxed) || now.saturating_sub(last.swap(now, Ordering::Relaxed)) < 1000 || crate::tui::lost_terminal() {
                 // Not `eprintln!`: after a hang-up the terminal is gone, and a failed print panics — which with
                 // `panic = "abort"` ended bla right here, before anything it started had been stopped.
                 {

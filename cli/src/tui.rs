@@ -759,6 +759,7 @@ impl Screen {
             .map(|t| t.lines().filter(|l| *l != "#V2" && !l.is_empty()).map(|l| l.replace("\\n", "\n").replace("\\\\", "\\")).collect())
             .unwrap_or_default();
         terminal::enable_raw_mode().map_err(|e| format!("terminal: {e}"))?;
+        SCREEN_UP.store(true, Ordering::Relaxed);
         // Before the screen's thread starts reading keys, which would swallow the terminal's answer.
         let typed: Vec<char> = crate::colours::detect().chars().collect();
         // Ctrl-C while the terminal was asked: stop, with the terminal as it was.
@@ -3763,6 +3764,12 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                 let _ = execute!(std::io::stdout(), ratatui::crossterm::terminal::EndSynchronizedUpdate);
             }
         }
+        // A closed Terminal tab revokes the terminal rather than closing it: reads then end at once with nothing,
+        // which crossterm takes for input that is ready, forever, and never for the error below. bla spun at full
+        // speed with voice mode's microphone open. The terminal itself says whether it is still one.
+        if !terminal_there() {
+            terminal_gone();
+        }
         match event::poll(Duration::from_millis(30)) {
             Ok(true) => {}
             Ok(false) => continue,
@@ -3793,6 +3800,9 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                 Ok(Event::FocusGained) if repainted.elapsed() > Duration::from_secs(1) => s.repaint = true,
                 _ => {}
             }
+            if !terminal_there() {
+                terminal_gone();
+            }
             if !event::poll(Duration::ZERO).unwrap_or(false) {
                 break;
             }
@@ -3800,6 +3810,23 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
         s.dirty = true;
     }
     restore();
+}
+
+/// Set while the full screen is up: only then does a terminal that stopped being one mean the user's window is gone
+/// (`bla "question" < file` never had one).
+static SCREEN_UP: AtomicBool = AtomicBool::new(false);
+
+/// The screen opens only on a terminal keyboard (stdin); its output may go to a file (`bla > log.txt`), so the keyboard
+/// is what tells a revoked terminal.
+fn terminal_there() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal()
+}
+
+/// Whether the screen's terminal is gone: a hang-up then always ends bla, even in the middle of an answer, where a
+/// signal otherwise only stops that answer.
+pub fn lost_terminal() -> bool {
+    SCREEN_UP.load(Ordering::Relaxed) && !terminal_there()
 }
 
 /// The terminal went away under us: end bla (and voice mode with it) the way a hang-up would. There is nobody left
@@ -3887,6 +3914,12 @@ mod tests {
         assert_eq!((big.width(), big.height()), (1600, 800));
         let small = fit_picture(image::DynamicImage::new_rgb8(300, 200));
         assert_eq!((small.width(), small.height()), (300, 200));
+    }
+
+    #[test]
+    fn output_to_a_file_is_not_a_lost_terminal() {
+        // Tests run with their output captured, as `bla "question" > file` does: with no screen up, nothing is lost.
+        assert!(!lost_terminal());
     }
 
     #[test]
