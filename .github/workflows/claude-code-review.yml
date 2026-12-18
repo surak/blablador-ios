@@ -29,7 +29,7 @@ jobs:
        contains(github.event.comment.body, '/blablador-review') &&
        contains(fromJSON('["OWNER","MEMBER","COLLABORATOR"]'), github.event.comment.author_association))
     runs-on: ubuntu-latest
-    # Vendored libraries (shared/web/*.min.*) are skipped; see --append-system-prompt.
+    # Six vendored libraries in shared/web are skipped (CI checks them against npm); see --append-system-prompt.
     timeout-minutes: 60
     # Claude Code talks the Anthropic Messages API to Blablador: it accepts
     # Authorization: Bearer and rejects x-api-key. Every model role maps to the
@@ -77,4 +77,4 @@ jobs:
             "Bash(gh pr checks:*)" "Bash(gh pr comment:*)" "Bash(gh issue view:*)"
             "Bash(gh issue list:*)" "Bash(gh search:*)" "Bash(gh api:*)"
             --disallowedTools "Bash(git push:*)" "mcp__github_file_ops"
-            --append-system-prompt "Files matching shared/web/*.min.js and shared/web/*.min.css are third-party libraries as npm publishes them, verified against npm's hashes by scripts/web-assets.py. Never read, diff or review them. Do not fetch the pull request's whole diff at once: list the changed files with gh pr diff --name-only, then read the diff of each other file separately."
+            --append-system-prompt "Six files are third-party libraries as npm publishes them: shared/web/katex.min.js, shared/web/auto-render.min.js, shared/web/katex.min.css, shared/web/marked.min.js, shared/web/mermaid.min.js and shared/web/purify.min.js. The required lint check runs scripts/web-assets.py --verify, which downloads the pinned npm packages and fails unless these files are byte for byte the published ones, so do not read or review their contents; review changes to scripts/web-assets.py, its pinned hashes and the workflows that run it instead. Review every other file under shared/web normally. Do not fetch the whole pull request diff at once: list the changed files with gh pr diff --name-only, then read the diff of each other file separately."
