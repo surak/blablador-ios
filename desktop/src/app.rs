@@ -697,10 +697,10 @@ impl App {
                     }
                 }
                 Event::EndTalk(chat) => self.talk_ending = Some(chat),
-                Event::Heard(result, overlapped, busy) => {
+                Event::Heard(result, overlapped, busy, chat) => {
                     self.talk_busy = false;
                     match result {
-                        Ok(text) => self.heard(text, overlapped, busy),
+                        Ok(text) => self.heard(text, overlapped, busy, chat),
                         Err(error) => self.error = Some(error),
                     }
                 }
@@ -1192,7 +1192,7 @@ impl App {
 
     /// A turn heard while talking: our own voice coming back is dropped, talking while Blablador speaks stops it,
     /// and anything else is asked in the open chat.
-    fn heard(&mut self, text: String, overlapped: bool, busy: bool) {
+    fn heard(&mut self, text: String, overlapped: bool, busy: bool, chat: Option<Uuid>) {
         if self.talk.is_none() || text.trim().is_empty() {
             return;
         }
@@ -1200,13 +1200,15 @@ impl App {
         let stop = audio::is_stop(&audio::words(&text)) || (overlapped && audio::is_stop(&audio::words(&audio::echo_rest(&text, &self.talk_said))));
         if stop {
             self.stop_playing();
-            if let Some(id) = self.current.filter(|id| self.running.contains_key(id)) {
+            // The request of the chat it was heard in, even if another is on screen now.
+            if let Some(id) = chat.filter(|id| self.running.contains_key(id)) {
                 self.stop(id);
             }
             return;
         }
-        // Heard while a request ran: only a stop counts, even if its answer has started playing since.
-        if busy {
+        // Heard while a request ran: only a stop counts, even if its answer has started playing since. And a turn
+        // heard in one chat is not asked in another the user has switched to meanwhile.
+        if busy || chat != self.current {
             return;
         }
         // The tail of our own voice and the user answering it, heard as one turn: only the user's part is asked.
@@ -1252,7 +1254,9 @@ impl App {
             }
         }
         if let Some(talk) = &self.talk {
-            while let Ok((turn, overlapped)) = talk.turns.try_recv() {
+            let working = self.current.is_some_and(|id| self.running.contains_key(&id));
+            talk.working(working);
+            while let Ok((turn, overlapped, during)) = talk.turns.try_recv() {
                 if self.talk_busy {
                     continue;
                 }
@@ -1261,11 +1265,13 @@ impl App {
                 let api = self.api();
                 let language = self.settings.speech_language.clone();
                 let events = self.events.clone();
-                // Judged now, when the turn was heard, not once Whisper is done and the request may have ended.
-                let busy = self.current.is_some_and(|id| self.running.contains_key(&id));
+                // Judged while the turn was heard (by the microphone's thread) and now, not once Whisper is done
+                // and the request may have ended.
+                let busy = during || working;
+                let chat = self.current;
                 self.runtime.spawn(async move {
                     let text = media::transcribe(&api, &wav, Some(&language)).await.map_err(|e| format!("Whisper: {e:#}"));
-                    events.send(Event::Heard(text, overlapped, busy));
+                    events.send(Event::Heard(text, overlapped, busy, chat));
                 });
             }
         }

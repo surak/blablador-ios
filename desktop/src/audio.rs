@@ -308,8 +308,11 @@ pub struct Talk {
     quiet_until: Arc<Mutex<Instant>>,
     level: Arc<Mutex<f32>>,
     hearing: Arc<AtomicBool>,
-    /// Each turn, and whether it overlapped our own voice (the echo of its last words may open it).
-    pub turns: Receiver<(Vec<f32>, bool)>,
+    /// A request is running: a turn that overlaps it at any point is only heard as a stop.
+    working: Arc<AtomicBool>,
+    /// Each turn; whether it overlapped our own voice (the echo of its last words may open it); and whether a
+    /// request ran while it was heard.
+    pub turns: Receiver<(Vec<f32>, bool, bool)>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -321,10 +324,11 @@ impl Talk {
         let quiet_until = Arc::new(Mutex::new(Instant::now()));
         let level = Arc::new(Mutex::new(0.0));
         let hearing = Arc::new(AtomicBool::new(false));
+        let working = Arc::new(AtomicBool::new(false));
         let (sink, turns) = channel();
         let (ready, opened) = channel::<Result<(), String>>();
         let thread = {
-            let (stop, muted, quiet_until, level, hearing) = (stop.clone(), muted.clone(), quiet_until.clone(), level.clone(), hearing.clone());
+            let (stop, muted, quiet_until, level, hearing, working) = (stop.clone(), muted.clone(), quiet_until.clone(), level.clone(), hearing.clone(), working.clone());
             std::thread::Builder::new()
                 .name("blablador-talk".into())
                 .spawn(move || {
@@ -341,6 +345,9 @@ impl Talk {
                     // A turn heard while the room still rings with our voice: kept, and the echo cut off it later
                     // (`after_echo`), or the user answering at once is lost with it.
                     let mut overlapped = false;
+                    // Whether a request ran at some point while this turn was heard: one that ended during the
+                    // pause that closes the turn still counts.
+                    let mut during = false;
                     while !stop.load(Ordering::Relaxed) {
                         let samples = std::mem::take(&mut *lock(&heard));
                         let playing = muted.load(Ordering::Relaxed);
@@ -348,12 +355,20 @@ impl Talk {
                         if (turns.started.is_some() || turns.level > 0.33) && ringing {
                             overlapped = true;
                         }
+                        let busy = working.load(Ordering::Relaxed);
+                        if busy && (turns.started.is_some() || turns.level > 0.33) {
+                            during = true;
+                        }
                         for turn in turns.feed(&samples) {
                             if !playing && turn.len() as f32 / WHISPER_RATE as f32 >= MIN_SPEECH.as_secs_f32() {
-                                let _ = sink.send((turn, std::mem::take(&mut overlapped)));
+                                let _ = sink.send((turn, std::mem::take(&mut overlapped), during || busy));
                                 wake();
                             }
                             overlapped = false;
+                            during = false;
+                        }
+                        if !busy && turns.started.is_none() {
+                            during = false;
                         }
                         if playing {
                             turns.reset();
@@ -371,7 +386,7 @@ impl Talk {
                 .map_err(|e| format!("microphone: {e}"))?
         };
         opened.recv().unwrap_or_else(|_| Err("The microphone didn't open.".into()))?;
-        Ok(Talk { stop, muted, quiet_until, level, hearing, turns, thread: Some(thread) })
+        Ok(Talk { stop, muted, quiet_until, level, hearing, working, turns, thread: Some(thread) })
     }
 
     /// Blablador starts or stops speaking.
@@ -384,6 +399,11 @@ impl Talk {
 
     pub fn level(&self) -> f32 {
         *lock(&self.level)
+    }
+
+    /// A request starts or ends.
+    pub fn working(&self, on: bool) {
+        self.working.store(on, Ordering::Relaxed);
     }
 
     pub fn hearing(&self) -> bool {

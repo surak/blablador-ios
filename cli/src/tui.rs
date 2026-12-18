@@ -3126,12 +3126,13 @@ fn key(s: &mut State, k: KeyEvent, lines: &Sender<Option<String>>, cancel: &Atom
                     v.hush();
                 }
                 s.toast("Stopping…");
+            } else if s.voice.as_ref().is_some_and(|v| v.drop_turn()) {
+                // A turn being heard first, as the status line says; drop_turn refuses while a sentence plays.
+                s.toast("Dropped what you said");
             } else if s.voice.as_ref().is_some_and(|v| v.speaking()) {
                 if let Some(v) = &s.voice {
                     v.hush();
                 }
-            } else if s.voice.as_ref().is_some_and(|v| v.drop_turn()) {
-                s.toast("Dropped what you said");
             } else if s.viewing.is_some() && s.input.is_empty() {
                 // The other way out of an agent or a conversation you went into: straight back to this one.
                 s.viewing = None;

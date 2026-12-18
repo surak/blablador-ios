@@ -394,7 +394,7 @@ fn shown(s: &Shared) -> Mode {
         Mode::Speaking | Mode::Hearing | Mode::Transcribing => s.mode,
         _ if s.muted => Mode::Muted,
         // The next sentence of an answer being made counts as speaking, as it does for Esc.
-        _ if s.pending > 0 => Mode::Speaking,
+        _ if s.speaking || s.pending > 0 => Mode::Speaking,
         _ if s.busy => Mode::Waiting,
         _ => Mode::Listening,
     }
@@ -765,30 +765,39 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
         shared.lock().unwrap_or_else(|e| e.into_inner()).set(Mode::Listening);
         return;
     }
+    // The tail of our own voice and the user answering it, heard as one turn: what we said is cut off the front,
+    // and what is left is the user's, if it is enough new words to be theirs. Before the language is judged, so
+    // our echo doesn't decide it.
+    let cut = |text: &str| {
+        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+        let rest = after_echo(text, s.spoken.make_contiguous());
+        if rest.is_none() {
+            s.set(Mode::Listening);
+            log(&format!("-> ignored (only our own voice) text={text:?}"));
+        }
+        rest
+    };
+    if overlapped {
+        let Some(rest) = cut(&text) else { return };
+        log(&format!("-> echo cut off, kept {rest:?}"));
+        text = rest;
+        heard = words(&text);
+    }
     let (language, again) = settle_language(ours.as_deref(), heard_in.as_deref(), heard.len());
     if again {
         if let Ok((t, _)) = api.transcribe_detect(&wav, language.as_deref()) {
             text = t;
+            if overlapped {
+                let Some(rest) = cut(&text) else { return };
+                text = rest;
+            }
             heard = words(&text);
         }
     }
     let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
     s.language = language;
     s.set(Mode::Listening);
-    if overlapped {
-        // The tail of our own voice and the user answering it, heard as one turn: what we said is cut off the
-        // front, and what is left is the user's, if it is enough new words to be theirs.
-        match after_echo(&text, s.spoken.make_contiguous()) {
-            Some(rest) => {
-                log(&format!("-> echo cut off, kept {rest:?}"));
-                text = rest;
-            }
-            None => {
-                log(&format!("-> ignored (only our own voice) text={text:?}"));
-                return;
-            }
-        }
-    } else if text.trim().is_empty() || (Instant::now() < s.quiet_until + ECHO_AFTER && is_echo(&heard, s.spoken.make_contiguous())) {
+    if !overlapped && (text.trim().is_empty() || (Instant::now() < s.quiet_until + ECHO_AFTER && is_echo(&heard, s.spoken.make_contiguous()))) {
         // Long after we spoke the room no longer rings: a turn sharing our words then is the user quoting us.
         log(&format!("-> ignored (echo or empty) again={again} text={text:?}"));
         return;
@@ -1469,6 +1478,12 @@ mod tests {
         let watch = Watch(Arc::new(Mutex::new(Shared::new(None, Engine::Local))));
         watch.0.lock().unwrap().pending = 1;
         assert_eq!(watch.status().mode, Mode::Speaking, "the next sentence being made shows as speaking");
+        // A turn heard while a sentence plays puts the mode back to listening; Esc still hushes, so it shows speaking.
+        let watch = Watch(Arc::new(Mutex::new(Shared::new(None, Engine::Local))));
+        watch.0.lock().unwrap().speaking = true;
+        watch.0.lock().unwrap().mode = Mode::Listening;
+        assert_eq!(watch.status().mode, Mode::Speaking);
+        assert!(watch.speaking());
         watch.set_busy(true);
         watch.0.lock().unwrap().mode = Mode::Hearing;
         assert!(watch.status().busy, "Esc stops the request: the status line says so");
