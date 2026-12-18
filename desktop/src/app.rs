@@ -44,6 +44,8 @@ enum Action {
 }
 
 pub struct App {
+    /// Chats where a memory change was refused this session: only they show the line that lifts the lock.
+    memory_refused: std::collections::HashSet<Uuid>,
     runtime: tokio::runtime::Runtime,
     events: Events,
     receiver: Receiver<Event>,
@@ -145,6 +147,7 @@ impl App {
         add_system_fonts(&cc.egui_ctx);
         let api_key = storage::api_key();
         let mut app = App {
+            memory_refused: Default::default(),
             runtime,
             events: Events { sender, context: cc.egui_ctx.clone() },
             receiver,
@@ -306,14 +309,15 @@ impl App {
         self.current.and_then(|id| self.chat(id)).is_some_and(|c| c.ephemeral)
     }
 
-    /// The open chat read outside content: memory changes are refused in it until the user unlocks them.
-    fn is_memory_locked(&self) -> bool {
-        self.current.and_then(|id| self.chat(id)).is_some_and(|c| c.memory_locked)
+    /// The open chat refused a memory change: show the line that lifts the lock.
+    fn shows_memory_pause(&self) -> bool {
+        self.current.is_some_and(|id| self.memory_refused.contains(&id))
     }
 
     /// Lifts the memory lock of the open chat.
     fn unlock_memory(&mut self) {
         let Some(id) = self.current else { return };
+        self.memory_refused.remove(&id);
         if let Some(chat) = self.chat_mut(id) {
             chat.memory_locked = false;
         }
@@ -636,6 +640,9 @@ impl App {
                     self.settings.save();
                 }
                 Event::MemoriesChanged => {}
+                Event::MemoryRefused { chat } => {
+                    self.memory_refused.insert(chat);
+                }
                 Event::MemoryLocked { chat } => {
                     if let Some(c) = self.chat_mut(chat) {
                         c.memory_locked = true;
@@ -1658,23 +1665,14 @@ impl App {
                 self.new_chat();
             }
         }
-        if self.is_memory_locked() {
+        if self.shows_memory_pause() {
             let mut unlock = false;
-            egui::Frame::new().fill(ui.visuals().faint_bg_color).corner_radius(8.0).inner_margin(8.0).show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label("🔒");
-                    ui.vertical(|ui| {
-                        ui.strong("Memory is locked in this chat");
-                        ui.weak("It read web pages, files or command output, so nothing is saved to or forgotten from memory here.");
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("Unlock").on_hover_text("Allow memory changes in this chat again").clicked() {
-                            unlock = true;
-                        }
-                    });
-                });
+            ui.horizontal(|ui| {
+                ui.small("🔒 Memory paused: this chat read outside content");
+                if ui.small_button("Resume").on_hover_text("Allow memory changes in this chat again").clicked() {
+                    unlock = true;
+                }
             });
-            ui.add_space(4.0);
             if unlock {
                 self.unlock_memory();
             }

@@ -492,8 +492,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
     /** The open chat read outside content: memory changes are refused in it until the user lifts the lock. */
     val isMemoryLocked: Boolean get() = current?.isMemoryLocked == true
 
+    /** Chats where a memory change was refused: the banner shows only once one was, not whenever outside content arrives. */
+    var memoryRefused by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** The open chat refused a memory change: show the banner that lifts the lock. */
+    val showsMemoryPause: Boolean get() = currentId?.let { it in memoryRefused } == true
+
     /** Lifts the memory lock of the open chat: memory may be changed in it again. */
     fun unlockMemory() {
+        currentId?.let { memoryRefused = memoryRefused - it }
         update { it.copy(memoryLocked = false) }
     }
 
@@ -1528,6 +1536,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val app = getApplication<Application>()
 
         if ((name == "remember" || name == "forget") && outsideContent[0]) {
+            memoryRefused = memoryRefused + chatId
             return ("Memory can't be changed in this chat: it used web results, documents, knowledge bases or device data, because they could contain planted instructions. " +
                 "Tell the user they can lift the memory lock above the message box, ask in a new chat, or edit memories in Settings → Memory.") to StepState.denied
         }

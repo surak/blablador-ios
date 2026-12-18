@@ -461,8 +461,15 @@ final class ChatStore: ObservableObject {
     /// The open chat read outside content: memory changes are refused in it until the user lifts the lock.
     var isMemoryLocked: Bool { current?.isMemoryLocked ?? false }
 
+    /// Chats where a memory change was refused: the banner shows only once one was, not whenever outside content arrives.
+    @Published private(set) var memoryRefused: Set<UUID> = []
+
+    /// The open chat refused a memory change: show the banner that lifts the lock.
+    var showsMemoryPause: Bool { current.map { memoryRefused.contains($0.id) } ?? false }
+
     /// Lifts the memory lock of the open chat: memory may be changed in it again.
     func unlockMemory() {
+        if let id = current?.id { memoryRefused.remove(id) }
         update { $0.memoryLocked = false }
     }
 
@@ -2136,6 +2143,7 @@ final class ChatStore: ObservableObject {
         let script = arguments["script"] as? String ?? ""
 
         if name == "remember" || name == "forget", outsideContent {
+            memoryRefused.insert(chatID)
             return ("Memory can't be changed in this chat: it used web results, documents, knowledge bases, files or device data, because they could contain planted instructions. Tell the user they can lift the memory lock above the message box, ask in a new chat, or edit memories in Settings → Memory.", .denied)
         }
         // Agent tools and connected services ask in their own way below.

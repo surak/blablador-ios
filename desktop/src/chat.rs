@@ -71,6 +71,8 @@ pub enum Event {
     MemoriesChanged,
     /// The reply read outside content: its chat locks memory until the user lifts it.
     MemoryLocked { chat: Uuid },
+    /// A memory change was refused there because of the lock: the banner to lift it shows from now on.
+    MemoryRefused { chat: Uuid },
     KnowledgeProgress { base: Uuid, text: Option<String> },
     KnowledgeAdded { base: Uuid, document: knowledge::Document, model: String },
     /// A picture attached to the next question has been looked at.
@@ -498,6 +500,7 @@ async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<
         }
         "remember" | "forget" if *outside => {
             // Text from the web or a file could otherwise plant memories.
+            events.send(Event::MemoryRefused { chat: turn.chat });
             return ("Memory is locked in this chat because it read web pages, files or command output. Ask the user to tell you directly, or to unlock memory for this chat above the message box.".into(), StepState::Denied);
         }
         "remember" => {
