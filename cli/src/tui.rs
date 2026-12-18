@@ -500,6 +500,8 @@ struct State {
     picture_areas: Vec<Rect>,
     /// The session on screen, so a title made on the side for another one is not shown.
     session_id: String,
+    /// The terminal is lent to another program (`/login`): nothing is drawn or written until it comes back.
+    suspended: bool,
     input: Vec<char>,
     cursor: usize,
     history: Vec<String>,
@@ -599,6 +601,7 @@ impl State {
             graphics: None,
             picture_areas: Vec::new(),
             session_id: String::new(),
+            suspended: false,
             input: Vec::new(),
             cursor: 0,
             history: Vec::new(),
@@ -790,6 +793,7 @@ impl Screen {
             graphics,
             picture_areas: Vec::new(),
             session_id: String::new(),
+            suspended: false,
             cursor: typed.len(),
             input: typed,
             history,
@@ -903,8 +907,9 @@ impl Screen {
         move |name: &str| {
             {
                 let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
-                // Checked under the lock, which closing the screen also takes: never drawn on a terminal given back.
-                if !wanted.load(std::sync::atomic::Ordering::Relaxed) || s.session_id != session || crate::session::has_custom_name(&session) {
+                // Checked under the lock, which closing or lending the screen also takes: never drawn on a terminal
+                // given back or lent to /login.
+                if s.suspended || !wanted.load(std::sync::atomic::Ordering::Relaxed) || s.session_id != session || crate::session::has_custom_name(&session) {
                     return;
                 }
                 s.info.name = crate::util::clip(name.trim(), 60).to_string();
@@ -1171,6 +1176,7 @@ impl Screen {
     /// Gives the terminal back for a moment, for something that talks to the user in the ordinary way (`/login`
     /// asks for a key with a hidden prompt). The screen comes back when the guard is dropped.
     pub fn suspend(&self) -> Suspend<'_> {
+        self.with(|s| s.suspended = true);
         restore();
         Suspend { screen: self, resumed: false }
     }
@@ -1212,7 +1218,10 @@ impl Suspend<'_> {
             let _ = execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
         }
         // Painted whole again: the other program wrote over the screen.
-        self.screen.with(|s| s.dirty = true);
+        self.screen.with(|s| {
+            s.suspended = false;
+            s.dirty = true;
+        });
     }
 }
 
@@ -3770,7 +3779,7 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
             let animating = s.busy || s.items.iter().any(|i| !i.done);
             // The logo blinks even while nothing else on the screen changes.
             let blink = blinking(tick);
-            let drawing = full || s.dirty || blink != was_blinking || (animating && tick != last_tick);
+            let drawing = !s.suspended && (full || s.dirty || blink != was_blinking || (animating && tick != last_tick));
             // Every frame, not only the full repaints, goes out as one synchronized update: a terminal that shows the
             // screen while a frame is half written (Ghostty did, every few seconds, at the logo's blink) can't flicker.
             if drawing {

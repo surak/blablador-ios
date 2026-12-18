@@ -1008,8 +1008,8 @@ fn keep_title(agent: &mut Agent, screen: &tui::Screen, pending: &mut Option<Pend
     *pending = None;
     // A name the user gave meanwhile stands, even one that is the first line again.
     if ours && !crate::session::has_custom_name(&agent.session.id) && agent.session.rename(&title).is_ok() {
-        // Named everywhere, as /rename does: the app's history and the live registry too.
-        app_chats::rename(&agent.session.id, &agent.session.title());
+        // The live registry knows it by this name too. The app gets it as the chat's title when the chat is shared
+        // (chat_json), not as a name the user chose: /rename --reset must still undo it everywhere.
         if let Some(me) = &agent.registered {
             me.lock().unwrap_or_else(|e| e.into_inner()).called(&agent.session.title());
         }
