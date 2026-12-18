@@ -139,7 +139,9 @@ The line above the input shows what the microphone is doing and what Esc does ri
 
 Ctrl-T turns the microphone off and on at any moment without ending voice mode. While a request runs or bla
 speaks, speech counts only as a possible stop, so bla neither answers its own echo nor queues what the room says
-as another question. You can answer as soon as it stops: the echo of its last words is cut off your turn.
+as another question. You can answer as soon as it stops: the echo of its last words is cut off your turn. To end voice mode, tell bla you are done
+talking, in your own words and language: the model understands it and closes the microphone after its goodbye.
+The voice reads each answer in the answer's own language, whatever language Whisper guessed for your question.
 
 The first `/voice` makes your terminal ask for the microphone, and the permission belongs to the terminal
 program, not to bla. On Linux, building needs the ALSA headers (`sudo apt-get install libasound2-dev`).

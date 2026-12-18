@@ -138,6 +138,9 @@ struct Shared {
     engine: Engine,
     /// The local voice picked for `language`, looked up once per language.
     local_voice: Option<(Option<String>, Option<String>)>,
+    /// The language of the answer being read, from its own words: the voice follows what it reads, not what Whisper
+    /// guessed the user spoke. None until the answer's first sentence says.
+    reply_language: Option<String>,
     /// Drama 3's first sentence, as the reference for the rest: (WAV as base64, its text).
     reference: Option<(String, String)>,
 }
@@ -170,6 +173,7 @@ impl Shared {
             language: language.filter(|l| !l.is_empty()),
             engine,
             local_voice: None,
+            reply_language: None,
             reference: None,
         }
     }
@@ -258,6 +262,10 @@ impl Voice {
         {
             // Once the user stopped this answer (Esc or a stop word), the rest of it stays unsaid.
             let mut s = self.shared.lock().unwrap_or_else(|e| e.into_inner());
+            if !s.streaming {
+                // A new answer: its own language is found again.
+                s.reply_language = None;
+            }
             s.streaming = true;
             if s.silenced {
                 drop(s);
@@ -292,6 +300,16 @@ impl Voice {
         if let Some(tx) = &self.sentences {
             let _ = tx.send(sentence);
         }
+    }
+
+    /// Closes the microphone now and the loudspeaker once it has said what it was given: a goodbye is heard.
+    pub fn finish(mut self) {
+        self.shared.lock().unwrap_or_else(|e| e.into_inner()).muted = true;
+        self.sentences = None;
+        if let Some(speaker) = self.threads.pop() {
+            let _ = speaker.join();
+        }
+        self.shut();
     }
 
     /// Closes the microphone and the loudspeaker.
@@ -564,11 +582,46 @@ pub fn is_stop(heard: &[String]) -> bool {
 /// (the conversation's language from now on, whether to transcribe again in it).
 pub fn settle_language(ours: Option<&str>, heard_in: Option<&str>, words: usize) -> (Option<String>, bool) {
     match (ours, heard_in) {
-        (None, Some(l)) => (Some(l.to_string()), false),
+        // A short first turn doesn't settle it: "Is Bolsonaro alive?" is heard as Portuguese for the name in it.
+        (None, Some(l)) if words >= SWITCH_WORDS => (Some(l.to_string()), false),
+        (None, _) => (None, false),
         (Some(o), Some(l)) if o != l && words >= SWITCH_WORDS => (Some(l.to_string()), false),
         (Some(o), Some(l)) if o != l => (Some(o.to_string()), true),
         (o, _) => (o.map(str::to_string), false),
     }
+}
+
+/// The language a piece of text is written in, from its script or its most common small words; None when it doesn't
+/// say clearly (a name, a number, a word or two).
+pub fn language_of(text: &str) -> Option<&'static str> {
+    let script = |range: &dyn Fn(char) -> bool| text.chars().filter(|&c| range(c)).count();
+    let letters = text.chars().filter(|c| c.is_alphabetic()).count().max(1);
+    for (lang, range) in [
+        ("ru", &(|c: char| ('\u{400}'..='\u{4ff}').contains(&c)) as &dyn Fn(char) -> bool),
+        ("he", &|c: char| ('\u{590}'..='\u{5ff}').contains(&c)),
+        ("ar", &|c: char| ('\u{600}'..='\u{6ff}').contains(&c)),
+        ("ko", &|c: char| ('\u{ac00}'..='\u{d7af}').contains(&c)),
+        ("ja", &|c: char| ('\u{3040}'..='\u{30ff}').contains(&c)),
+        ("zh", &|c: char| ('\u{4e00}'..='\u{9fff}').contains(&c)),
+    ] {
+        if script(range) * 2 > letters {
+            return Some(lang);
+        }
+    }
+    const SMALL: &[(&str, &[&str])] = &[
+        ("en", &["the", "and", "is", "of", "to", "in", "it", "that", "for", "was", "his", "with", "this", "are", "you", "on", "not", "but", "be", "has", "have", "what", "after"]),
+        ("pt", &["o", "os", "as", "de", "do", "da", "dos", "das", "que", "não", "é", "em", "um", "uma", "com", "para", "por", "ele", "ela", "mas", "foi", "está", "isso", "no", "na", "você"]),
+        ("es", &["el", "los", "las", "de", "del", "que", "no", "es", "en", "un", "una", "con", "para", "por", "pero", "fue", "está", "y", "lo", "se", "usted"]),
+        ("fr", &["le", "la", "les", "de", "des", "du", "que", "ne", "pas", "est", "en", "un", "une", "et", "pour", "avec", "il", "elle", "vous", "nous", "mais", "dans", "sur"]),
+        ("de", &["der", "die", "das", "und", "ist", "nicht", "ein", "eine", "mit", "zu", "den", "dem", "von", "für", "sie", "er", "es", "auf", "ich", "auch", "aber"]),
+        ("it", &["il", "lo", "gli", "di", "che", "non", "è", "un", "una", "con", "per", "ma", "del", "della", "sono", "anche", "questo", "ha"]),
+        ("nl", &["de", "het", "een", "en", "van", "dat", "niet", "is", "met", "voor", "op", "ook", "maar", "zijn", "je", "wat"]),
+    ];
+    let words: Vec<String> = text.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(|w| w.to_lowercase()).collect();
+    let mut scores: Vec<(&str, usize)> = SMALL.iter().map(|(l, small)| (*l, words.iter().filter(|w| small.contains(&w.as_str())).count())).collect();
+    scores.sort_by(|a, b| b.1.cmp(&a.1));
+    let (best, second) = (scores[0], scores[1]);
+    (best.1 >= 2 && best.1 > second.1).then_some(best.0)
 }
 
 // ── the microphone ───────────────────────────────────────────────────────────
@@ -970,7 +1023,18 @@ fn speak(shared: Arc<Mutex<Shared>>, api: Api, voice: Option<String>, queue: Rec
                     log("say end");
                 }
             }
-            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                // Nothing more will come: what is already in the loudspeaker is said to the end, unless hushed.
+                while !play.lock().unwrap_or_else(|e| e.into_inner()).is_empty() {
+                    let s = shared.lock().unwrap_or_else(|e| e.into_inner());
+                    if s.hush || s.stop {
+                        break;
+                    }
+                    drop(s);
+                    std::thread::sleep(Duration::from_millis(30));
+                }
+                break;
+            }
         }
     }
     let _ = stream.pause();
@@ -980,8 +1044,13 @@ fn speak(shared: Arc<Mutex<Shared>>, api: Api, voice: Option<String>, queue: Rec
 /// (Drama 3 when the computer has none), or Drama 3 with its first sentence as the reference.
 fn synthesize(shared: &Arc<Mutex<Shared>>, api: &Api, voice: Option<&str>, sentence: &str) -> Result<(Vec<f32>, u32), String> {
     let (engine, language, cached, reference) = {
-        let s = shared.lock().unwrap_or_else(|e| e.into_inner());
-        (s.engine, s.language.clone(), s.local_voice.clone(), s.reference.clone())
+        let mut s = shared.lock().unwrap_or_else(|e| e.into_inner());
+        // One voice for the whole answer: the language of its first sentence that says which it is.
+        if s.reply_language.is_none() {
+            s.reply_language = language_of(sentence).map(str::to_string);
+        }
+        let language = s.reply_language.clone().or_else(|| s.language.clone());
+        (s.engine, language, s.local_voice.clone(), s.reference.clone())
     };
     if engine == Engine::Local {
         let picked = match cached {
@@ -1450,6 +1519,13 @@ short sentences, no lists, no tables, no code blocks, no markdown decoration, no
 Say the one thing that answers them, in at most a few sentences, and offer the detail instead of giving it. \
 When you have to show code or a long file, say so in one sentence and put it on the screen rather than reading it out.";
 
+/// The tool the model is given in voice mode to end it.
+pub const END_TOOL: &str = "end_voice";
+pub const END_TOOL_DESCRIPTION: &str = "End the spoken conversation: the microphone closes and the user goes back to typing. \
+Call it when the user means they are done talking or want you to stop listening, however they put it and in any language \
+(\"that's all, thanks\", \"you can stop listening\", \"pode desligar\"). Not for \"stop\" alone, which only interrupts your answer, \
+and not when they are only talking about listening.";
+
 /// Whisper for a sound file somebody sent, rather than a turn at the microphone.
 pub fn transcribe_file(endpoint: &str, key: &str, audio: &[u8], filename: &str, content_type: &str, language: Option<&str>) -> Result<String, String> {
     Api::new(endpoint, key.to_string()).transcribe_file(audio, filename, content_type, language)
@@ -1479,6 +1555,15 @@ mod tests {
 
     fn spoken(text: &str) -> VecDeque<String> {
         words(text).into_iter().collect()
+    }
+
+    #[test]
+    fn the_voice_follows_the_language_of_the_answer() {
+        assert_eq!(language_of("Jair Bolsonaro is serving his sentence in closed regime in Brazil for the attempted coup."), Some("en"));
+        assert_eq!(language_of("Jair Bolsonaro está cumprindo pena em regime fechado no Brasil, e não deve sair tão cedo."), Some("pt"));
+        assert_eq!(language_of("Der Zug fährt heute nicht, aber morgen ist es wieder möglich."), Some("de"));
+        assert_eq!(language_of("Жаир Болсонару отбывает наказание."), Some("ru"));
+        assert_eq!(language_of("Jair Bolsonaro."), None, "a name says nothing");
     }
 
     #[test]

@@ -1032,6 +1032,18 @@ impl Screen {
         Ok(format!("Talking{language}; {reader}. While an answer runs only \"stop\" is heard; Esc drops what you are saying, Ctrl-T mutes, /voice off ends it."))
     }
 
+    /// Ends voice mode after the last answer has been said, as when the user said goodbye.
+    pub fn finish_voice(&mut self) -> bool {
+        self.with(|s| s.voice = None);
+        match self.voice.take() {
+            Some(v) => {
+                v.finish();
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn stop_voice(&mut self) -> bool {
         self.with(|s| s.voice = None);
         match self.voice.take() {
@@ -2074,7 +2086,7 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
         };
         // Each state says what Esc and Ctrl-T do in it, and nothing else.
         let hint = match status.mode {
-            crate::voice::Mode::Listening => "   Ctrl-T mutes · /voice off",
+            crate::voice::Mode::Listening => "   Ctrl-T mutes · say you're done, or /voice off",
             crate::voice::Mode::Hearing | crate::voice::Mode::Transcribing => "   Esc drops what you said · Ctrl-T mutes",
             crate::voice::Mode::Speaking => "   Esc or \"stop\" hushes it · Ctrl-T mutes",
             crate::voice::Mode::Waiting => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",

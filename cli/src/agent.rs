@@ -33,6 +33,9 @@ pub struct Agent {
     pub instructions: Option<String>,
     /// While the user is talking rather than typing: write the answer to be heard.
     pub spoken: bool,
+    /// The model understood that the user wants to stop talking and called `end_voice`: the chat ends voice mode
+    /// once this turn is over.
+    pub voice_off: bool,
     /// Whether the system prompt names the model answering (the `modelInPrompt` setting).
     pub name_model: bool,
     /// This conversation's own entry in the agent registry, so its spending is counted beside its children's.
@@ -131,6 +134,7 @@ impl Agent {
             cancel: Arc::new(AtomicBool::new(false)),
             instructions: None,
             spoken: false,
+            voice_off: false,
             name_model: true,
             registered: None,
             system: None,
@@ -268,7 +272,15 @@ impl Agent {
             self.host.event(&ps, &Event::TurnStart { turn });
         }
         self.session.push(Message::user(text));
-        let schemas = self.host.schemas();
+        let mut schemas = self.host.schemas();
+        if self.spoken {
+            // Only while the user talks: ending voice mode is something they say in their own words, in any language,
+            // so the model decides it, not a list of phrases.
+            schemas.push(serde_json::json!({
+                "type": "function",
+                "function": {"name": crate::voice::END_TOOL, "description": crate::voice::END_TOOL_DESCRIPTION, "parameters": {"type": "object", "properties": {}}}
+            }));
+        }
         // A goal is meant to be worked through without coming back to the user, so it gets its own step budget
         // and the nudges that keep it going aren't capped separately: the budget bounds them too. Read once, so a
         // goal that is settled halfway through still gets to write its answer.
@@ -588,6 +600,11 @@ impl Agent {
         let mut outputs: Vec<Option<ToolOutput>> = vec![None; calls.len()];
         let mut jobs: Vec<Job> = Vec::new();
         for (index, call) in calls.iter().enumerate() {
+            if self.spoken && bare_name(&call.name) == crate::voice::END_TOOL {
+                self.voice_off = true;
+                outputs[index] = Some(ToolOutput::ok("Voice mode ends when this answer is done. Say a one-line goodbye, nothing more."));
+                continue;
+            }
             let Some(tool) = find_tool(self.host.tools(), &call.name) else {
                 let names: Vec<&str> = self.host.tools().iter().map(|t| t.name()).collect();
                 outputs[index] = Some(ToolOutput::err(format!("There is no tool called {}. The tools are: {}.", call.name, names.join(", "))));

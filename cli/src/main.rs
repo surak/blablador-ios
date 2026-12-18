@@ -1571,7 +1571,14 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
         if let Some(trouble) = screen.voice_trouble() {
             screen.error(&trouble);
         }
-        if screen.voice_ended() {
+        if std::mem::take(&mut agent.voice_off) {
+            // The model heard the user say they are done talking.
+            if screen.finish_voice() {
+                screen.notice("Voice off.");
+            }
+            agent.spoken = false;
+            agent.build_system();
+        } else if screen.voice_ended() {
             screen.stop_voice();
             agent.spoken = false;
             agent.build_system();

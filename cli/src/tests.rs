@@ -303,7 +303,8 @@ fn stop_in_any_language() {
 /// language is written down again in ours, a long one in another language switches.
 #[test]
 fn the_language_of_the_first_turn_is_kept() {
-    assert_eq!(voice::settle_language(None, Some("pt"), 3), (Some("pt".into()), false));
+    assert_eq!(voice::settle_language(None, Some("pt"), 3), (None, false), "\"Is Bolsonaro alive?\" is not Portuguese");
+    assert_eq!(voice::settle_language(None, Some("pt"), 7), (Some("pt".into()), false));
     assert_eq!(voice::settle_language(Some("pt"), Some("he"), 2), (Some("pt".into()), true));
     assert_eq!(voice::settle_language(Some("pt"), Some("pt"), 2), (Some("pt".into()), false));
     assert_eq!(voice::settle_language(Some("pt"), Some("en"), 9), (Some("en".into()), false));
