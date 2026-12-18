@@ -12,10 +12,10 @@ pub fn text_of(path: &Path) -> Result<String> {
     if bytes.starts_with(b"%PDF") {
         return pdf_text(&bytes);
     }
-    if bytes.iter().take(8000).any(|&b| b == 0) {
-        return Err(anyhow!("{} is not a text file, PDF or picture.", path.file_name().unwrap_or_default().to_string_lossy()));
-    }
-    Ok(String::from_utf8_lossy(&bytes).into_owned())
+    // UTF-16, as Windows tools often write, is text too.
+    blablador_models::text::decode(&bytes)
+        .map(|(text, _)| text)
+        .ok_or_else(|| anyhow!("{} is not a text file, PDF or picture.", path.file_name().unwrap_or_default().to_string_lossy()))
 }
 
 /// A photo or screenshot, by its first bytes: these are read by a vision model, not as text.

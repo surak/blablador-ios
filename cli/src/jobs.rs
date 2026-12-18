@@ -384,6 +384,14 @@ pub fn stop(what: &str) -> String {
 /// Only a record of what was let go, not a handle on it: the processes belong to no session now. A shell
 /// job is still its own process group and can be found by pid; an agent carries on writing its own log,
 /// which is readable from its page whether or not anything is watching.
+/// A job's output as text. Its log starts with "$ command" in UTF-8, and the rest is whatever the program wrote: on
+/// Windows that can be UTF-16 or the console's code page, which read as UTF-8 used to come back as nothing at all.
+fn output_text(bytes: &[u8]) -> String {
+    let cut = bytes.iter().position(|&b| b == b'\n').map_or(0, |at| at + 1);
+    let (head, rest) = bytes.split_at(if bytes.starts_with(b"$ ") { cut } else { 0 });
+    format!("{}{}", String::from_utf8_lossy(head), blablador_models::text::lossy(rest))
+}
+
 pub fn left_running() -> Vec<String> {
     let path = util::bla_home().join("left-running.jsonl");
     let Ok(text) = std::fs::read_to_string(path) else { return Vec::new() };
@@ -481,8 +489,8 @@ impl Jobs {
             return crate::team::status_text(dir);
         }
         match &job.log {
-            Some(path) => std::fs::read_to_string(path).unwrap_or_default(),
-            None => String::from_utf8_lossy(&job.output.lock().unwrap().data).to_string(),
+            Some(path) => std::fs::read(path).map(|b| output_text(&b)).unwrap_or_default(),
+            None => output_text(&job.output.lock().unwrap().data),
         }
     }
 

@@ -18,6 +18,7 @@ pub mod outside;
 pub mod public_net;
 /// The key hand-off: an app asks the token generator for a key and collects it once the user approves.
 pub mod handoff;
+pub mod text;
 
 /// The default chat model.
 pub const DEFAULT_MODEL: &str = "deepseek-v4.1-flash-at-hzdr";

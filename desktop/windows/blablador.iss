@@ -1,7 +1,8 @@
 ; The Windows installer: Blablador-<version>-windows-setup.exe, built by .github/workflows/desktop.yml with Inno Setup.
 ; Installs for the user alone (no admin rights) in %LOCALAPPDATA%\Programs\Blablador, the folder docs/app.ps1 uses,
 ; with the app, bla, a Start menu entry and an uninstaller, and puts the folder on the user's PATH so `bla` works in
-; a new terminal. Running a newer setup over an older one updates it; the key and chats live elsewhere and stay.
+; a new terminal. Running a newer setup over an older one updates it; the key and chats live elsewhere and stay. The app
+; asks for a key on its first start.
 ;
 ;   iscc /DVersion=3.12.3 /DSource=<folder with Blablador.exe and bla.exe> blablador.iss
 
@@ -63,40 +64,8 @@ Root: HKCU; Subkey: "Environment"; ValueType: expandsz; ValueName: "Path"; Value
 Filename: "{app}\Blablador.exe"; Description: "Start Blablador"; Flags: nowait postinstall
 
 [Code]
-var
-  KeyPage: TInputQueryWizardPage;
-
-// The first page asks for the API key, so Blablador starts signed in. Empty is fine when updating: the saved key stays.
-procedure InitializeWizard;
-begin
-  KeyPage := CreateInputQueryPage(wpWelcome, 'Your Blablador API key',
-    'Paste your key, then click Next.',
-    'No key yet? Open https://token.blablador.fz-juelich.de/tokens/new?name=Blablador%20for%20Windows&days=365, ' +
-    'sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here. Updating Blablador? Leave this empty to keep the key you have.');
-  KeyPage.Add('API key:', True);
-end;
-
-// Saved by `bla login`, into the Credential Manager entry the app reads; through a file, so it is never in a command line.
-procedure SaveKey;
-var
-  Key, KeyFile: string;
-  Code: Integer;
-begin
-  Key := Trim(KeyPage.Values[0]);
-  if Key = '' then
-    exit;
-  KeyFile := ExpandConstant('{tmp}\key.txt');
-  SaveStringToFile(KeyFile, Key, False);
-  Exec(ExpandConstant('{cmd}'), '/c ""' + ExpandConstant('{app}\bla.exe') + '" login < "' + KeyFile + '""', '',
-    SW_HIDE, ewWaitUntilTerminated, Code);
-  DeleteFile(KeyFile);
-end;
-
-procedure CurStepChanged(CurStep: TSetupStep);
-begin
-  if CurStep = ssPostInstall then
-    SaveKey;
-end;
+// No key page: Blablador signs in on first start, from the Token Generator in the browser, and an update keeps the
+// key it has.
 
 function NotOnPath(Dir: string): Boolean;
 var
