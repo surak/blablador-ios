@@ -358,6 +358,8 @@ boot();
         okhttp3.OkHttpClient.Builder()
             .cache(okhttp3.Cache(java.io.File(appContext.cacheDir, "pyodide"), 400L * 1024 * 1024))
             .callTimeout(java.time.Duration.ofMinutes(5))
+            // Each hop is checked before it is asked for (fetch), never after.
+            .followRedirects(false).followSslRedirects(false)
             .build()
     }
 
@@ -367,7 +369,17 @@ boot();
     private fun fetch(request: WebResourceRequest): android.webkit.WebResourceResponse {
         val headers = request.requestHeaders.filterKeys { it.lowercase() in setOf("accept", "range") }
         val call = okhttp3.Request.Builder().url(request.url.toString()).apply { headers.forEach { (k, v) -> header(k, v) } }.build()
-        val response = runCatching { client.newCall(call).execute() }.getOrNull() ?: return refused()
+        var next = call
+        var response: okhttp3.Response? = null
+        for (hop in 0..5) {
+            if (next.url.scheme != "https" || reachable.none { next.url.toString().startsWith(it) }) break
+            val got = runCatching { client.newCall(next).execute() }.getOrNull() ?: break
+            if (!got.isRedirect) { response = got; break }
+            val to = got.header("Location")?.let { got.request.url.resolve(it) }
+            got.close()
+            next = next.newBuilder().url(to ?: break).build()
+        }
+        if (response == null) return refused()
         if (reachable.none { response.request.url.toString().startsWith(it) }) { response.close(); return refused() }
         val body = response.body ?: run { response.close(); return refused() }
         val type = body.contentType()

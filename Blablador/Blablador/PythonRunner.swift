@@ -169,6 +169,8 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
 
     private func loadedWebView() async throws -> WKWebView {
         if let webView, ready { return webView }
+        // Compiled before the check below, so no other run can get in between the check and the new web view.
+        let rules = try await Self.rules()
         if webView == nil {
             let configuration = WKWebViewConfiguration()
             let store = WKWebsiteDataStore.default() // caches Pyodide between runs
@@ -177,7 +179,7 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
             configuration.userContentController.addUserScript(OfflineRules.noPeers)
             // The page's policy can be got round with its own nonce, which the code can read: the web view itself
             // loads nothing outside Pyodide's folder and PyPI.
-            configuration.userContentController.add(try await Self.rules())
+            configuration.userContentController.add(rules)
             let webView = WKWebView(frame: CGRect(x: 0, y: 0, width: 400, height: 300), configuration: configuration)
             webView.navigationDelegate = self
 #if os(iOS)
@@ -217,13 +219,14 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
     }
 
     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+        guard webView === self.webView else { return }
         ready = true
         readyWaiters.forEach { $0.resume() }
         readyWaiters = []
     }
 
-    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { fail(error) }
-    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { fail(error) }
+    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { if webView === self.webView { fail(error) } }
+    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { if webView === self.webView { fail(error) } }
 
     private func fail(_ error: Error) {
         reset()
@@ -232,6 +235,7 @@ final class PythonRunner: NSObject, WKNavigationDelegate {
     }
 
     func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        guard webView === self.webView else { return }
         fail(RunnerError.failed("Python stopped unexpectedly."))
     }
 

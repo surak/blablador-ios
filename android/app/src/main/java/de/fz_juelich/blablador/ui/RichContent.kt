@@ -270,8 +270,9 @@ fun WebBlock(kind: WebBlockKind, content: String, modifier: Modifier = Modifier)
 @Composable
 fun ArtifactBlock(language: String, code: String) {
     var showCode by remember { mutableStateOf(false) }
-    val previews = canPreviewDocuments()
     val kind = if (language == "mermaid") WebBlockKind.Mermaid else WebBlockKind.Document
+    // A diagram renders offline from the bundled script like Markdown; only a document needs the locks.
+    val previews = kind != WebBlockKind.Document || canPreviewDocuments()
     val document = if (language == "svg" && !code.contains("<html", ignoreCase = true))
         "<!doctype html><html><head><meta name=viewport content='width=device-width'><style>body{margin:0}svg{max-width:100%;height:auto}</style></head><body>$code</body></html>"
     else code
