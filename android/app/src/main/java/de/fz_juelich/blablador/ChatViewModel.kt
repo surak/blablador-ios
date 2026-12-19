@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import de.fz_juelich.blablador.data.AudioPlayback
 import de.fz_juelich.blablador.data.ReasoningReplay
 import de.fz_juelich.blablador.data.ReplyEnd
+import de.fz_juelich.blablador.data.RoleAlternation
 import de.fz_juelich.blablador.data.TextToolCalls
 import de.fz_juelich.blablador.data.KnownAddresses
 import de.fz_juelich.blablador.data.CongestionTracker
@@ -1386,11 +1387,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             // Once only: a round asked again without reasoning (below) is still the final round.
             if (isFinalRound && !stopAsked) {
                 stopAsked = true
-                messages += buildJsonObject { put("role", "user"); put("content", ReasoningReplay.STOP_PROMPT) }
+                RoleAlternation.addNote(messages, ReasoningReplay.STOP_PROMPT)
             }
             // Questions asked aside meanwhile: not for this answer, and not a reason to abandon it.
             asideQuestions.remove(chatId)?.forEach { question ->
-                messages += buildJsonObject { put("role", "user"); put("content", AsideTools.resumeNote(question)) }
+                RoleAlternation.addNote(messages, AsideTools.resumeNote(question))
             }
             val prefix = message(replyId)?.content.orEmpty()
             val reasoningPrefix = message(replyId)?.reasoning.orEmpty()
@@ -1506,7 +1507,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (end == ReplyEnd.cutOff) continuations++ else emptyNudges++
                 val kept = ReplyEnd.kept(answer)
                 if (kept.isNotEmpty()) messages += ReasoningReplay.assistant(kept, thought, endpoint = replayKey)
-                messages += buildJsonObject { put("role", "user"); put("content", if (end == ReplyEnd.cutOff) ReplyEnd.CUT_OFF_NOTE else ReplyEnd.EMPTY_NOTE) }
+                RoleAlternation.addNote(messages, if (end == ReplyEnd.cutOff) ReplyEnd.CUT_OFF_NOTE else ReplyEnd.EMPTY_NOTE)
                 // The cut-off text stays on screen; the continuation follows it. A correction from a later self-check
                 // replaces it too, so the answer's start is remembered.
                 if (end == ReplyEnd.cutOff) {
@@ -1524,7 +1525,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 if (goalOpen && goalStatus() == Goal.Status.active && nudges < GoalTools.MAX_NUDGES) {
                     // Stopped before the goal is settled: keep going.
                     nudges++
-                    messages += buildJsonObject { put("role", "user"); put("content", GoalTools.NUDGE) }
+                    RoleAlternation.addNote(messages, GoalTools.NUDGE)
                     updateMessage(replyId) { it.copy(content = if (it.content.isEmpty()) "" else it.content + "\n\n", status = "Working on the goal…") }
                     continue
                 }
@@ -1536,7 +1537,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 // A correction replaces this round's answer, keeping notes from earlier rounds.
                 checkedPrefix = answerPrefix ?: prefix
                 updateMessage(replyId) { it.copy(status = "Checking the result…") }
-                messages += buildJsonObject { put("role", "user"); put("content", SelfCheck.PROMPT) }
+                RoleAlternation.addNote(messages, SelfCheck.PROMPT)
                 continue
             }
 
@@ -2054,10 +2055,10 @@ internal fun chatHistory(system: String, conversation: Conversation, wireMessage
     val summary = conversation.summary
     val text = if (summary != null && covered > 0)
         "$system\n\nSummary of the earlier part of this chat (those messages are not shown):\n$summary" else system
-    return listOf(buildJsonObject { put("role", "system"); put("content", text) }) +
+    return RoleAlternation.merged(listOf(buildJsonObject { put("role", "system"); put("content", text) }) +
         // A chat asked aside (/btw) carries the chat it came from, so it can be followed up like any other.
         conversation.context.filter { !it.isError }.map(wireMessage) +
-        conversation.messages.drop(covered).filter { !it.isError }.map(wireMessage)
+        conversation.messages.drop(covered).filter { !it.isError }.map(wireMessage))
 }
 
 /** Rough size of a request: text, plus about 3,000 characters per image. */
