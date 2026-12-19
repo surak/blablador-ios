@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.fz_juelich.blablador.data.AudioPlayback
+import de.fz_juelich.blablador.data.ReasoningReplay
 import de.fz_juelich.blablador.data.KnownAddresses
 import de.fz_juelich.blablador.data.CongestionTracker
 import de.fz_juelich.blablador.data.Latency
@@ -1445,6 +1446,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 show(force = true)
                 throw e
             } catch (e: BlabladorException) {
+                // A server that refuses earlier reasoning sent back: ask again without it, and leave it out from now on.
+                if (e.status in setOf(400, 422) && ReasoningReplay.carries(messages) && BlabladorApi.endpoint !in ReasoningReplay.rejected) {
+                    ReasoningReplay.rejected += BlabladorApi.endpoint
+                    val plain = ReasoningReplay.stripped(messages)
+                    messages.clear(); messages += plain
+                    round--
+                    continue
+                }
                 // Model without tool support: answer without tools.
                 if (e.status == 400 && tools.isNotEmpty() && round == 1 && !e.body.contains("image", ignoreCase = true)) {
                     tools = emptyList()
@@ -1454,6 +1463,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             }
 
             val answer = stripToolMarkup(splitThinking(text).second).trim()
+            // This round's thinking goes back with its message, so the model keeps its plan between steps.
+            val thought = joined(reasoning, splitThinking(text).first).trim()
             if (checking && (isFinalRound || calls.isEmpty())) {
                 // The check's verdict: keep the answer, or show the corrected one in its place.
                 val passed = SelfCheck.passed(answer) || (calls.isEmpty() && containsToolMarkup(text))
@@ -1468,7 +1479,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 return outsideContent[0]
             }
             if (calls.isEmpty()) {
-                messages += buildJsonObject { put("role", "assistant"); put("content", answer) }
+                messages += ReasoningReplay.assistant(answer, thought, endpoint = BlabladorApi.endpoint)
                 if (goalOpen && goalStatus() == Goal.Status.active && nudges < GoalTools.MAX_NUDGES) {
                     // Stopped before the goal is settled: keep going.
                     nudges++
@@ -1488,11 +1499,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 continue
             }
 
-            messages += buildJsonObject {
-                put("role", "assistant")
-                put("tool_calls", buildJsonArray { calls.forEach { add(it.wire) } })
-                put("content", if (text.isEmpty()) JsonNull else JsonPrimitive(text))
-            }
+            messages += ReasoningReplay.assistant(text, thought, buildJsonArray { calls.forEach { add(it.wire) } }, BlabladorApi.endpoint)
             // Preambles like "Let me look that up" are status, not part of the answer; notes between plan steps are kept.
             val note = stripToolMarkup(text)
             val keepsNotes = message(replyId)?.plan?.isNotEmpty() == true
