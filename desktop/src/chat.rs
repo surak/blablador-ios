@@ -180,6 +180,63 @@ const CUT_TEXT_NOTE: &str = "Your reply hit the length limit. Continue exactly w
 /// Said once when a reply had neither text nor a tool call.
 const EMPTY_NOTE: &str = "Your reply was empty. Answer the question, or call a tool if you need one.";
 
+/// Tool calls a model wrote into its text because the server didn't parse them: `<tool_call>{"name": …,
+/// "arguments": …}</tool_call>` (Hermes, Qwen) or `<function=name><parameter=key>value</parameter></function>`
+/// (Qwen coder), with or without the `<tool_call>` wrapper. Returns the calls and the text without them, but only
+/// when every block is well formed and names a tool the model was given.
+pub fn text_calls(text: &str, known: &[&str]) -> Option<(Vec<api::ToolCall>, String)> {
+    let mut calls = Vec::new();
+    let mut rest = String::new();
+    let mut remaining = text;
+    loop {
+        let json_start = remaining.find("<tool_call>");
+        let xml_start = remaining.find("<function=");
+        let start = match (json_start, xml_start) {
+            (Some(a), Some(b)) => a.min(b),
+            (a, b) => a.or(b)?,
+        };
+        rest += &remaining[..start];
+        let block = &remaining[start..];
+        let (inner, length) = if let Some(body) = block.strip_prefix("<tool_call>") {
+            let end = body.find("</tool_call>")?;
+            (body[..end].trim(), "<tool_call>".len() + end + "</tool_call>".len())
+        } else {
+            let end = block.find("</function>")?;
+            (&block[..end + "</function>".len()], end + "</function>".len())
+        };
+        let (name, arguments) = if let Some(xml) = inner.strip_prefix("<function=") {
+            let (name, mut body) = xml.split_once('>')?;
+            let mut arguments = Map::new();
+            while let Some(at) = body.find("<parameter=") {
+                let (key, after) = body[at + "<parameter=".len()..].split_once('>')?;
+                let end = after.find("</parameter>")?;
+                let value = after[..end].trim_matches('\n');
+                arguments.insert(key.trim().to_string(), serde_json::from_str(value).ok().filter(|v: &Value| !v.is_string()).unwrap_or_else(|| json!(value)));
+                body = &after[end + "</parameter>".len()..];
+            }
+            (name.trim().to_string(), Value::Object(arguments))
+        } else {
+            let value: Value = serde_json::from_str(inner).ok()?;
+            let arguments = match &value["arguments"] {
+                Value::String(s) => serde_json::from_str(s).ok()?,
+                Value::Null => json!({}),
+                other => other.clone(),
+            };
+            (value["name"].as_str()?.to_string(), arguments)
+        };
+        if !known.contains(&name.as_str()) || !arguments.is_object() {
+            return None;
+        }
+        calls.push(api::ToolCall { id: format!("text_call_{}", Uuid::new_v4().simple()), name, arguments: arguments.to_string() });
+        remaining = &block[length..];
+        if !remaining.contains("<tool_call>") && !remaining.contains("<function=") {
+            rest += remaining;
+            break;
+        }
+    }
+    Some((calls, rest.trim().to_string()))
+}
+
 /// Endpoint and model pairs (see [`reasoning_key`]) that refused the reasoning sent back with a tool call: a 400 with
 /// it, then success without it. It is left out for them while the app runs. One endpoint serves models with different
 /// chat templates, so one model's refusal does not turn it off for the others.
@@ -459,6 +516,15 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
         }
         show(reply, &text, &reasoning, true);
 
+        if calls.is_empty() && finish.as_deref() != Some("length") {
+            // A server whose tool parser failed leaves the calls in the text: they run as if sent properly.
+            let known: Vec<&str> = tool_list.iter().filter_map(|t| t["function"]["name"].as_str()).collect();
+            if let Some((found, rest)) = text_calls(&text, &known) {
+                calls = found;
+                text = rest;
+                reply.content = prefix.clone() + &split_thinking(&text).1;
+            }
+        }
         // The model's own message for this round, with its reasoning (see `REASONING_FIELDS`).
         let assistant = |calls: &[api::ToolCall]| {
             let mut message = json!({ "role": "assistant", "content": if text.is_empty() { Value::Null } else { Value::String(text.clone()) } });
@@ -784,6 +850,36 @@ mod tests {
         let asked = model.join().unwrap();
         assert_eq!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"], EMPTY_NOTE);
         assert_eq!(asked.len(), 4);
+    }
+
+    #[test]
+    fn reads_tool_calls_written_as_text() {
+        let known = ["web_search", "x__echo"];
+        let (calls, rest) = text_calls("Let me look.\n<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"Jülich\"}}\n</tool_call>", &known).unwrap();
+        assert_eq!((calls[0].name.as_str(), calls[0].arguments.as_str(), rest.as_str()), ("web_search", r#"{"query":"Jülich"}"#, "Let me look."));
+        let xml = "<tool_call>\n<function=web_search>\n<parameter=query>\nrust egui\n</parameter>\n<parameter=count>\n3\n</parameter>\n</function>\n</tool_call>";
+        let (calls, _) = text_calls(xml, &known).unwrap();
+        assert_eq!(serde_json::from_str::<Value>(&calls[0].arguments).unwrap(), json!({"query": "rust egui", "count": 3}));
+        let two = "<tool_call>{\"name\": \"x__echo\", \"arguments\": \"{}\"}</tool_call><tool_call>{\"name\": \"web_search\", \"arguments\": {}}</tool_call>";
+        assert_eq!(text_calls(two, &known).unwrap().0.len(), 2);
+        assert!(text_calls("<tool_call>{\"name\": \"rm_rf\", \"arguments\": {}}</tool_call>", &known).is_none(), "unknown tool");
+        assert!(text_calls("<tool_call>{\"name\": \"web_search\", \"arg", &known).is_none(), "not well formed");
+        assert!(text_calls("Write `<tool_call>` tags like this.", &known).is_none());
+        assert!(text_calls("Plain answer", &known).is_none());
+    }
+
+    /// A call the server left in the text runs like a real one (#197).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_tool_call_written_as_text_runs() {
+        let written = chunk(json!({ "content": "<tool_call>{\"name\": \"x__echo\", \"arguments\": {}}</tool_call>" }));
+        let (endpoint, model) = fake_model(vec![Ok(vec![written]), Ok(vec![chunk(json!({ "content": "All done" }))])]);
+        let done = finished(test_turn(Api::new(&endpoint, "k", 1), echo_library())).await;
+        assert_eq!((done.content.as_str(), done.steps.len()), ("All done", 1));
+        let asked = model.join().unwrap();
+        let messages = asked[1]["messages"].as_array().unwrap();
+        assert_eq!(messages.last().unwrap()["role"], "tool");
+        assert_eq!(messages[messages.len() - 2]["tool_calls"][0]["function"]["name"], "x__echo");
     }
 
     #[cfg(unix)]
