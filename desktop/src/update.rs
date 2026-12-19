@@ -94,7 +94,7 @@ impl Update {
             ui.horizontal(|ui| {
                 ui.label(Self::text(&a));
                 ui.hyperlink_to("Download", &a.url);
-                if ui.small_button("✕").on_hover_text("Hide").clicked() {
+                if ui.small_button("✖").on_hover_text("Hide").clicked() {
                     self.dismissed = true;
                 }
             });

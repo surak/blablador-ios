@@ -700,7 +700,7 @@ impl Proteins {
                 if let Some(error) = &error {
                     ui.horizontal(|ui| {
                         ui.colored_label(RED, error);
-                        if ui.small_button("✕").clicked() {
+                        if ui.small_button("✖").clicked() {
                             self.shared.lock().unwrap().error = None;
                         }
                     });
@@ -805,7 +805,7 @@ impl Proteins {
                         ui.weak("Optional, referred to by name from the input object.");
                     } else {
                         ui.label(format!("📄 {}", self.form.attachment_file));
-                        if ui.small_button("✕").clicked() {
+                        if ui.small_button("✖").clicked() {
                             self.form.attachment.clear();
                             self.form.attachment_file.clear();
                         }
@@ -899,7 +899,7 @@ impl Proteins {
                 ui.weak("Required.");
             } else {
                 ui.label(format!("📄 {}", self.form.target_file));
-                if ui.small_button("✕").clicked() {
+                if ui.small_button("✖").clicked() {
                     self.form.target_pdb.clear();
                     self.form.target_file.clear();
                 }

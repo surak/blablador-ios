@@ -43,11 +43,11 @@ fn apply(s: &mut Shared, line: &str) {
                 s.text.push_str("\n\n");
             }
         }
-        "tool_start" => s.steps.push(format!("▸ **{}** {}", v["name"].as_str().unwrap_or_default(), v["summary"].as_str().unwrap_or_default())),
+        "tool_start" => s.steps.push(format!("▶ **{}** {}", v["name"].as_str().unwrap_or_default(), v["summary"].as_str().unwrap_or_default())),
         "tool_end" => {
             let content = v["content"].as_str().unwrap_or_default();
             let first: Vec<&str> = content.lines().take(6).collect();
-            let mark = if v["is_error"].as_bool().unwrap_or(false) { "✗" } else { "✓" };
+            let mark = if v["is_error"].as_bool().unwrap_or(false) { "✖" } else { "✔" };
             s.steps.push(format!("{mark} {}", first.join("\n")));
         }
         "notice" => s.steps.push(text),
@@ -248,7 +248,7 @@ mod tests {
         apply(&mut s, r#"{"type":"session","id":"20261211-1"}"#);
         assert_eq!(s.session.as_deref(), Some("20261211-1"));
         apply(&mut s, r#"{"type":"tool_start","name":"lean_run_code","summary":"4 lines"}"#);
-        assert_eq!(render(&s), "_▸ **lean_run_code** 4 lines…_", "the step it is on while nothing is said");
+        assert_eq!(render(&s), "_▶ **lean_run_code** 4 lines…_", "the step it is on while nothing is said");
         apply(&mut s, r#"{"type":"tool_end","name":"lean_run_code","content":"ok, no sorry","is_error":false}"#);
         apply(&mut s, r#"{"type":"notice","text":"$ lake exe cache get"}"#);
         apply(&mut s, r#"{"type":"text","text":"Proved and "}"#);
@@ -256,7 +256,7 @@ mod tests {
         apply(&mut s, r#"{"type":"reply_end"}"#);
         assert_eq!(render(&s), "Proved and **ACCEPTED**.");
         let trace = s.steps.join("\n\n");
-        assert!(trace.contains("▸ **lean_run_code** 4 lines") && trace.contains("✓ ok, no sorry") && trace.contains("lake exe cache get"), "{trace}");
+        assert!(trace.contains("▶ **lean_run_code** 4 lines") && trace.contains("✔ ok, no sorry") && trace.contains("lake exe cache get"), "{trace}");
         let version = s.version;
         apply(&mut s, "not json");
         assert_eq!(s.version, version);

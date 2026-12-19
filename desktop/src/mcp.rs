@@ -723,7 +723,7 @@ impl Window {
                         self.draft = Some((Server { url: "https://".into(), ..Default::default() }, false));
                     }
                     if cfg!(target_os = "macos") && !servers.iter().any(|s| s.command == SAFARI) && std::path::Path::new("/usr/bin/safaridriver").exists()
-                        && ui.button("Add Safari").on_hover_text("Open tabs, read pages, click and fill in forms in Safari. Needs Develop → Allow Remote Automation.").clicked()
+                        && ui.button("Add Safari").on_hover_text("Open tabs, read pages, click and fill in forms in Safari. Needs Develop ➡ Allow Remote Automation.").clicked()
                     {
                         library.save(Server { name: "Safari".into(), command: SAFARI.into(), ..Default::default() });
                     }

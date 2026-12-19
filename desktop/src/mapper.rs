@@ -429,7 +429,7 @@ impl Mapper {
                         if photo.sent {
                             let c = rect.right_top() + Vec2::new(-10.0, 10.0);
                             ui.painter().circle_filled(c, 8.0, Color32::from_rgb(70, 180, 90));
-                            ui.painter().text(c, egui::Align2::CENTER_CENTER, "✓", egui::FontId::proportional(11.0), Color32::WHITE);
+                            ui.painter().text(c, egui::Align2::CENTER_CENTER, "✔", egui::FontId::proportional(11.0), Color32::WHITE);
                         }
                     }
                 });

@@ -1454,7 +1454,7 @@ impl App {
             // A disappearing chat stays out of the list while it lasts.
             for chat in self.chats.iter().filter(|c| !c.ephemeral) {
                 let busy = self.running.contains_key(&chat.id);
-                let title = if busy { format!("● {}", chat.title) } else { chat.title.clone() };
+                let title = if busy { format!("⚫ {}", chat.title) } else { chat.title.clone() };
                 let response = ui.add_sized([ui.available_width(), 22.0], egui::Button::selectable(self.current == Some(chat.id), title));
                 if response.clicked() {
                     pick = Some(chat.id);
@@ -1526,7 +1526,7 @@ impl App {
                     crate::timing::Level::Amber => Color32::from_rgb(230, 160, 30),
                     crate::timing::Level::Red => Color32::from_rgb(210, 60, 50),
                 };
-                ui.label(RichText::new("●").color(color)).on_hover_text(text);
+                ui.label(RichText::new("⚫").color(color)).on_hover_text(text);
             }
             if ui.button("⟳").on_hover_text("Reload the models").clicked() {
                 self.load_models();
@@ -1704,7 +1704,7 @@ impl App {
                     ui.strong("Aside");
                     ui.weak(&aside.question);
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("✕").on_hover_text("Dismiss").clicked() {
+                        if ui.small_button("✖").on_hover_text("Dismiss").clicked() {
                             close = Some(aside.id);
                         }
                         if aside.answer_chat.is_some() && ui.small_button("Open chat").clicked() {
@@ -1754,7 +1754,7 @@ impl App {
                         ui.weak("Nothing is saved, and nothing of it is remembered or heard in other chats.");
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.button("✕").on_hover_text("End the disappearing chat").clicked() {
+                        if ui.button("✖").on_hover_text("End the disappearing chat").clicked() {
                             end = true;
                         }
                     });
@@ -1782,11 +1782,11 @@ impl App {
                 let mut remove = None;
                 for (index, file) in self.attachments.iter().enumerate() {
                     let label = if file.text == PICTURE_PENDING && self.mode == Mode::Text {
-                        format!("🖼 {} · reading…  ✕", file.name)
+                        format!("🖼 {} · reading…  ✖", file.name)
                     } else if file.picture.is_some() {
-                        format!("🖼 {}  ✕", file.name)
+                        format!("🖼 {}  ✖", file.name)
                     } else {
-                        format!("📄 {}  ✕", file.name)
+                        format!("📄 {}  ✖", file.name)
                     };
                     if ui.button(label).on_hover_text("Remove").clicked() {
                         remove = Some(index);
@@ -1977,7 +1977,7 @@ impl App {
             ui.separator();
             let label = if self.recorder.is_some() {
                 let (level, seconds) = self.recorder.as_ref().map(|r| (r.level(), r.started.elapsed().as_secs())).unwrap_or_default();
-                let bars = "▮".repeat(1 + (level * 4.0) as usize);
+                let bars = "■".repeat(1 + (level * 4.0) as usize);
                 format!("■ Stop dictating · {seconds} s {bars}")
             } else if self.transcribing {
                 "Writing it down…".into()
@@ -1989,7 +1989,7 @@ impl App {
                 self.dictate();
             }
             let talking = self.talk.is_some();
-            if ui.add(egui::Button::new("🗣 Talk").selected(talking)).on_hover_text("Talk with Blablador: it listens, and answers out loud (/talk)").clicked() {
+            if ui.add(egui::Button::new("👄 Talk").selected(talking)).on_hover_text("Talk with Blablador: it listens, and answers out loud (/talk)").clicked() {
                 self.set_talk(!talking);
             }
             if let Some(talk) = &self.talk {
@@ -2000,7 +2000,7 @@ impl App {
                 } else if self.talk_reply.is_some() {
                     "thinking…".into()
                 } else if talk.hearing() {
-                    format!("hearing you {}", "▮".repeat(1 + (talk.level() * 4.0) as usize))
+                    format!("hearing you {}", "■".repeat(1 + (talk.level() * 4.0) as usize))
                 } else {
                     "listening".into()
                 };
@@ -2292,7 +2292,7 @@ impl App {
             egui::ScrollArea::vertical().max_height(400.0).show(ui, |ui| {
                 for (number, memory) in memories.iter().enumerate() {
                     ui.horizontal(|ui| {
-                        if ui.small_button("✕").on_hover_text("Forget").clicked() {
+                        if ui.small_button("✖").on_hover_text("Forget").clicked() {
                             self.memory.lock().unwrap().delete(memory.id);
                         }
                         ui.label(format!("{}. {}", number + 1, memory.text));
@@ -2353,7 +2353,7 @@ impl App {
                         }
                         for document in &base.documents {
                             ui.horizontal(|ui| {
-                                if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                                if ui.small_button("✖").on_hover_text("Remove").clicked() {
                                     remove_document = Some((base.id, document.id));
                                 }
                                 ui.label(format!("{} · {} passages", document.name, document.chunks));
@@ -2592,7 +2592,7 @@ fn assistant_message(ui: &mut egui::Ui, message: &Message, cache: &mut CommonMar
             StepState::Running => "…",
             StepState::Done => "✔",
             StepState::Failed => "✖",
-            StepState::Denied => "⊘",
+            StepState::Denied => "⛔",
         };
         let detail = serde_json::from_str::<serde_json::Value>(&step.arguments)
             .ok()
@@ -2723,7 +2723,7 @@ impl eframe::App for App {
             if let Some(error) = self.error.clone() {
                 ui.horizontal(|ui| {
                     ui.colored_label(Color32::from_rgb(220, 80, 70), error);
-                    if ui.small_button("✕").clicked() {
+                    if ui.small_button("✖").clicked() {
                         self.error = None;
                     }
                 });
@@ -2885,6 +2885,30 @@ mod tests {
     }
 
     use super::*;
+
+    /// Every emoji and symbol in the window's sources must be in egui's own fonts: Linux may have no emoji font to fall back
+    /// on, and egui 0.38 left its emoji out unless asked (a square stood in for each).
+    #[test]
+    fn every_symbol_the_window_shows_has_a_glyph() {
+        let ctx = egui::Context::default();
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        let sources = [include_str!("api.rs"), include_str!("app.rs"), include_str!("aside.rs"), include_str!("audio.rs"), include_str!("audit.rs"), include_str!("chat.rs"), include_str!("clipboard.rs"), include_str!("commands.rs"), include_str!("effort.rs"), include_str!("extract.rs"), include_str!("handoff.rs"), include_str!("ideas.rs"), include_str!("knowledge.rs"), include_str!("mapper.rs"), include_str!("markdown.rs"), include_str!("mcp.rs"), include_str!("media.rs"), include_str!("model.rs"), include_str!("proof.rs"), include_str!("proteins.rs"), include_str!("storage.rs"), include_str!("telegram.rs"), include_str!("timing.rs"), include_str!("tools.rs"), include_str!("update.rs")];
+        let symbols: std::collections::BTreeSet<char> = sources
+            .iter()
+            .flat_map(|s| s.lines())
+            // What is shown, not what is said about it.
+            .filter(|l| !l.trim_start().starts_with("//"))
+            .flat_map(|l| l.chars())
+            // Pictographs and symbols; letters of other scripts come from system fonts.
+            // → comes from bla's own output too, and every system font loaded on each platform has it.
+            .filter(|&c| c != '→' && (c as u32) >= 0x2190 && !(0x3000..0xA000).contains(&(c as u32)) && !('\u{FE00}'..='\u{FE0F}').contains(&c))
+            .collect();
+        assert!(symbols.contains(&'🎤'), "the scan found the window's emoji");
+        let missing: String = ctx.fonts_mut(|f| {
+            symbols.iter().filter(|&&c| !f.has_glyph(&egui::FontId::proportional(14.0), c)).collect()
+        });
+        assert!(missing.is_empty(), "no glyph for: {missing}");
+    }
 
     /// Lays the text out at `width` and counts the rows, as the composer does while it decides its height.
     fn rows(text: &str, width: f32) -> usize {

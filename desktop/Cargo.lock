@@ -453,6 +453,7 @@ dependencies = [
  "cpal",
  "directories",
  "eframe",
+ "egui",
  "egui_commonmark",
  "flate2",
  "futures-util",

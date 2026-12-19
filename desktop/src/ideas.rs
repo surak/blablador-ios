@@ -36,22 +36,22 @@ fn send(text: &str) -> Do {
 
 pub fn all() -> Vec<Idea> {
     vec![
-        Idea { icon: "🗣", text: "Talk with Blablador: just speak and listen", action: Do::Run(Command::Talk(Some(true))), featured: true },
+        Idea { icon: "👄", text: "Talk with Blablador: just speak and listen", action: Do::Run(Command::Talk(Some(true))), featured: true },
         Idea { icon: "∑", text: "Prove that √2 is irrational, checked by Lean", action: Do::Run(Command::Proof("the square root of 2 is irrational".into())), featured: true },
         idea("📄", "Summarise a Google Doc: paste its link", Do::Fill("Summarise this Google Doc and list what needs doing: ".into())),
         idea("🚩", "/goal Compare three electric cars under €40,000 and make a table", send("/goal Compare three electric cars under €40,000 and make a table")),
         idea("📑", "Ask questions about a PDF", Do::Run(Command::Files)),
         idea("📰", "What's new in supercomputing this week?", send("What's new in supercomputing this week? Search the web.")),
         idea("🔎", "Read fz-juelich.de and tell me what's new there", send("Read fz-juelich.de and tell me what's new there")),
-        idea("🧠", "What do you remember about me?", send("What do you remember about me?")),
+        idea("💭", "What do you remember about me?", send("What do you remember about me?")),
         idea("💬", "What did we talk about last week?", send("What did we talk about last week? Search our chats.")),
         idea("📚", "Answer from your own documents: make a knowledge base", Do::Run(Command::Knowledge)),
         idea("🎨", "Draw a fox reading a book in a cosy library", Do::Run(Command::Mode(Mode::Image, "A fox reading a book in a cosy library, warm lamp light".into()))),
         idea("🎬", "Make a short video with sound", Do::Run(Command::Mode(Mode::Video, "A red panda sipping coffee in a café while rain falls outside".into()))),
         idea("🔊", "Say “Good morning, Jülich!” in a cheerful voice", Do::Run(Command::Mode(Mode::Speech, "Good morning, Jülich! Today is going to be a wonderful day.".into()))),
         idea("🛡", "Security audit of a folder by several models", Do::Run(Command::Audit(String::new()))),
-        idea("🧊", "Turn photos of a room into a 3D model", Do::Run(Command::Room)),
-        idea("🧬", "Fold a protein from its sequence", Do::Run(Command::Proteins)),
+        idea("📦", "Turn photos of a room into a 3D model", Do::Run(Command::Room)),
+        idea("🔬", "Fold a protein from its sequence", Do::Run(Command::Proteins)),
         idea("👁", "A disappearing chat: nothing is saved", Do::Disappearing),
         idea("💡", "Explain quantum computing in simple terms", send("Explain quantum computing in simple terms")),
     ]
