@@ -97,6 +97,23 @@ pub fn base_prompt(cwd: &std::path::Path) -> String {
     )
 }
 
+/// Extra rules for the open-weight families Blablador serves. These models often answer with a plan, ask
+/// before acting or stop after describing a change, so they get a short reminder; other models get nothing.
+pub fn family_guidance(model: &str) -> Option<&'static str> {
+    const FAMILIES: [&str; 8] = ["qwen", "glm", "deepseek", "kimi", "gpt-oss", "gpt", "minimax", "mistral"];
+    let m = model.to_ascii_lowercase();
+    // Also matches Mistral's own lines (codestral, devstral, magistral, ministral).
+    let hit = FAMILIES.iter().any(|f| m.contains(f)) || ["stral", "magistral"].iter().any(|f| m.contains(f));
+    hit.then_some(
+        "Tool use:\n\
+         - You MUST use your tools to act. Reading, searching, editing and running happen only through tool calls; \
+         describing a command or an edit does nothing.\n\
+         - Act, don't ask: when the next step is clear, take it instead of asking whether to.\n\
+         - Verify: after a change, run something that proves it works and read the result before saying it is done.\n\
+         - No promises: never end your reply with what you are going to do. Either do it now or report what is left.",
+    )
+}
+
 /// How long to wait before each new try of a request lost on the way.
 const RETRY_WAITS: [u64; 3] = [2, 5, 15];
 
@@ -166,15 +183,23 @@ impl Agent {
         let mut base = base_prompt(&self.session.cwd);
         // Nothing else tells a model which model it is. It is rebuilt with the model, so after /model the next request
         // names the new one; within one model it never changes, so the cached start of the prompt stays valid.
+        let mut root = None;
         if self.name_model && !self.model.is_empty() {
             // An alias says nothing about the model behind it ("alias-fast"), so the endpoint's list is asked what it is.
-            let what = match self.provider.model_root(&self.model) {
+            root = self.provider.model_root(&self.model);
+            let what = match &root {
                 Some(root) => format!("{}, which is {root}", self.model),
                 None => self.model.clone(),
             };
             base.push_str(&format!(
                 "\n\nYou are running as the model {what}. The user can switch models during a conversation, so earlier answers here may have been written by another model."
             ));
+        }
+        // The alias may hide the family ("alias-code"), so the model behind it is checked too.
+        let rules = family_guidance(&self.model).or_else(|| root.as_deref().and_then(family_guidance));
+        if let Some(rules) = rules {
+            base.push_str("\n\n");
+            base.push_str(rules);
         }
         if let Some(extra) = &self.instructions {
             base.push_str("\n\n");
@@ -1060,5 +1085,27 @@ mod prompt_tests {
         assert!(!p.contains("explore with bash"));
         assert!(p.contains("Verify by running it"));
         assert!(p.contains("Never end a turn with a plan or a promise"));
+    }
+}
+
+#[cfg(test)]
+mod family_tests {
+    use super::family_guidance;
+
+    #[test]
+    fn open_weight_families_get_tool_use_rules() {
+        for m in ["Qwen/Qwen3-Coder-480B", "zai-org/GLM-4.6", "deepseek-ai/DeepSeek-V3.1", "moonshotai/Kimi-K2",
+            "openai/gpt-oss-120b", "gpt-5", "MiniMaxAI/MiniMax-M2", "mistralai/Devstral-Small", "Mistral-Large"]
+        {
+            let g = family_guidance(m).unwrap_or_else(|| panic!("{m} got no guidance"));
+            assert!(g.contains("MUST use your tools") && g.contains("No promises"));
+        }
+    }
+
+    #[test]
+    fn other_models_get_nothing() {
+        for m in ["claude-sonnet", "llama-3.3-70b", "gemma-3", "alias-fast", ""] {
+            assert!(family_guidance(m).is_none(), "{m}");
+        }
     }
 }
