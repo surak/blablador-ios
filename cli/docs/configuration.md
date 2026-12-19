@@ -160,6 +160,7 @@ the settings below that are lists rather than choices, are edited by hand.
 |---|---|
 | `model`, `effort` | as the options |
 | `endpoint` | any OpenAI-compatible API (default Blablador); `allowInsecureHttp` for plain http elsewhere |
+| `sampling` | temperature and top_p sent with each request. Unset: what the model's makers recommend for its family (Qwen3, Qwen4, DeepSeek V4, gpt-oss, Kimi K2; the list and sources are in `recommended_sampling` in `shared/src/lib.rs`), otherwise the server's defaults. `false` sends none; an object such as `{"temperature": 0.2, "top_p": 0.9}` sends exactly that for every model |
 | `maxSteps` | model requests per message (600) |
 | `goalMaxSteps` | model requests for one message that works on a `/goal`, which settles it with `goal_status` rather than running out (1000) |
 | `autoCompact` | summarise the conversation before it outgrows the window (`true`) |

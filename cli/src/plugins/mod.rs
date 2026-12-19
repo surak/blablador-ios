@@ -76,7 +76,7 @@ pub fn load(o: Options) -> (Vec<Arc<dyn Plugin>>, Vec<String>) {
     let s = o.settings;
     if on("openai") {
         match openai::OpenAi::new(&s.endpoint, o.api_key.clone(), s.allow_insecure_http) {
-            Ok(p) => plugins.push(Arc::new(openai::OpenAiPlugin::new(p))),
+            Ok(p) => plugins.push(Arc::new(openai::OpenAiPlugin::new(p.with_sampling(s.sampling.clone())))),
             Err(e) => warnings.push(e),
         }
     }

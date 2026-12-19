@@ -137,6 +137,43 @@ pub fn is_chat_capable(id: &str) -> bool {
     kind(id) == Kind::Chat
 }
 
+/// Sampling a model's makers recommend, for when the user set none: `(temperature, top_p)`, `top_p` None where they
+/// publish only a temperature. `thinking` is false when thinking was turned off (effort `off`), which some families
+/// sample differently. None for a family whose makers publish no recommendation (or only benchmark settings): the
+/// server's defaults decide. Aliases that don't name the family get None too. Sources, from each model card:
+/// - Qwen3: huggingface.co/Qwen/Qwen3-32B "Best Practices": thinking 0.6/0.95, non-thinking 0.7/0.8.
+/// - Qwen4: huggingface.co/Qwen/Qwen4-35B-A3B: thinking 1.0/0.95, non-thinking 0.7/0.8.
+/// - DeepSeek V4 and V4.1: huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash and DeepSeek-V4-Flash-0731: temperature 1.0,
+///   top_p 0.95 for agentic use.
+/// - gpt-oss: github.com/openai/gpt-oss "Recommended Sampling Parameters": 1.0/1.0.
+/// - Kimi K2: huggingface.co/moonshotai/Kimi-K2-Instruct: temperature 0.6, no top_p.
+pub fn recommended_sampling(id: &str, thinking: bool) -> Option<(f64, Option<f64>)> {
+    let id = id.to_ascii_lowercase();
+    // "qwen3" alone, not "qwen3.6" or "qwen35": a later generation the Qwen3 card does not cover.
+    let family = |name: &str| {
+        id.match_indices(name).any(|(at, _)| !id[at + name.len()..].starts_with(|c: char| c == '.' || c.is_ascii_digit()))
+    };
+    if !is_chat_capable(&id) {
+        return None;
+    }
+    if family("qwen4") {
+        return Some(if thinking { (1.0, Some(0.95)) } else { (0.7, Some(0.8)) });
+    }
+    if family("qwen3") {
+        return Some(if thinking { (0.6, Some(0.95)) } else { (0.7, Some(0.8)) });
+    }
+    if id.contains("deepseek-v4") || id.contains("deepseek-v41") {
+        return Some((1.0, Some(0.95)));
+    }
+    if id.contains("gpt-oss") {
+        return Some((1.0, Some(1.0)));
+    }
+    if id.contains("kimi-k2") {
+        return Some((0.6, None));
+    }
+    None
+}
+
 /// The chat models out of a `/v1/models` listing, in the order the router gave them.
 pub fn chat_models<'a, I: IntoIterator<Item = &'a str>>(ids: I) -> Vec<&'a str> {
     ids.into_iter().filter(|id| is_chat_capable(id)).collect()
@@ -279,6 +316,24 @@ mod token_tests {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn recommended_sampling_by_family() {
+        use super::recommended_sampling as r;
+        assert_eq!(r("Qwen/Qwen3-32B", true), Some((0.6, Some(0.95))));
+        assert_eq!(r("qwen3-coder", false), Some((0.7, Some(0.8))));
+        assert_eq!(r("Qwen4-35B-A3B", true), Some((1.0, Some(0.95))));
+        assert_eq!(r("qwen3.8-flash-next", true), None, "a later Qwen3.x is not the Qwen3 card");
+        assert_eq!(r("deepseek-v4.1-flash-at-hzdr", true), Some((1.0, Some(0.95))));
+        assert_eq!(r("alias-deepseek-v41-flash-booster", true), Some((1.0, Some(0.95))));
+        assert_eq!(r("openai/gpt-oss-120b", true), Some((1.0, Some(1.0))));
+        assert_eq!(r("Kimi-K2-Instruct", true), Some((0.6, None)));
+        assert_eq!(r("alias-kimi-k31-pro", true), None);
+        assert_eq!(r("alias-glm-5.3-flash", true), None);
+        assert_eq!(r("alias-fast", true), None);
+        assert_eq!(r("alias-qwen3-4b-embeddings", true), None, "not a chat model");
+    }
+
+
     use super::*;
 
     #[test]

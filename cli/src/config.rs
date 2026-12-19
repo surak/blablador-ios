@@ -123,6 +123,10 @@ pub struct Settings {
     pub mcp_servers: Toggles,
     /// Plain http to anything but this computer would send the key in the clear.
     pub allow_insecure_http: bool,
+    /// Temperature and top_p. `null` (the default): what the model's makers recommend for its family, where they
+    /// publish one, else the server's defaults. `false`: never send any. An object such as
+    /// `{"temperature": 0.2, "top_p": 0.9}`: exactly those fields, for every model. `sampling` in settings.json.
+    pub sampling: Value,
     pub trusted_projects: Vec<String>,
     /// Whether the project's settings were read in full.
     #[serde(skip)]
@@ -161,8 +165,28 @@ impl Default for Settings {
             agent_types: Toggles::default(),
             mcp_servers: Toggles::default(),
             allow_insecure_http: false,
+            sampling: Value::Null,
             trusted_projects: Vec::new(),
             project_trusted: false,
+        }
+    }
+}
+
+/// The sampling fields to add to a chat request: the user's `sampling` setting, or else the family's recommendation
+/// from [`blablador_models::recommended_sampling`]. An object, empty when nothing should be sent.
+pub fn sampling_fields(setting: &Value, model: &str, effort: Option<&str>) -> Value {
+    match setting {
+        Value::Object(fields) => Value::Object(fields.clone()),
+        Value::Bool(false) => Value::Object(Default::default()),
+        _ => {
+            let mut out = serde_json::Map::new();
+            if let Some((temperature, top_p)) = blablador_models::recommended_sampling(model, effort != Some("off")) {
+                out.insert("temperature".into(), temperature.into());
+                if let Some(p) = top_p {
+                    out.insert("top_p".into(), p.into());
+                }
+            }
+            Value::Object(out)
         }
     }
 }
@@ -375,6 +399,20 @@ impl Settings {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sampling_follows_the_family_unless_the_user_chose() {
+        use serde_json::json;
+        let none = Value::Null;
+        assert_eq!(super::sampling_fields(&none, "qwen3-32b", Some("high")), json!({"temperature": 0.6, "top_p": 0.95}));
+        assert_eq!(super::sampling_fields(&none, "qwen3-32b", Some("off")), json!({"temperature": 0.7, "top_p": 0.8}));
+        assert_eq!(super::sampling_fields(&none, "kimi-k2-instruct", None), json!({"temperature": 0.6}));
+        assert_eq!(super::sampling_fields(&none, "alias-fast", None), json!({}));
+        assert_eq!(super::sampling_fields(&json!(false), "qwen3-32b", None), json!({}));
+        assert_eq!(super::sampling_fields(&json!({"temperature": 0.2}), "qwen3-32b", None), json!({"temperature": 0.2}));
+        let s: super::Settings = serde_json::from_value(json!({"sampling": {"temperature": 0.1}})).unwrap();
+        assert_eq!(s.sampling, json!({"temperature": 0.1}));
+    }
+
     use super::*;
     use serde_json::json;
 

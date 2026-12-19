@@ -26,6 +26,8 @@ pub struct OpenAi {
     /// The endpoint's model list and when it was read, kept a minute: the context window and the real model behind an
     /// alias both come from it, and both are asked for at the start and at every /model.
     listing: std::sync::Mutex<Option<(std::time::Instant, Value)>>,
+    /// The `sampling` setting: see [`crate::config::sampling_fields`].
+    sampling: Value,
 }
 
 impl OpenAi {
@@ -51,7 +53,13 @@ impl OpenAi {
             return Err(format!("{endpoint} is not an http(s) address"));
         }
         let agent = crate::http::agent(Duration::from_secs(20), Some(SILENCE));
-        Ok(OpenAi { endpoint, key, agent, no_effort: Default::default(), blind: Default::default(), listing: Default::default() })
+        Ok(OpenAi { endpoint, key, agent, no_effort: Default::default(), blind: Default::default(), listing: Default::default(), sampling: Value::Null })
+    }
+
+    /// The same, with the user's `sampling` setting in place of the recommended one.
+    pub fn with_sampling(mut self, sampling: Value) -> OpenAi {
+        self.sampling = sampling;
+        self
     }
 
     /// The same, giving up after `silence` without a byte instead of `SILENCE` (the tests' short wait).
@@ -275,6 +283,9 @@ impl Provider for OpenAi {
         });
         if !request.tools.is_empty() {
             body["tools"] = Value::from(request.tools.to_vec());
+        }
+        if let (Some(b), Value::Object(extra)) = (body.as_object_mut(), crate::config::sampling_fields(&self.sampling, request.model, request.effort)) {
+            b.extend(extra);
         }
         // A model already known not to take an effort is not asked twice: the first refusal was enough.
         let sent_effort = request.effort.filter(|_| !self.ignores_effort(request.model));
