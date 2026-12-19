@@ -274,7 +274,7 @@ enum AgentTools {
     /// Ways to compare lines when old_text has no exact match, from strictest to loosest.
     static let looseStrategies: [(name: String, normalize: (String) -> String)] = [
         ("ignoring trailing spaces", { line in String(line.reversed().drop { $0 == " " || $0 == "\t" || $0 == "\r" }.reversed()) }),
-        ("ignoring indentation", { $0.trimmingCharacters(in: .whitespaces) }),
+        ("ignoring indentation", { $0.trimmingCharacters(in: .whitespacesAndNewlines) }),
         ("ignoring quote, dash and space differences", { line in
             let map: [Character: Character] = ["\u{2018}": "'", "\u{2019}": "'", "\u{201C}": "\"", "\u{201D}": "\"", "\u{2013}": "-", "\u{2014}": "-", "\u{00A0}": " "]
             return String(line.map { map[$0] ?? $0 }).split(whereSeparator: \.isWhitespace).joined(separator: " ")
@@ -287,8 +287,10 @@ enum AgentTools {
         let lines = text.components(separatedBy: "\n")
         var wanted = old.components(separatedBy: "\n")
         if old.hasSuffix("\n"), wanted.count > 1 { wanted.removeLast() }
+        if old.hasPrefix("\n"), wanted.count > 1 { wanted.removeFirst() }
         guard !wanted.isEmpty, wanted.count <= lines.count else { return nil }
-        for strategy in looseStrategies {
+        func indent(_ line: String) -> String { String(line.prefix { $0 == " " || $0 == "\t" }) }
+        for (index, strategy) in looseStrategies.enumerated() {
             let target = wanted.map(strategy.normalize)
             guard target.contains(where: { !$0.isEmpty }) else { return nil }
             let normalized = lines.map(strategy.normalize)
@@ -298,6 +300,14 @@ enum AgentTools {
             var result = lines
             var replacement = new.components(separatedBy: "\n")
             if old.hasSuffix("\n"), replacement.last == "" { replacement.removeLast() }
+            if old.hasPrefix("\n"), replacement.first == "" { replacement.removeFirst() }
+            // Matched ignoring indentation: new_text is moved to the file's indentation, as old_text was.
+            let fileIndent = indent(lines[starts[0]]), oldIndent = indent(wanted[0])
+            if index > 0, fileIndent != oldIndent {
+                replacement = replacement.map { line in
+                    line.isEmpty || !line.hasPrefix(oldIndent) ? line : fileIndent + line.dropFirst(oldIndent.count)
+                }
+            }
             // Keep CRLF line endings when the matched lines had them.
             if lines[starts[0]].hasSuffix("\r") { replacement = replacement.map { $0.hasSuffix("\r") ? $0 : $0 + "\r" } }
             result.replaceSubrange(starts[0]..<starts[0] + wanted.count, with: replacement)

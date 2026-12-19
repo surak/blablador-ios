@@ -81,6 +81,16 @@ final class LooseEditTests: XCTestCase {
         XCTAssertEqual(try edit("a\r\nb\r\n", old: "a\n", new: "c\n").0, "c\r\nb\r\n")
     }
 
+    func testIndentationKeptAndLeadingNewline() throws {
+        XCTAssertEqual(try edit("def f():\n    if x == \u{201C}a\u{201D}:\n        pass\n", old: "if x == \"a\":", new: "if x == \"b\":").0,
+                       "def f():\n    if x == \"b\":\n        pass\n")
+        XCTAssertEqual(try edit("a\nfoo  \nb\n", old: "\nfoo\n", new: "\nbar\n").0, "a\nbar\nb\n")
+        XCTAssertThrowsError(try edit("a\nfoo  \nb\n\nfoo  \n", old: "\nfoo\n", new: "\nbar\n"))
+        let (crlf, how) = try edit("if x {\r\n\tcall()\r\n}\r\n", old: "    call()", new: "    other()")
+        XCTAssertEqual(crlf, "if x {\r\n\tother()\r\n}\r\n")
+        XCTAssertTrue(how.contains("ignoring indentation"))
+    }
+
     func testAmbiguousOrMissingStillFails() {
         XCTAssertThrowsError(try edit("x()\nx()\n", old: "x() ", new: "y()"))
         XCTAssertThrowsError(try edit("a\n", old: "b", new: "c"))
