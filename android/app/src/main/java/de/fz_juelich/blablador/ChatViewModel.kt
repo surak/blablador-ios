@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import de.fz_juelich.blablador.data.AgentPrompt
 import de.fz_juelich.blablador.data.AudioPlayback
 import de.fz_juelich.blablador.data.Compaction
 import de.fz_juelich.blablador.data.ReasoningReplay
@@ -1124,7 +1125,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val offered = ToolChoice.offered(conversation.toolGroups, usePython, task != null)
 
         val now = Date()
-        var system = systemPrompt
+        var system = AgentPrompt.system(systemPrompt)
         system += "\n\nToday is ${DateFormat.getDateInstance(DateFormat.FULL).format(now)}, local time ${DateFormat.getTimeInstance(DateFormat.SHORT).format(now)}."
         if (useWeb) system += WebSearch.SYSTEM_PROMPT
         if (ToolChoice.documents in groups) system += " " + DocumentTools.SYSTEM_PROMPT
