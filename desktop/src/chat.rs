@@ -237,6 +237,19 @@ pub fn text_calls(text: &str, known: &[&str]) -> Option<(Vec<api::ToolCall>, Str
     Some((calls, rest.trim().to_string()))
 }
 
+/// Adds a note from the app to the conversation without breaking the order of roles: after a tool result it goes
+/// inside that result, after a user message into that message, and only after the model's own text as a user
+/// message of its own. Chat templates often mishandle a user message between tool results.
+fn note(messages: &mut Vec<Value>, text: &str) {
+    match messages.last_mut() {
+        Some(last) if last["role"] == "tool" || last["role"] == "user" => {
+            let earlier = last["content"].as_str().unwrap_or("").to_string();
+            last["content"] = Value::String(if last["role"] == "tool" { format!("{earlier}\n\n[Note from the app: {text}]") } else { joined(&earlier, text) });
+        }
+        _ => messages.push(json!({ "role": "user", "content": text })),
+    }
+}
+
 /// Endpoint and model pairs (see [`reasoning_key`]) that refused the reasoning sent back with a tool call: a 400 with
 /// it, then success without it. It is left out for them while the app runs. One endpoint serves models with different
 /// chat templates, so one model's refusal does not turn it off for the others.
@@ -426,11 +439,11 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
             stop_asked = true;
             // Keep the tools declared (removing them makes some models print raw tool markup),
             // but tell the model to answer with what it has.
-            messages.push(json!({ "role": "user", "content": "Stop using tools now and write the final answer using the results above." }));
+            note(&mut messages, "Stop using tools now and write the final answer using the results above.");
         }
         // Questions asked aside meanwhile: not for this answer, and not a reason to abandon it.
         for question in turn.aside_questions.lock().unwrap().remove(&chat).unwrap_or_default() {
-            messages.push(json!({ "role": "user", "content": crate::aside::resume_note(&question) }));
+            note(&mut messages, &crate::aside::resume_note(&question));
         }
         let prefix = reply.content.clone();
         let reasoning_prefix = reply.reasoning.clone();
@@ -553,13 +566,13 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
             if !text.is_empty() {
                 messages.push(assistant(&[]));
             }
-            messages.push(json!({ "role": "user", "content": if calls.is_empty() { CUT_TEXT_NOTE } else { CUT_CALL_NOTE } }));
+            note(&mut messages, if calls.is_empty() { CUT_TEXT_NOTE } else { CUT_CALL_NOTE });
             continue;
         }
         if calls.is_empty() && split_thinking(&text).1.trim().is_empty() && !nudged && !final_round {
             // An empty reply (often thinking with no answer) gets one more chance.
             nudged = true;
-            messages.push(json!({ "role": "user", "content": EMPTY_NOTE }));
+            note(&mut messages, EMPTY_NOTE);
             continue;
         }
         if calls.is_empty() || final_round {
@@ -834,8 +847,8 @@ mod tests {
         assert_eq!(done.content, "The first half, the second half.");
         assert!(done.steps.is_empty(), "the half-written call never ran");
         let asked = model.join().unwrap();
-        let last = |i: usize| asked[i]["messages"].as_array().unwrap().last().unwrap()["content"].clone();
-        assert_eq!((last(1), last(2)), (json!(CUT_TEXT_NOTE), json!(CUT_CALL_NOTE)));
+        let last = |i: usize| asked[i]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
+        assert!(last(1).ends_with(CUT_TEXT_NOTE) && last(2).ends_with(CUT_CALL_NOTE));
     }
 
     /// An empty reply is nudged once, then the turn ends with the usual error (#195).
@@ -848,7 +861,7 @@ mod tests {
         assert_eq!(finished(test_turn(api.clone(), echo_library())).await.content, "Here.");
         assert!(finished(test_turn(api, echo_library())).await.error.is_some());
         let asked = model.join().unwrap();
-        assert_eq!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"], EMPTY_NOTE);
+        assert!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().ends_with(EMPTY_NOTE));
         assert_eq!(asked.len(), 4);
     }
 
@@ -880,6 +893,37 @@ mod tests {
         let messages = asked[1]["messages"].as_array().unwrap();
         assert_eq!(messages.last().unwrap()["role"], "tool");
         assert_eq!(messages[messages.len() - 2]["tool_calls"][0]["function"]["name"], "x__echo");
+    }
+
+    #[test]
+    fn notes_keep_the_roles_in_turn() {
+        let mut messages = vec![json!({ "role": "user", "content": "Q" })];
+        note(&mut messages, "one");
+        assert_eq!(messages, vec![json!({ "role": "user", "content": "Q\n\none" })]);
+        messages.push(json!({ "role": "assistant", "content": "Half" }));
+        note(&mut messages, "two");
+        assert_eq!(messages.last().unwrap(), &json!({ "role": "user", "content": "two" }));
+        messages.push(json!({ "role": "tool", "tool_call_id": "c", "content": "out" }));
+        note(&mut messages, "three");
+        assert_eq!((messages.len(), messages[3]["content"].as_str().unwrap()), (4, "out\n\n[Note from the app: three]"));
+    }
+
+    /// After the last tool round, the request to answer goes inside the tool result, not as a user message (#200).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_last_round_keeps_the_roles_in_turn() {
+        let mut replies: Vec<Result<Vec<Value>, u16>> = (0..MAX_ROUNDS).map(|_| Ok(vec![echo_call()])).collect();
+        replies.push(Ok(vec![chunk(json!({ "content": "All done" }))]));
+        let (endpoint, model) = fake_model(replies);
+        assert_eq!(finished(test_turn(Api::new(&endpoint, "k", 1), echo_library())).await.content, "All done");
+        let asked = model.join().unwrap();
+        for request in &asked {
+            let roles: Vec<&str> = request["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
+            assert_eq!(roles.iter().filter(|r| **r == "user").count(), 1, "{roles:?}");
+        }
+        let last = asked.last().unwrap()["messages"].as_array().unwrap().last().unwrap().clone();
+        assert_eq!(last["role"], "tool");
+        assert!(last["content"].as_str().unwrap().contains("Stop using tools now"));
     }
 
     #[cfg(unix)]
@@ -969,7 +1013,7 @@ mod tests {
         let (endpoint, model) = fake_model(replies);
         assert_eq!(finished(test_turn(Api::new(&endpoint, "k", 1), echo_library())).await.content, "All done");
         let asked = model.join().unwrap();
-        let stops = asked.last().unwrap()["messages"].as_array().unwrap().iter().filter(|m| m["content"].as_str().is_some_and(|c| c.starts_with("Stop using tools now"))).count();
+        let stops = asked.last().unwrap()["messages"].as_array().unwrap().iter().filter_map(|m| m["content"].as_str()).map(|c| c.matches("Stop using tools now").count()).sum::<usize>();
         assert_eq!(stops, 1);
     }
 
