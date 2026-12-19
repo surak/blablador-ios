@@ -737,7 +737,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     val effort = ReasoningEffort.level(model, settings.effort(model))
                     val extras = effort?.let { ReasoningEffort.candidates(model, it, settings.effortWorked(model, it.name)) } ?: listOf(JsonObject(emptyMap()))
                     val text = StringBuilder()
-                    api.streamChat(model, messages, web, extras).collect { event ->
+                    api.streamChat(model, messages, web, extras, effort != ReasoningEffort.off).collect { event ->
                         when (event) {
                             is BlabladorApi.StreamEvent.Content -> {
                                 text.append(event.text)
@@ -1420,7 +1420,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             var usageOut: Int? = null
             try {
                 // Old tool output is shortened first, before a long tool run fills the window.
-                api.streamChat(model, Compaction.pruned(messages), tools, extras) { extra ->
+                api.streamChat(model, Compaction.pruned(messages), tools, extras, effort != ReasoningEffort.off) { extra ->
                     if (effort != null) {
                         val position = ReasoningEffort.position(model, effort, extra)
                         if (position >= 0 && position != settings.effortWorked(model, effort.name)) settings.setEffortWorked(model, effort.name, position)
