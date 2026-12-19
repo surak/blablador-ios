@@ -106,11 +106,17 @@ final class SavedOutputTests: XCTestCase {
         let path = try XCTUnwrap(output.range(of: "saved to ").map { output[$0.upperBound...].prefix { $0 != ":" } }).description
         defer { try? FileManager.default.removeItem(atPath: path) }
         XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), text)
-        // The agent reads it back without leaving-the-folder approval.
+        // It is outside the folder, so reading it is asked for like any other outside path; once allowed, both
+        // read_file and search_files work on it.
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-        XCTAssertNil(AgentTools.leavesWorkspace("read_file", ["path": path], in: root))
-        XCTAssertNotNil(AgentTools.leavesWorkspace("write_file", ["path": path], in: root))
-        XCTAssertTrue(try AgentTools.run("read_file", ["path": path, "limit": 1], in: root).contains("FIRST ERROR"))
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        XCTAssertNotNil(AgentTools.leavesWorkspace("read_file", ["path": path], in: root))
+        XCTAssertThrowsError(try AgentTools.run("read_file", ["path": path], in: root))
+        XCTAssertTrue(try AgentTools.run("read_file", ["path": path, "limit": 1], in: root, outside: true).contains("FIRST ERROR"))
+        XCTAssertTrue(try AgentTools.run("search_files", ["path": path, "pattern": "LAST LINE"], in: root, outside: true).contains("LAST LINE"))
+        // A long edit diff keeps its end too.
+        XCTAssertTrue(AgentTools.diff(String(repeating: "a\n", count: 3_000), "END").contains("+ END"))
         XCTAssertEqual(AgentTools.truncatedSaving("short", limit: 1_000), "short")
     }
 }

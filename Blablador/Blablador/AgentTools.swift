@@ -172,7 +172,7 @@ enum AgentTools {
     /// unless `outside` says the user allowed it.
     static func resolve(_ path: String, in root: URL, outside: Bool = false) throws -> URL {
         let candidate = target(path, in: root)
-        guard outside || isInside(candidate, root) || isInside(candidate, outputFolder) else {
+        guard outside || isInside(candidate, root) else {
             throw ToolError(message: "\(path) is outside the workspace.")
         }
         return candidate
@@ -195,8 +195,6 @@ enum AgentTools {
     static func leavesWorkspace(_ tool: String, _ arguments: [String: Any], in root: URL) -> URL? {
         guard ["list_files", "read_file", "search_files", "write_file", "edit_file"].contains(tool) else { return nil }
         let url = target(arguments["path"] as? String ?? ".", in: root)
-        // Saved command output can be read without asking: the agent's own command wrote it.
-        if ["list_files", "read_file", "search_files"].contains(tool), isInside(url, outputFolder) { return nil }
         return isInside(url, root) ? nil : url
     }
 
@@ -250,7 +248,7 @@ enum AgentTools {
         guard !pattern.isEmpty else { throw ToolError(message: "Empty pattern.") }
         var arguments = ["-rnIE", "--color=never"]
         arguments += skipped.map { "--exclude-dir=\($0)" }
-        arguments += ["-e", pattern, relative(url, to: root)]
+        arguments += ["-e", pattern, isInside(url, root) ? relative(url, to: root) : url.path]
         let result = try execute("/usr/bin/grep", arguments, in: root, timeout: 60)
         if result.status == 1 { return "No matches." }
         let lines = result.output.split(separator: "\n", omittingEmptySubsequences: true)
@@ -321,7 +319,7 @@ enum AgentTools {
     static func diff(_ old: String, _ new: String) -> String {
         let removed = old.components(separatedBy: "\n").map { "- " + $0 }
         let added = new.components(separatedBy: "\n").map { "+ " + $0 }
-        return truncated((removed + added).joined(separator: "\n"), limit: 6_000)
+        return truncated((removed + added).joined(separator: "\n"), limit: 6_000, head: 3_000)
     }
 
     // MARK: - Shell
