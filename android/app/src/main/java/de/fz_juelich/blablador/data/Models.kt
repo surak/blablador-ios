@@ -115,6 +115,8 @@ data class Conversation(
     val customTitle: Boolean = false,
     /** The chat read outside content (web results, documents, device data): memory changes are refused until lifted. */
     val memoryLocked: Boolean = false,
+    /** Optional tool groups the model turned on with enable_tools; their tools go out for the rest of the chat. */
+    val toolGroups: List<String> = emptyList(),
 ) {
     /** Chats that go when the user leaves them. */
     val isEphemeral: Boolean get() = ephemeral
