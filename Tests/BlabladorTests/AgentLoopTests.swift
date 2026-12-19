@@ -74,22 +74,36 @@ final class AgentLoopTests: XCTestCase {
         let second = try XCTUnwrap(bodies().dropFirst().first)
         let assistant = (second["messages"] as? [[String: Any]] ?? []).first { $0["tool_calls"] != nil }
         XCTAssertEqual(assistant?["reasoning_content"] as? String, "I plan first.")
+        XCTAssertEqual(assistant?["reasoning"] as? String, "I plan first.")
     }
 
     func testServerThatRejectsReasoningGetsItWithoutAndIsRemembered() async throws {
         MockServer.start { _, body in
             let messages = body.json["messages"] as? [[String: Any]] ?? []
-            if messages.contains(where: { $0["reasoning_content"] != nil }) {
+            if messages.contains(where: { $0["reasoning_content"] != nil || $0["reasoning"] != nil }) {
                 return .init(status: 400, body: Data("unknown field reasoning_content".utf8))
             }
             return .init(headers: ["Content-Type": "text/event-stream"], body: Self.sse([#"{"choices":[{"delta":{"content":"ok"}}]}"#]))
         }
-        let messages: [[String: Any]] = [["role": "user", "content": "hi"], ["role": "assistant", "content": "x", "reasoning_content": "r"]]
+        let messages: [[String: Any]] = [["role": "user", "content": "hi"], ["role": "assistant", "content": "x", "reasoning_content": "r", "reasoning": "r"]]
         var text = ""
         for try await event in BlabladorAPI(apiKey: "test").streamChat(model: "m", messages: messages) {
             if case let .content(piece) = event { text += piece }
         }
         XCTAssertEqual(text, "ok")
         XCTAssertTrue(BlabladorAPI.reasoningRejected)
+        // Only for this endpoint.
+        XCTAssertFalse(BlabladorAPI.reasoningRejectedEndpoints.contains("https://other.example/v1"))
+    }
+
+    func testReasoningStreamedAsReasoningGoesBack() async throws {
+        let bodies = serve([
+            Self.sse([#"{"choices":[{"delta":{"reasoning":"Plan."}}]}"#, Self.planCall]),
+            Self.sse([#"{"choices":[{"delta":{"content":"Done."}}]}"#])
+        ])
+        store.send("Make a plan")
+        try await waitUntilIdle()
+        let assistant = (bodies().dropFirst().first?["messages"] as? [[String: Any]] ?? []).first { $0["tool_calls"] != nil }
+        XCTAssertEqual(assistant?["reasoning"] as? String, "Plan.")
     }
 }

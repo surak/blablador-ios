@@ -478,17 +478,25 @@ struct BlabladorAPI {
         }
     }
 
-    /// Set when a server refused `reasoning_content` in messages; later requests leave it out.
-    nonisolated(unsafe) static var reasoningRejected = false
+    /// The fields reasoning goes back in: vLLM and DeepSeek read `reasoning_content`, others `reasoning`.
+    static let reasoningFields = ["reasoning_content", "reasoning"]
+
+    /// Endpoints that refused reasoning in messages during this session; their later requests leave it out.
+    nonisolated(unsafe) static var reasoningRejectedEndpoints: Set<String> = []
+
+    static var reasoningRejected: Bool {
+        get { reasoningRejectedEndpoints.contains(endpoint) }
+        set { if newValue { reasoningRejectedEndpoints.insert(endpoint) } else { reasoningRejectedEndpoints.remove(endpoint) } }
+    }
 
     static func hasReasoning(_ messages: [[String: Any]]) -> Bool {
-        messages.contains { $0["reasoning_content"] != nil }
+        messages.contains { message in reasoningFields.contains { message[$0] != nil } }
     }
 
     static func withoutReasoning(_ messages: [[String: Any]]) -> [[String: Any]] {
         messages.map { message in
             var message = message
-            message["reasoning_content"] = nil
+            for field in reasoningFields { message[field] = nil }
             return message
         }
     }
