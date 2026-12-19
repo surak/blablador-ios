@@ -190,6 +190,7 @@ fn fail(message: &str) -> ! {
     // Not eprintln!, which panics when stderr is already closed (the app that started us has quit).
     let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!("{}\n", Style::stderr().red(message)));
     hold_window();
+    plugins::core_tools::forget_outputs();
     std::process::exit(1)
 }
 
@@ -201,6 +202,7 @@ fn main() {
     let cwd = cwd.canonicalize().unwrap_or(cwd);
     // Sessions, history and memories live in ~/.bla: only this user may open it.
     util::secure_home();
+    plugins::core_tools::clear_old_outputs();
 
     // `bla update` and its `--check`, with a word after it for the one that only looks.
     if argv.first().is_some_and(|a| a == "update") && (argv.len() == 1 || (argv.len() == 2 && matches!(argv[1].as_str(), "--check" | "--dry-run" | "-n"))) {
@@ -548,6 +550,7 @@ fn main() {
                 // than carrying on unseen — teams included.
                 team::kill_mine();
                 jobs::table().kill_all();
+                plugins::core_tools::forget_outputs();
                 registry::retire_tree();
                 std::process::exit(130);
             }
@@ -593,6 +596,7 @@ fn main() {
                     wait_for_teams(ui.as_mut());
                     agent.finish();
                     jobs::table().kill_all();
+                    plugins::core_tools::forget_outputs();
                     return;
                 }
                 Some(Ok(CommandResult::Prompt(prompt))) => {
@@ -603,6 +607,7 @@ fn main() {
                     ui.error(&e);
                     agent.finish();
                     jobs::table().kill_all();
+                    plugins::core_tools::forget_outputs();
                     std::process::exit(1);
                 }
                 None => {}
@@ -618,6 +623,7 @@ fn main() {
         wait_for_teams(ui.as_mut());
         agent.finish();
         jobs::table().kill_all();
+        plugins::core_tools::forget_outputs();
         registry::retire_tree();
         if let Err(e) = result {
             ui.error(&e);
@@ -1777,6 +1783,7 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
     agent.finish();
     // The program is ending, so everything it started ends too — except what the user just asked to keep.
     jobs::table().kill_all();
+    plugins::core_tools::forget_outputs();
     // And the record says so. Agents die with bla, so one still written down as working is an orphan: it
     // cannot be reached or stopped, and it is counted against the cap for ever. Not done when something was
     // deliberately left running, because then it really is still going.

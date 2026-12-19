@@ -48,6 +48,7 @@ pub fn exit_when_orphaned() {
         // Its own children are in groups of their own, so they have to be ended here rather than left to
         // follow: the whole point is that nothing survives the conversation that asked for it.
         crate::jobs::table().kill_all();
+        crate::plugins::core_tools::forget_outputs();
         if let Some(me) = crate::registry::self_id() {
             crate::registry::retire(&me);
         }

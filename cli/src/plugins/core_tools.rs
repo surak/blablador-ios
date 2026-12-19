@@ -456,7 +456,8 @@ pub fn diff(before: &str, after: &str) -> String {
         let mut len = vec![0u32; (n + 1) * (m + 1)];
         for i in (0..n).rev() {
             for j in (0..m).rev() {
-                len[i * (m + 1) + j] = if am[i] == bm[j] { len[(i + 1) * (m + 1) + j + 1] + 1 } else { len[(i + 1) * (m + 1) + j].max(len[i * (m + 1) + j + 1]) };
+                len[i * (m + 1) + j] =
+                    if am[i] == bm[j] { len[(i + 1) * (m + 1) + j + 1] + 1 } else { len[(i + 1) * (m + 1) + j].max(len[i * (m + 1) + j + 1]) };
             }
         }
         let (mut i, mut j) = (0, 0);
@@ -579,7 +580,9 @@ impl Tool for Edit {
         }
         let (changed, mut notes) = match apply_edits(&text, &edits) {
             Ok(t) => t,
-            Err(e) if stale => return ToolOutput::err(format!("{given} changed on disk since you read it, and the edit no longer fits it: {e} Read it again first.")),
+            Err(e) if stale => {
+                return ToolOutput::err(format!("{given} changed on disk since you read it, and the edit no longer fits it: {e} Read it again first."))
+            }
             Err(e) => return ToolOutput::err(e),
         };
         if stale {
@@ -593,7 +596,8 @@ impl Tool for Edit {
             self.seen.record(&path);
         }
         let delta = changed.lines().count() as i64 - text.lines().count() as i64;
-        let mut said = format!("Edited {given}: {} change{}, {}{delta} lines.", edits.len(), if edits.len() == 1 { "" } else { "s" }, if delta >= 0 { "+" } else { "" });
+        let mut said =
+            format!("Edited {given}: {} change{}, {}{delta} lines.", edits.len(), if edits.len() == 1 { "" } else { "s" }, if delta >= 0 { "+" } else { "" });
         for note in notes {
             said.push_str(&format!("\n{note}"));
         }
@@ -633,16 +637,46 @@ pub fn shorten(text: &str, max_lines: usize, max_bytes: usize) -> String {
         return kept;
     }
     match save_output(text) {
-        Some(path) => format!("{kept}\n[Output cut to its start and end; all {} lines are in {}: read or grep it there.]", text.lines().count(), path.display()),
+        Some(path) => {
+            format!("{kept}\n[Output cut to its start and end; all {} lines are in {}: read or grep it there.]", text.lines().count(), path.display())
+        }
         None => format!("{kept}\n[Output cut to its start and end.]"),
     }
 }
 
-/// Saves full output under the temporary folder, readable by this user only.
+/// Folders of saved output start with this, then the owning process id and a random part: `bla-output-<pid>-<hex>`.
+const OUTPUT_PREFIX: &str = "bla-output-";
+
+/// This process's own folder for saved output, of a name nobody can guess. Made on first use.
+fn output_folder() -> &'static Path {
+    static FOLDER: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+    FOLDER.get_or_init(|| std::env::temp_dir().join(format!("{OUTPUT_PREFIX}{}-{}", std::process::id(), util::random_hex(12))))
+}
+
+/// Saves full output in this process's folder, readable by this user only.
 fn save_output(text: &str) -> Option<PathBuf> {
-    let dir = std::env::temp_dir().join("bla-output");
-    std::fs::create_dir_all(&dir).ok()?;
-    let path = dir.join(format!("{}.txt", util::random_hex(12)));
+    save_output_in(output_folder(), text)
+}
+
+fn save_output_in(folder: &Path, text: &str) -> Option<PathBuf> {
+    let mut builder = std::fs::DirBuilder::new();
+    #[cfg(unix)]
+    std::os::unix::fs::DirBuilderExt::mode(&mut builder, 0o700);
+    if let Err(e) = builder.create(folder) {
+        if e.kind() != std::io::ErrorKind::AlreadyExists {
+            return None;
+        }
+    }
+    // Made by someone else, or swapped after a clean-up: only a real folder nobody else can write into.
+    let meta = std::fs::symlink_metadata(folder).ok()?;
+    if !meta.is_dir() {
+        return None;
+    }
+    #[cfg(unix)]
+    if std::os::unix::fs::PermissionsExt::mode(&meta.permissions()) & 0o077 != 0 {
+        return None;
+    }
+    let path = folder.join(format!("{}.txt", util::random_hex(12)));
     let mut open = std::fs::OpenOptions::new();
     open.write(true).create_new(true);
     #[cfg(unix)]
@@ -650,6 +684,36 @@ fn save_output(text: &str) -> Option<PathBuf> {
     use std::io::Write as _;
     open.open(&path).ok()?.write_all(text.as_bytes()).ok()?;
     Some(path)
+}
+
+/// Removes this process's saved output, when bla ends. It may hold anything a command printed.
+pub fn forget_outputs() {
+    let folder = output_folder();
+    if std::fs::symlink_metadata(folder).is_ok_and(|m| m.is_dir()) {
+        let _ = std::fs::remove_dir_all(folder);
+    }
+}
+
+/// At start: removes folders an earlier bla left behind (it crashed or was killed), once they are a day old and
+/// their process is gone. A live bla's folder is never touched, nor a symlink or anything not named like ours.
+pub fn clear_old_outputs() {
+    clear_old_outputs_in(&std::env::temp_dir(), Duration::from_secs(24 * 3600), crate::audit::alive);
+}
+
+fn clear_old_outputs_in(temp: &Path, age: Duration, alive: impl Fn(u32) -> bool) {
+    let Ok(entries) = std::fs::read_dir(temp) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().to_string();
+        let Some(pid) = name.strip_prefix(OUTPUT_PREFIX).and_then(|r| r.split('-').next()).and_then(|p| p.parse::<u32>().ok()) else { continue };
+        let Ok(meta) = std::fs::symlink_metadata(entry.path()) else { continue };
+        if !meta.is_dir() {
+            continue;
+        }
+        let old = meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|d| d >= age);
+        if old && pid != std::process::id() && !alive(pid) {
+            let _ = std::fs::remove_dir_all(entry.path());
+        }
+    }
 }
 
 pub struct Bash;
@@ -957,6 +1021,65 @@ mod tests {
     }
 
     use super::*;
+
+    /// Saved output goes in this process's own private folder, which goes when bla ends (#248).
+    #[test]
+    fn saved_output_is_private_per_process_and_removed() {
+        let text: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+        let short = shorten(&text, 100, 100_000);
+        let path = PathBuf::from(short.rsplit(" are in ").next().unwrap().split(": read").next().unwrap());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), text);
+        let folder = path.parent().unwrap().to_path_buf();
+        assert_eq!(folder, output_folder());
+        let name = folder.file_name().unwrap().to_string_lossy().to_string();
+        assert!(name.starts_with(&format!("{OUTPUT_PREFIX}{}-", std::process::id())), "{name}");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&folder).unwrap().permissions().mode() & 0o777, 0o700);
+        }
+        forget_outputs();
+        assert!(!folder.exists());
+    }
+
+    /// A folder that is a symlink or that others can write into is refused (#248).
+    #[cfg(unix)]
+    #[test]
+    fn saved_output_refuses_a_symlink_or_open_folder() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = std::env::temp_dir().join(format!("bla-test-{}", util::random_hex(8)));
+        std::fs::create_dir(&temp).unwrap();
+        let open = temp.join("open");
+        std::fs::create_dir(&open).unwrap();
+        std::fs::set_permissions(&open, std::fs::Permissions::from_mode(0o777)).unwrap();
+        assert!(save_output_in(&open, "x").is_none());
+        let real = temp.join("real");
+        std::fs::create_dir(&real).unwrap();
+        std::fs::set_permissions(&real, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let link = temp.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        assert!(save_output_in(&link, "x").is_none());
+        assert_eq!(std::fs::read_dir(&real).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(&temp);
+    }
+
+    /// Leftovers of a process that is gone are removed once old; a live one's, and anything else, stay (#248).
+    #[test]
+    fn old_outputs_of_dead_processes_are_cleared() {
+        let temp = std::env::temp_dir().join(format!("bla-test-{}", util::random_hex(8)));
+        std::fs::create_dir(&temp).unwrap();
+        let dead = temp.join(format!("{OUTPUT_PREFIX}999991-aa"));
+        let live = temp.join(format!("{OUTPUT_PREFIX}999992-bb"));
+        let other = temp.join("bla-output-notapid");
+        for d in [&dead, &live, &other] {
+            std::fs::create_dir(d).unwrap();
+        }
+        clear_old_outputs_in(&temp, Duration::from_secs(3600), |p| p == 999992);
+        assert!(dead.exists(), "too young to remove");
+        clear_old_outputs_in(&temp, Duration::ZERO, |p| p == 999992);
+        assert!(!dead.exists() && live.exists() && other.exists());
+        let _ = std::fs::remove_dir_all(&temp);
+    }
     use std::sync::atomic::AtomicBool;
 
     fn temp() -> PathBuf {
@@ -991,7 +1114,8 @@ mod tests {
         assert_eq!(t, "a = 3;\nb = 4;\n");
         assert!(notes[0].contains("trailing whitespace"), "{notes:?}");
         // Wrong indentation: the new text takes the file's.
-        let (t, notes) = one("fn f() {\n        if x {\n            y();\n        }\n}\n", "    if x {\n        y();\n    }", "    if x {\n        z();\n    }").unwrap();
+        let (t, notes) =
+            one("fn f() {\n        if x {\n            y();\n        }\n}\n", "    if x {\n        y();\n    }", "    if x {\n        z();\n    }").unwrap();
         assert_eq!(t, "fn f() {\n        if x {\n            z();\n        }\n}\n");
         assert!(notes[0].contains("indentation"), "{notes:?}");
         // Whitespace inside a line.

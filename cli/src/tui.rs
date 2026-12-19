@@ -4096,6 +4096,7 @@ fn end_everything() {
     crate::team::kill_mine();
     crate::jobs::table().kill_all();
     crate::registry::retire_tree();
+    crate::plugins::core_tools::forget_outputs();
 }
 
 /// Whether a line typed into the box is a request to quit.
