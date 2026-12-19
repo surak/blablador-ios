@@ -1421,6 +1421,9 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// Folders whose AGENTS.md or CLAUDE.md a reply has already been given with read_file.
+    private var givenInstructions: [UUID: Set<String>] = [:]
+
     /// Runs one agent tool, recording it as a step, and returns the output for the model.
     private func runAgentTool(_ name: String, _ arguments: [String: Any], in folder: URL, replyID: UUID, chatID: UUID) async -> (String, AgentStep.State) {
         var step = AgentStep(tool: name, title: AgentTools.title(for: name, arguments))
@@ -1474,7 +1477,15 @@ final class ChatStore: ObservableObject {
                 existed = FileManager.default.fileExists(atPath: url.path)
                 before = existed ? try? String(contentsOf: url, encoding: .utf8) : nil
             }
-            let output = try AgentTools.run(name, arguments, in: folder, outside: outside != nil)
+            var output = try AgentTools.run(name, arguments, in: folder, outside: outside != nil)
+            if name == "read_file" {
+                // Instructions in the file's folder go along once per reply.
+                let nested = AgentTools.nestedInstructions(for: arguments["path"] as? String ?? "", in: folder, given: givenInstructions[replyID] ?? [])
+                if !nested.text.isEmpty {
+                    givenInstructions[replyID, default: []].formUnion(nested.folders)
+                    output += "\n\n" + nested.text
+                }
+            }
             // A file that couldn't be read as text before, or a very big one, gets no diff or Undo.
             if let target, let after = try? String(contentsOf: target, encoding: .utf8), !existed || before != nil,
                after.count + (before?.count ?? 0) <= FileChange.maxSize {
@@ -1666,6 +1677,7 @@ final class ChatStore: ObservableObject {
 
     /// After a reply: a notification when the user wasn't watching, and a skill drafted from a task of several steps.
     private func finished(replyID: UUID, chatID: UUID, question: String, model: String, started: Date, task: ScheduledTask?) {
+        givenInstructions[replyID] = nil
         guard let reply = message(replyID) else { return }
         if task != nil || ((!Self.appIsActive || currentID != chatID) && Date().timeIntervalSince(started) > 5) {
             let body = reply.isError ? "Failed: \(reply.content)" : reply.content.isEmpty ? "The reply is ready." : Self.splitThinking(reply.content).answer

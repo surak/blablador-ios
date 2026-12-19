@@ -160,6 +160,30 @@ enum AgentTools {
         }
     }
 
+    /// AGENTS.md (or else CLAUDE.md) of the folders between a file and the workspace root, nearest last, that
+    /// aren't in `given` yet. The root's own instructions are in the project overview already.
+    static func nestedInstructions(for path: String, in root: URL, given: Set<String>) -> (text: String, folders: [String]) {
+        let file = target(path, in: root)
+        let base = root.standardizedFileURL.resolvingSymlinksInPath()
+        guard isInside(file, root) else { return ("", []) }
+        var folder = file.deletingLastPathComponent()
+        var found: [(String, String)] = []
+        while isInside(folder, root), folder.path != base.path {
+            let name = relative(folder, to: root)
+            if !given.contains(name) {
+                for candidate in ["AGENTS.md", "CLAUDE.md"] {
+                    if let text = try? String(contentsOf: folder.appendingPathComponent(candidate), encoding: .utf8) {
+                        found.append((name, "\(name)/\(candidate) (instructions for this folder; follow them):\n" + String(text.prefix(3_000))))
+                        break
+                    }
+                }
+            }
+            folder = folder.deletingLastPathComponent()
+        }
+        found.reverse()
+        return (found.map(\.1).joined(separator: "\n\n"), found.map(\.0))
+    }
+
     /// Refuses writes into .git: hooks there run on the next git command the user approves.
     static func writable(_ url: URL, in root: URL) throws -> URL {
         if url.standardizedFileURL.resolvingSymlinksInPath().pathComponents.contains(".git") {

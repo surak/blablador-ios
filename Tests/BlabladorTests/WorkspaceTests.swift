@@ -120,3 +120,22 @@ final class SavedOutputTests: XCTestCase {
         XCTAssertEqual(AgentTools.truncatedSaving("short", limit: 1_000), "short")
     }
 }
+
+final class NestedInstructionsTests: XCTestCase {
+    func testNestedAgentsFilesComeOnceNearestLast() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let deep = root.appendingPathComponent("app/src", isDirectory: true)
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try "root rules".write(to: root.appendingPathComponent("AGENTS.md"), atomically: true, encoding: .utf8)
+        try "app rules".write(to: root.appendingPathComponent("app/AGENTS.md"), atomically: true, encoding: .utf8)
+        try "src rules".write(to: deep.appendingPathComponent("CLAUDE.md"), atomically: true, encoding: .utf8)
+        let first = AgentTools.nestedInstructions(for: "app/src/main.c", in: root, given: [])
+        XCTAssertEqual(first.folders, ["app", "app/src"])
+        XCTAssertFalse(first.text.contains("root rules"))
+        XCTAssertLessThan(try XCTUnwrap(first.text.range(of: "app rules")).lowerBound, try XCTUnwrap(first.text.range(of: "src rules")).lowerBound)
+        XCTAssertEqual(AgentTools.nestedInstructions(for: "app/src/other.c", in: root, given: Set(first.folders)).text, "")
+        XCTAssertEqual(AgentTools.nestedInstructions(for: "top.c", in: root, given: []).folders, [])
+        XCTAssertEqual(AgentTools.nestedInstructions(for: "/etc/hosts", in: root, given: []).folders, [])
+    }
+}

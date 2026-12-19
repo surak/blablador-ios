@@ -44,7 +44,8 @@ sets `Conversation.workspace`. The Mac app builds its own context and executes i
    the rule, chat-specific grants and pending approval. Each request belongs to a chat.
 3. [AgentTools](../../Blablador/Blablador/AgentTools.swift) resolves file paths including symlinks. Leaving
    the folder has separate read and write permissions. Edits also use the files rule. Shell commands use the
-   command rule and run through `zsh -lc`. A working directory alone does not sandbox a shell.
+   command rule and run through `zsh -lc`. A working directory alone does not sandbox a shell. A read_file result
+   carries the AGENTS.md or CLAUDE.md of the file's subfolders, once per reply.
 4. Steps attach to the reply. [AgentViews](../../Blablador/Blablador/AgentViews.swift) and
    [AgentChanges](../../Blablador/Blablador/AgentChanges.swift) present approvals, output, diffs and undo
    where available.
