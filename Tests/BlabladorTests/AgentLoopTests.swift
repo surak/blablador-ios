@@ -107,3 +107,21 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertEqual(assistant?["reasoning"] as? String, "Plan.")
     }
 }
+
+final class SamplingTests: XCTestCase {
+    override func tearDown() { MockServer.stop() }
+
+    func testRecommendedSamplingPerFamily() async throws {
+        XCTAssertEqual(BlabladorAPI.sampling(for: "Qwen3-Coder-30B")?.topP, 0.8)
+        XCTAssertEqual(BlabladorAPI.sampling(for: "Qwen3-235B")?.temperature, 0.6)
+        XCTAssertEqual(BlabladorAPI.sampling(for: "openai/gpt-oss-120b")?.temperature, 1.0)
+        XCTAssertNil(BlabladorAPI.sampling(for: "some-other-model"))
+        MockServer.start { _, _ in .init(headers: ["Content-Type": "text/event-stream"], body: Data("data: [DONE]\n\n".utf8)) }
+        for try await _ in BlabladorAPI(apiKey: "test").streamChat(model: "deepseek-r1", messages: []) {}
+        for try await _ in BlabladorAPI(apiKey: "test").streamChat(model: "other", messages: []) {}
+        let bodies = MockServer.requests.map { $0.body.json }.filter { $0["stream"] as? Bool == true }
+        XCTAssertEqual(bodies.first?["temperature"] as? Double, 0.6)
+        XCTAssertEqual(bodies.first?["top_p"] as? Double, 0.95)
+        XCTAssertNil(bodies.last?["temperature"])
+    }
+}

@@ -402,6 +402,10 @@ struct BlabladorAPI {
                     var carried = Self.reasoningRejected ? Self.withoutReasoning(messages) : messages
                     var body: [String: Any] = ["model": model, "messages": carried, "stream": true]
                     if !tools.isEmpty { body["tools"] = tools }
+                    if let sampling = Self.sampling(for: model) {
+                        body["temperature"] = sampling.temperature
+                        body["top_p"] = sampling.topP
+                    }
                     let candidates = effort.map { ReasoningEffort.candidates(for: model, $0) } ?? [[:]]
                     // Ask for token counts at the end of the stream; a server that rejects the option gets every
                     // candidate again without it, and is remembered so later replies don't ask.
@@ -476,6 +480,22 @@ struct BlabladorAPI {
             }
             continuation.onTermination = { _ in task.cancel() }
         }
+    }
+
+    /// Sampling the model's makers recommend, by family (first match wins); nil leaves it to the server.
+    static let recommendedSampling: [(family: String, temperature: Double, topP: Double)] = [
+        ("qwen3-coder", 0.7, 0.8),
+        ("qwen", 0.6, 0.95),
+        ("deepseek", 0.6, 0.95),
+        ("gpt-oss", 1.0, 1.0),
+        ("glm", 1.0, 0.95),
+        ("kimi", 0.6, 0.95),
+        ("minimax", 1.0, 0.95)
+    ]
+
+    static func sampling(for model: String) -> (temperature: Double, topP: Double)? {
+        let name = model.lowercased()
+        return recommendedSampling.first { name.contains($0.family) }.map { ($0.temperature, $0.topP) }
     }
 
     /// The fields reasoning goes back in: vLLM and DeepSeek read `reasoning_content`, others `reasoning`.
