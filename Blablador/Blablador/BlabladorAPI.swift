@@ -361,6 +361,8 @@ struct BlabladorAPI {
         case toolCalls([ToolCall])
         /// Tokens the request used, sent at the end when the server reports them.
         case usage(prompt: Int, completion: Int)
+        /// Why the model stopped, e.g. "stop", "tool_calls" or "length" (cut off at the token limit).
+        case finished(String)
     }
 
     struct ToolCall {
@@ -441,6 +443,7 @@ struct BlabladorAPI {
 
                     var toolCalls: [Int: ToolCall] = [:]
                     var lastUsage: ChatChunk.Usage?
+                    var finishReason: String?
                     for try await line in bytes.lines {
                         guard line.hasPrefix("data:") else { continue }
                         let payload = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
@@ -449,6 +452,7 @@ struct BlabladorAPI {
                               let chunk = try? JSONDecoder().decode(ChatChunk.self, from: data) else { continue }
                         // Some servers repeat running totals in many chunks: only the last one counts.
                         if let usage = chunk.usage { lastUsage = usage }
+                        if let reason = chunk.choices?.first?.finish_reason { finishReason = reason }
                         guard let delta = chunk.choices?.first?.delta else { continue }
                         if let thinking = delta.reasoning_content ?? delta.reasoning, !thinking.isEmpty {
                             continuation.yield(.reasoning(thinking))
@@ -467,6 +471,7 @@ struct BlabladorAPI {
                     if !toolCalls.isEmpty {
                         continuation.yield(.toolCalls(toolCalls.sorted { $0.key < $1.key }.map(\.value)))
                     }
+                    if let finishReason { continuation.yield(.finished(finishReason)) }
                     if let lastUsage {
                         continuation.yield(.usage(prompt: lastUsage.prompt_tokens ?? 0, completion: lastUsage.completion_tokens ?? 0))
                     }
@@ -669,7 +674,8 @@ private struct ChatChunk: Decodable {
             let reasoning: String?
             let tool_calls: [ToolCallDelta]?
         }
-        let delta: Delta
+        let delta: Delta?
+        let finish_reason: String?
     }
 
     struct Usage: Decodable {

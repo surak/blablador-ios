@@ -77,6 +77,27 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertEqual(assistant?["reasoning"] as? String, "I plan first.")
     }
 
+    func testCutOffToolCallIsNotRunAndTheModelIsTold() async throws {
+        let cut = #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"update_plan","arguments":"{\"steps\":[{\"st"}}]},"finish_reason":"length"}]}"#
+        let bodies = serve([Self.sse([cut]), Self.sse([#"{"choices":[{"delta":{"content":"Done."},"finish_reason":"stop"}]}"#])])
+        store.send("Make a plan")
+        try await waitUntilIdle()
+        let messages = try XCTUnwrap(bodies().dropFirst().first?["messages"] as? [[String: Any]])
+        XCTAssertFalse(messages.contains { $0["role"] as? String == "tool" })
+        XCTAssertEqual(messages.last?["content"] as? String, ChatStore.cutOffCallNote)
+        XCTAssertEqual(store.current?.messages.last?.plan.isEmpty, true)
+        XCTAssertEqual(store.current?.messages.last?.content, "Done.")
+    }
+
+    func testEmptyReplyIsNudgedOnce() async throws {
+        let bodies = serve([Self.sse([]), Self.sse([#"{"choices":[{"delta":{"content":"Here."}}]}"#])])
+        store.send("Hello")
+        try await waitUntilIdle()
+        let messages = try XCTUnwrap(bodies().dropFirst().first?["messages"] as? [[String: Any]])
+        XCTAssertEqual(messages.last?["content"] as? String, ChatStore.emptyReplyNote)
+        XCTAssertEqual(store.current?.messages.last?.content, "Here.")
+    }
+
     func testServerThatRejectsReasoningGetsItWithoutAndIsRemembered() async throws {
         MockServer.start { _, body in
             let messages = body.json["messages"] as? [[String: Any]] ?? []
