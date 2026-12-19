@@ -54,6 +54,20 @@ enum AgentTools {
         """
     }
 
+    /// Open-weight model families that need firmer instructions to use tools and finish the work.
+    static let guidedFamilies = ["qwen", "glm", "deepseek", "kimi", "minimax", "gpt-oss", "llama", "mistral", "gemma"]
+
+    /// Extra agent guidance for some model families; nil for others.
+    static func familyGuidance(model: String) -> String? {
+        let name = model.lowercased()
+        guard guidedFamilies.contains(where: name.contains) else { return nil }
+        return """
+        Tool use is mandatory: to look at, change or run anything, call a tool; never describe a call or write it as text. \
+        Act, don't ask: when the next step is clear, take it instead of asking for permission. Check every change by running it. \
+        Don't end a turn with a plan or a promise: finish the work, then report.
+        """
+    }
+
     static let definitions: [[String: Any]] = [
         function("list_files", "List files and folders in a directory of the workspace (folders end with /).", [
             "path": ["type": "string", "description": "Directory relative to the workspace; \".\" for the root."],
