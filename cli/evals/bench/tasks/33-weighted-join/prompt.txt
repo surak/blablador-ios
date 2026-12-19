@@ -1,0 +1,1 @@
+Compute the weighted mean of value over all rows of readings.csv, each row weighted by its station's weight in stations.csv. Write it rounded to 4 decimals, alone, in answer.txt.

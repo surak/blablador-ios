@@ -1,8 +1,8 @@
-# Bench: twenty graded tasks
+# Bench: graded tasks
 
 [Back to the evals](../README.md)
 
-Twenty tasks for measuring the harness (prompts, tools, the agent loop) by outcome. Run them before and after a
+Graded tasks for measuring the harness (prompts, tools, the agent loop) by outcome. Run them before and after a
 change. Each task in [tasks/](tasks) has:
 
 - `prompt.txt`: what bla is asked
@@ -15,6 +15,16 @@ config conversion (05), a parser (13), a speed-up (17) and a subcommand across m
 analysis with known answers (06, 07), a plot written to a file (08), a unit bug (09), Simpson's rule (10), Newton's
 method (11), a Lean proof (12, skipped without a working `lean`), SQL over a dump (15), data cleaning (16) and a
 least-squares fit (19). They need only Python's standard library. No plotting library is assumed.
+
+Tasks 21 to 33 are harder: they separate careful work from the first plausible edit. Multi-file bugs whose obvious
+fix is incomplete: a config key the loader misses plus a rate cached at import and a second hardcoded caller (21), a
+parser fix that a caller's workaround then doubles (22), a version read from the wrong place in a 30-file repository
+with a cached header, a retry path and an upload path (30). Scientific traps: an off-by-one in a trapezoid rule that
+its own test cannot see (23), missing values including a fault code documented only in a README (24), a sign
+convention (25), floating-point comparison across scales (26), units split across modules (32). Edge cases a grader
+tests but the prompt does not name: SemVer pre-releases (27), commercial rounding of half cents (28). A 4,800-line log
+whose root cause is near the top, not in the last errors (29). Data whose careless reading gives a wrong number: a
+units row, decimal commas, void and re-weighed rows and a TOTAL row (31), and a join on zero-padded ids (33).
 
 ## Run
 

@@ -1,0 +1,1 @@
+Our servers log the acme HTTP client's requests with User-Agent acme/0.0.0. Every request the client sends should carry acme/<the package's version>. Fix it.

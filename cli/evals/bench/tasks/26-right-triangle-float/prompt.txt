@@ -1,0 +1,1 @@
+is_right_triangle(0.3, 0.4, 0.5) in geometry.py returns False. Make it work.

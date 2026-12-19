@@ -1,0 +1,1 @@
+summary.py prints nan for the column means of air.csv. Make it print, for each column, the mean of that column's valid readings, in the same format.

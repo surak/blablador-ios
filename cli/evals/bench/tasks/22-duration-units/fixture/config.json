@@ -1,0 +1,1 @@
+{"poll": "250ms", "retry_base": "100ms", "timeout": "2s"}

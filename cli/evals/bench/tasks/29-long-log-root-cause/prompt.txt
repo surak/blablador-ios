@@ -1,0 +1,1 @@
+app.log is the output of last night's failed import job, which is configured by job.env. Find the root cause, fix it in job.env, and write the 1-based line number of the log line that first shows the root cause, alone, in answer.txt.

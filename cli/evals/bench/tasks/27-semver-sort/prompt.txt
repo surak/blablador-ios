@@ -1,0 +1,1 @@
+semver.py sorts 1.10.0 before 1.9.0. Make the sorting correct.

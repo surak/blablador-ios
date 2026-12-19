@@ -1,0 +1,1 @@
+measurements.csv lists the samples of a field campaign. Write the total net mass (gross minus tare) of the samples from site north, in kilograms rounded to 3 decimals, alone in answer.txt.

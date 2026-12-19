@@ -1,0 +1,1 @@
+The poller waits 250 seconds between polls although config.json says 250ms. Fix it.

@@ -1,0 +1,1 @@
+invoice.csv has the lines of an invoice. VAT is computed per line and rounded to the cent, halves rounded up (commercial rounding), as the tax office requires. Write the invoice's total VAT in euros with two decimals, alone, in vat.txt.

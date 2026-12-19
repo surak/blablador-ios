@@ -1,0 +1,1 @@
+The shop package charges 19% tax, but settings.ini sets the rate to 7%. The shop owner also edits settings.ini while the app is running, and new totals must follow the file. Fix it. Keep the settings.ini format as it is (see README.md).
