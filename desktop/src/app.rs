@@ -251,6 +251,7 @@ impl App {
             spoken_next: false,
         };
         media::clear_decrypted();
+        crate::tools::clear_outputs();
         // Files no chat names any more are leftovers of a disappearing chat or of a quit between saving a file
         // and saving its chat: removed at start so nothing stays unaccounted for.
         let named: std::collections::HashSet<String> = app.chats.iter().flat_map(|c| c.media()).collect();
@@ -1066,7 +1067,7 @@ impl App {
 
     /// "Forget everything": the chats go and so does the memory, so in the end nothing of the user stays on
     /// the device — neither what they said in a chat nor what was learned about them from it. Knowledge bases,
-    /// custom instructions, molecular results, room scans, plain copies and the bla sessions of the chats go
+    /// custom instructions, molecular results, room scans, plain copies, saved command output and the bla sessions of the chats go
     /// too; the API key and settings stay.
     fn forget_everything(&mut self) {
         let sessions: Vec<String> = self.chats.iter().filter_map(|c| c.bla_session.clone()).collect();
@@ -1080,6 +1081,7 @@ impl App {
         let _ = std::fs::remove_dir_all(storage::path("rooms"));
         let _ = std::fs::remove_dir_all(crate::proof::work_dir());
         media::clear_decrypted();
+        crate::tools::clear_outputs();
         let sessions_dir = crate::audit::bla_home().join("sessions");
         for id in sessions {
             if id.len() <= 64 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-') {
@@ -2629,6 +2631,7 @@ impl eframe::App for App {
     /// Closing the app: no plain copies stay behind in the temp folder.
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         media::clear_decrypted();
+        crate::tools::clear_outputs();
     }
 
 
