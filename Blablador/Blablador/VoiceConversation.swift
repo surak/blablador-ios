@@ -980,17 +980,18 @@ final class VoiceConversation: ObservableObject {
         await withinTime(20) { await renderDeviceSpeech(text, to: format, language: language) } ?? []
     }
 
-    /// The result of `work`, or nil when it takes longer than `seconds`.
+    /// The result of `work`, or nil when it takes longer than `seconds`. `work` that ignores cancellation
+    /// (a continuation the synthesizer never resumes) is left behind: a task group would wait for it.
     nonisolated static func withinTime<T: Sendable>(_ seconds: Double, _ work: @escaping @Sendable () async -> T) async -> T? {
-        await withTaskGroup(of: T?.self) { group in
-            group.addTask { await work() }
-            group.addTask {
+        let once = FirstResult<T>()
+        return await withCheckedContinuation { (continuation: CheckedContinuation<T?, Never>) in
+            once.set(continuation)
+            let worker = Task { once.resume(await work()) }
+            Task {
                 try? await Task.sleep(for: .seconds(seconds))
-                return nil
+                worker.cancel()
+                once.resume(nil)
             }
-            let first = await group.next() ?? nil
-            group.cancelAll()
-            return first
         }
     }
 
@@ -999,9 +1000,14 @@ final class VoiceConversation: ObservableObject {
         let utterance = AVSpeechUtterance(string: text)
         utterance.voice = SpeechSynthesizer.voice(for: text, preferred: language)
         let collected = BufferBox()
+        // Recent systems end a write with a one-frame buffer rather than an empty one, so the
+        // delegate's didFinish is what reliably says the utterance is done.
+        let finished = SpeechFinished()
+        synthesizer.delegate = finished
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             let once = Once()
             once.set(continuation)
+            finished.once = once
             synthesizer.write(utterance) { buffer in
                 guard let pcm = buffer as? AVAudioPCMBuffer, pcm.frameLength > 0 else {
                     once.resume()
@@ -1011,6 +1017,7 @@ final class VoiceConversation: ObservableObject {
             }
         }
         _ = synthesizer
+        _ = finished
         return convert(collected.buffers, to: format)
     }
 
@@ -1544,5 +1551,36 @@ private struct LanguageList: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+    }
+}
+
+/// Resumes a continuation with the first value it is given and ignores the rest.
+private final class FirstResult<T: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var continuation: CheckedContinuation<T?, Never>?
+
+    func set(_ continuation: CheckedContinuation<T?, Never>) {
+        lock.withLock { self.continuation = continuation }
+    }
+
+    func resume(_ value: T?) {
+        let pending = lock.withLock { () -> CheckedContinuation<T?, Never>? in
+            defer { continuation = nil }
+            return continuation
+        }
+        pending?.resume(returning: value)
+    }
+}
+
+/// Resumes `once` when the synthesizer finishes or cancels an utterance.
+private final class SpeechFinished: NSObject, AVSpeechSynthesizerDelegate, @unchecked Sendable {
+    var once: Once?
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didFinish utterance: AVSpeechUtterance) {
+        once?.resume()
+    }
+
+    func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, didCancel utterance: AVSpeechUtterance) {
+        once?.resume()
     }
 }
