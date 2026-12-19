@@ -13,6 +13,7 @@ import androidx.lifecycle.viewModelScope
 import de.fz_juelich.blablador.data.AudioPlayback
 import de.fz_juelich.blablador.data.ReasoningReplay
 import de.fz_juelich.blablador.data.ReplyEnd
+import de.fz_juelich.blablador.data.TextToolCalls
 import de.fz_juelich.blablador.data.KnownAddresses
 import de.fz_juelich.blablador.data.CongestionTracker
 import de.fz_juelich.blablador.data.Latency
@@ -1474,6 +1475,14 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 throw e
             }
 
+            // Calls the server's parser missed and left in the text run like native ones.
+            if (calls.isEmpty()) {
+                val offered = tools.mapNotNull { (it["function"] as? JsonObject)?.get("name")?.let(::jsonString) }.toSet()
+                TextToolCalls.parse(text, offered)?.let { (rest, parsed) ->
+                    text = rest; calls = parsed
+                    updateMessage(replyId) { it.copy(content = prefix + stripToolMarkup(splitThinking(rest).second)) }
+                }
+            }
             val answer = stripToolMarkup(splitThinking(text).second).trim()
             // This round's thinking goes back with its message, so the model keeps its plan between steps.
             val thought = joined(reasoning, splitThinking(text).first).trim()
