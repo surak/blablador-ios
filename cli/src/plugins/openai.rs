@@ -372,17 +372,35 @@ impl Provider for OpenAi {
                         if let Some(b) = body.as_object_mut() {
                             b.remove("stream_options");
                         }
-                        match (self.post("chat/completions", &body), unseen) {
-                            (Ok(r), _) => r,
-                            // Refused for the pictures and a field both: without either.
-                            (Err(_), Some(messages)) => {
-                                body["messages"] = messages;
-                                let r = self.post("chat/completions", &body)?;
-                                self.blind.lock().unwrap().insert(request.model.to_string());
-                                r
-                            }
-                            (Err(e), None) => return Err(e),
+                        // Refused for a field and the pictures or the reasoning as well: try without those
+                        // too, one at a time and then both, and remember what it took.
+                        let mut tries = vec![(see, think)];
+                        if thought {
+                            tries.push((see, false));
                         }
+                        if unseen.is_some() {
+                            tries.push((false, think));
+                            if thought {
+                                tries.push((false, false));
+                            }
+                        }
+                        let mut last = Err(String::new());
+                        for (i, (see_now, think_now)) in tries.into_iter().enumerate() {
+                            if i > 0 {
+                                body["messages"] = Value::from(wire(request.system, request.messages, see_now, think_now));
+                            }
+                            last = self.post("chat/completions", &body);
+                            if last.is_ok() {
+                                if see && !see_now {
+                                    self.blind.lock().unwrap().insert(request.model.to_string());
+                                }
+                                if think && !think_now {
+                                    self.no_reasoning.lock().unwrap().insert(request.model.to_string());
+                                }
+                                break;
+                            }
+                        }
+                        last?
                     }
                 }
             }
@@ -673,6 +691,29 @@ mod tests {
             }
         });
         (address, bodies)
+    }
+
+    /// A server that refuses both a field and the reasoning still gets a request without either.
+    #[test]
+    fn a_server_that_refuses_reasoning_and_a_field_still_answers() {
+        let mut thought = Message::assistant_text("");
+        thought.reasoning = "plan".into();
+        thought.tool_calls = vec![ToolCall { id: "1".into(), name: "read".into(), arguments: "{}".into() }];
+        let mut asked = Message::user("what is this?");
+        asked.images = vec!["data:image/png;base64,AAAA".into()];
+        let messages = vec![asked, thought, Message::tool("1", "a")];
+        let request = Request { model: "m", system: "", messages: &messages, tools: &[], effort: None };
+        // Reasoning and stream_options refused.
+        let (address, _) = serve(|b| b.contains("reasoning_content") || b.contains("stream_options"));
+        let provider = OpenAi::new(&address, "k".into(), false).unwrap();
+        assert!(provider.stream(&request, &mut |_| {}, &AtomicBool::new(false)).is_ok());
+        assert!(provider.no_reasoning.lock().unwrap().contains("m"));
+        assert!(!provider.blind.lock().unwrap().contains("m"));
+        // Pictures, reasoning and stream_options all refused.
+        let (address, _) = serve(|b| b.contains("reasoning_content") || b.contains("stream_options") || b.contains("image_url"));
+        let provider = OpenAi::new(&address, "k".into(), false).unwrap();
+        assert!(provider.stream(&request, &mut |_| {}, &AtomicBool::new(false)).is_ok());
+        assert!(provider.no_reasoning.lock().unwrap().contains("m") && provider.blind.lock().unwrap().contains("m"));
     }
 
     #[test]
