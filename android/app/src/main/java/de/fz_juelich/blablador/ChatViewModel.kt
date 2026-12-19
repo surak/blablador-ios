@@ -1366,6 +1366,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         var checkedPrefix = ""
         var nudges = 0
         fun goalStatus() = conversations.firstOrNull { it.id == chatId }?.goal?.status
+        val replayKey = ReasoningReplay.key(BlabladorApi.endpoint, model)
+        val replay = ReasoningReplay.Attempt(replayKey)
+        var stopAsked = false
 
         while (true) {
             val hasPlan = message(replyId)?.plan?.isNotEmpty() == true
@@ -1374,8 +1377,10 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             val maxRounds = maxOf(maxToolRounds, if (hasPlan) maxPlanRounds else 0, if (goalActive) goalRounds else 0)
             val isFinalRound = round >= maxRounds
             round++
-            if (isFinalRound) {
-                messages += buildJsonObject { put("role", "user"); put("content", "Stop using tools now and write the final answer using the results above.") }
+            // Once only: a round asked again without reasoning (below) is still the final round.
+            if (isFinalRound && !stopAsked) {
+                stopAsked = true
+                messages += buildJsonObject { put("role", "user"); put("content", ReasoningReplay.STOP_PROMPT) }
             }
             // Questions asked aside meanwhile: not for this answer, and not a reason to abandon it.
             asideQuestions.remove(chatId)?.forEach { question ->
@@ -1432,6 +1437,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
                 show(force = true)
+                replay.succeeded()
                 recordRequest(replyId, model, Latency.request(sentAt, firstAt, System.currentTimeMillis(), usageOut, text.length + reasoning.length))
                 // An image model answers with the picture inline: keep it as a picture, and out of the text and history.
                 val (withoutImages, pictures) = InlineImages.extract(text)
@@ -1446,10 +1452,9 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 show(force = true)
                 throw e
             } catch (e: BlabladorException) {
-                // A server that refuses earlier reasoning sent back: ask again without it, and leave it out from now on.
-                if (e.status in setOf(400, 422) && ReasoningReplay.carries(messages) && BlabladorApi.endpoint !in ReasoningReplay.rejected) {
-                    ReasoningReplay.rejected += BlabladorApi.endpoint
-                    val plain = ReasoningReplay.stripped(messages)
+                // A server that may refuse earlier reasoning sent back: ask again without it; left out from now on if that works.
+                val plain = replay.retry(e.status, messages)
+                if (plain != null) {
                     messages.clear(); messages += plain
                     round--
                     continue
@@ -1479,7 +1484,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 return outsideContent[0]
             }
             if (calls.isEmpty()) {
-                messages += ReasoningReplay.assistant(answer, thought, endpoint = BlabladorApi.endpoint)
+                messages += ReasoningReplay.assistant(answer, thought, endpoint = replayKey)
                 if (goalOpen && goalStatus() == Goal.Status.active && nudges < GoalTools.MAX_NUDGES) {
                     // Stopped before the goal is settled: keep going.
                     nudges++
@@ -1499,7 +1504,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 continue
             }
 
-            messages += ReasoningReplay.assistant(text, thought, buildJsonArray { calls.forEach { add(it.wire) } }, BlabladorApi.endpoint)
+            messages += ReasoningReplay.assistant(text, thought, buildJsonArray { calls.forEach { add(it.wire) } }, replayKey)
             // Preambles like "Let me look that up" are status, not part of the answer; notes between plan steps are kept.
             val note = stripToolMarkup(text)
             val keepsNotes = message(replyId)?.plan?.isNotEmpty() == true

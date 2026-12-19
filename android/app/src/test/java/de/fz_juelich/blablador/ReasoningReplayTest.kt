@@ -6,6 +6,7 @@ import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -34,5 +35,42 @@ class ReasoningReplayTest {
         } finally {
             ReasoningReplay.rejected -= endpoint
         }
+    }
+
+    private val history = listOf(ReasoningReplay.assistant("", "plan", JsonArray(emptyList())))
+
+    @Test fun refusalRecordedOnlyWhenRetryWorks() {
+        val key = ReasoningReplay.key("https://unrelated.invalid/", "m")
+        val failed = ReasoningReplay.Attempt(key)
+        val plain = failed.retry(400, history)!!
+        assertFalse(ReasoningReplay.carries(plain))
+        // The retry failed too: the 400 was about something else, and reasoning stays on.
+        assertNull(failed.retry(400, plain))
+        assertFalse(key in ReasoningReplay.rejected)
+
+        val worked = ReasoningReplay.Attempt(key)
+        worked.retry(422, history)!!
+        worked.succeeded()
+        try {
+            assertTrue(key in ReasoningReplay.rejected)
+        } finally {
+            ReasoningReplay.rejected -= key
+        }
+    }
+
+    @Test fun refusalIsPerModel() {
+        val endpoint = "https://shared.invalid/"
+        ReasoningReplay.rejected += ReasoningReplay.key(endpoint, "strict")
+        try {
+            assertTrue(ReasoningReplay.carries(listOf(ReasoningReplay.assistant("Hi", "thinking", endpoint = ReasoningReplay.key(endpoint, "thinker")))))
+            assertFalse(ReasoningReplay.carries(listOf(ReasoningReplay.assistant("Hi", "thinking", endpoint = ReasoningReplay.key(endpoint, "strict")))))
+        } finally {
+            ReasoningReplay.rejected -= ReasoningReplay.key(endpoint, "strict")
+        }
+    }
+
+    @Test fun onlyRefusalsAreRetried() {
+        assertNull(ReasoningReplay.Attempt("other").retry(500, history))
+        assertNull(ReasoningReplay.Attempt("other").retry(400, ReasoningReplay.stripped(history)))
     }
 }
