@@ -104,7 +104,7 @@ final class AgentLoopTests: XCTestCase {
         store.send("Hello")
         try await waitUntilIdle()
         let messages = try XCTUnwrap(bodies().dropFirst().first?["messages"] as? [[String: Any]])
-        XCTAssertEqual(messages.last?["content"] as? String, ChatStore.emptyReplyNote)
+        XCTAssertEqual((messages.last?["content"] as? String)?.hasSuffix(ChatStore.emptyReplyNote), true)
         XCTAssertEqual(store.current?.messages.last?.content, "Here.")
     }
 
@@ -192,5 +192,26 @@ final class SamplingTests: XCTestCase {
         XCTAssertEqual(bodies.first?["top_p"] as? Double, 0.8)
         XCTAssertNil(bodies.first?["top_k"])
         XCTAssertNil(bodies.last?["temperature"])
+    }
+}
+
+final class RoleAlternationTests: XCTestCase {
+    private func roles(_ messages: [[String: Any]]) -> [String] { messages.map { $0["role"] as? String ?? "" } }
+
+    func testNotesJoinTheToolResultOrUserMessageBefore() {
+        var messages: [[String: Any]] = [["role": "user", "content": "Weather?"], ["role": "assistant", "content": ""], ["role": "tool", "content": "Sunny"]]
+        ChatStore.addNote(&messages, "Stop using tools now.")
+        XCTAssertEqual(roles(messages), ["user", "assistant", "tool"])
+        XCTAssertEqual(messages.last?["content"] as? String, "Sunny\n\nStop using tools now.")
+        var chat: [[String: Any]] = [["role": "user", "content": "Hi"], ["role": "assistant", "content": "Hello"]]
+        ChatStore.addNote(&chat, "Check your answer.")
+        XCTAssertEqual(roles(chat), ["user", "assistant", "user"])
+    }
+
+    func testAdjacentUserMessagesMerge() {
+        let merged = ChatStore.merged([["role": "system", "content": "s"], ["role": "user", "content": "a"], ["role": "user", "content": "b"],
+                                       ["role": "user", "content": [["type": "text", "text": "c"]]]])
+        XCTAssertEqual(roles(merged), ["system", "user", "user"])
+        XCTAssertEqual(merged[1]["content"] as? String, "a\n\nb")
     }
 }

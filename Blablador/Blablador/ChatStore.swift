@@ -1848,8 +1848,8 @@ final class ChatStore: ObservableObject {
         }
         // A chat asked aside carries the chat it came from, so it can be followed up like any other.
         let earlier = (conversation.context ?? []).filter { !$0.isError }.map(Self.wireMessage)
-        return [["role": "system", "content": system]]
-            + earlier + conversation.messages[covered...].filter { !$0.isError }.map(Self.wireMessage)
+        return merged([["role": "system", "content": system]]
+            + earlier + conversation.messages[covered...].filter { !$0.isError }.map(Self.wireMessage))
     }
 
     /// Rough size of a request: text, plus about 3,000 characters per image.
@@ -1944,11 +1944,11 @@ final class ChatStore: ObservableObject {
             if isFinalRound {
                 // Keep the tools declared (removing them makes DeepSeek print raw tool markup),
                 // but tell the model to answer with what it has.
-                messages.append(["role": "user", "content": "Stop using tools now and write the final answer using the results above."])
+                Self.addNote(&messages, "Stop using tools now and write the final answer using the results above.")
             }
             // Questions asked aside meanwhile: not for this answer, and not a reason to abandon it.
             for question in asideQuestions.removeValue(forKey: chatID) ?? [] {
-                messages.append(["role": "user", "content": AsideTools.resumeNote(question)])
+                Self.addNote(&messages, AsideTools.resumeNote(question))
             }
             let prefix = message(replyID)?.content ?? ""
             let reasoningPrefix = message(replyID)?.reasoning ?? ""
@@ -2041,7 +2041,7 @@ final class ChatStore: ObservableObject {
                 // Cut off: a half-written tool call must not run. Keep what was written and ask for the rest.
                 cutOff += 1
                 messages.append(["role": "assistant", "content": text.isEmpty ? NSNull() : text])
-                messages.append(["role": "user", "content": Self.cutOffNote])
+                Self.addNote(&messages, Self.cutOffNote)
                 if !calls.isEmpty { updateMessage(replyID) { $0.content = prefix } }
                 continue
             }
@@ -2053,7 +2053,7 @@ final class ChatStore: ObservableObject {
             if !isFinalRound, !checking, calls.isEmpty, answer.isEmpty, !Self.containsToolMarkup(text), !emptyNudged {
                 // An empty reply: ask once to go on.
                 emptyNudged = true
-                messages.append(["role": "user", "content": Self.emptyReplyNote])
+                Self.addNote(&messages, Self.emptyReplyNote)
                 continue
             }
             if checking, isFinalRound || calls.isEmpty {
@@ -2078,7 +2078,7 @@ final class ChatStore: ObservableObject {
                 if goalOpen, chat(chatID)?.goal?.status == .active, nudges < GoalTools.maxNudges {
                     // Stopped before the goal is settled: keep going.
                     nudges += 1
-                    messages.append(["role": "user", "content": GoalTools.nudge])
+                    Self.addNote(&messages, GoalTools.nudge)
                     updateMessage(replyID) {
                         if !$0.content.isEmpty { $0.content += "\n\n" }
                         $0.status = "Working on the goal…"
@@ -2093,7 +2093,7 @@ final class ChatStore: ObservableObject {
                 // A correction replaces this round's answer, keeping notes from earlier rounds.
                 checkedPrefix = prefix
                 updateMessage(replyID) { $0.status = "Checking the result…" }
-                messages.append(["role": "user", "content": SelfCheck.prompt])
+                Self.addNote(&messages, SelfCheck.prompt)
                 continue
             }
 
@@ -2132,6 +2132,33 @@ final class ChatStore: ObservableObject {
     static let maxCutOffRetries = 2
     static let cutOffNote = "Your reply was cut off because it was too long, and any tool call in it was not run. Continue exactly where you stopped. If you were writing a tool call, send it again with shorter arguments or split the work into smaller steps."
     static let emptyReplyNote = "Your reply was empty. Answer the user now, or call a tool if you need one."
+
+    /// Some chat templates break on a user message between tool results, or on two user messages in a row. Notes
+    /// from the app (last step, questions asked aside, nudges) go into the last tool result or the user message
+    /// before them, and only become a user message of their own after an assistant message. Same as Android's
+    /// RoleAlternation.
+    nonisolated static func addNote(_ messages: inout [[String: Any]], _ note: String) {
+        if let last = messages.last, let role = last["role"] as? String, role == "tool" || role == "user",
+           let content = last["content"] as? String {
+            messages[messages.count - 1]["content"] = content + "\n\n" + note
+        } else {
+            messages.append(["role": "user", "content": note])
+        }
+    }
+
+    /// Adjacent plain-text user messages (left when a failed reply between them is dropped) become one.
+    nonisolated static func merged(_ messages: [[String: Any]]) -> [[String: Any]] {
+        var result: [[String: Any]] = []
+        for message in messages {
+            if let text = message["content"] as? String, message["role"] as? String == "user",
+               result.last?["role"] as? String == "user", result.last?["content"] is String {
+                addNote(&result, text)
+            } else {
+                result.append(message)
+            }
+        }
+        return result
+    }
 
     /// Tools whose call can be repeated from the trace without changing anything.
     static func canRerun(_ tool: String) -> Bool {
