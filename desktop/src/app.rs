@@ -147,6 +147,21 @@ impl App {
         let settings = Settings::load();
         cc.egui_ctx.set_visuals(if settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
         add_system_fonts(&cc.egui_ctx);
+        // wgpu's own handler panics on any GPU error. After a sleep the driver can briefly have no memory left
+        // ("Not enough memory left" in Queue::write_buffer_with), which loses one frame, not the app: log it and
+        // draw again.
+        if let Some(state) = &cc.wgpu_render_state {
+            let ctx = cc.egui_ctx.clone();
+            state.device.on_uncaptured_error(std::sync::Arc::new(move |error| {
+                let text = format!("wgpu error (kept running): {error}\n");
+                eprint!("{text}");
+                let path = storage::data_dir().join("blablador-error.log");
+                if let Ok(mut file) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+                    let _ = std::io::Write::write_all(&mut file, text.as_bytes());
+                }
+                ctx.request_repaint_after(std::time::Duration::from_millis(500));
+            }));
+        }
         let api_key = storage::api_key();
         let mut app = App {
             memory_refused: Default::default(),
