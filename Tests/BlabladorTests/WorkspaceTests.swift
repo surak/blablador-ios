@@ -44,7 +44,8 @@ final class AgentPromptTests: XCTestCase {
 
 final class FamilyGuidanceTests: XCTestCase {
     func testGuidanceOnlyForOpenWeightFamilies() {
-        XCTAssertTrue(AgentTools.familyGuidance(model: "Qwen3-Coder-30B")?.contains("Tool use is mandatory") == true)
+        XCTAssertEqual(AgentTools.familyGuidance(model: "Qwen3-Coder-30B"), AgentTools.toolUse + " Make tool calls only through the tool interface, never as text in your reply.")
+        XCTAssertEqual(AgentTools.familyGuidance(model: "GLM-4.6"), AgentTools.toolUse)
         XCTAssertNotNil(AgentTools.familyGuidance(model: "deepseek-ai/DeepSeek-V3"))
         XCTAssertNotNil(AgentTools.familyGuidance(model: "openai/gpt-oss-120b"))
         XCTAssertNil(AgentTools.familyGuidance(model: "some-other-model"))

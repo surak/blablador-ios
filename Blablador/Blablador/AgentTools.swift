@@ -54,18 +54,26 @@ enum AgentTools {
         """
     }
 
-    /// Open-weight model families that need firmer instructions to use tools and finish the work.
-    static let guidedFamilies = ["qwen", "glm", "deepseek", "kimi", "minimax", "gpt-oss", "llama", "mistral", "gemma"]
+    /// For the open-weight families Blablador serves, which tend to describe a tool call instead of making it.
+    /// Same wording and table as Android's AgentPrompt.TOOL_USE.
+    static let toolUse = "When a tool can do part of the task, call it in this reply: describing a call is not making one. " +
+        "Act instead of asking when the request is clear, and check the result before you answer."
 
-    /// Extra agent guidance for some model families; nil for others.
+    /// Extra guidance per model family, after `toolUse`; first match on the model name wins.
+    static let familyNotes: [(family: String, note: String)] = [
+        ("gpt-oss", "Keep working until the task is done before you write the final answer."),
+        ("qwen", "Make tool calls only through the tool interface, never as text in your reply."),
+        ("deepseek", ""),
+        ("glm", ""),
+        ("kimi", ""),
+        ("minimax", "")
+    ]
+
+    /// Guidance for the model's family, or nil for other models.
     static func familyGuidance(model: String) -> String? {
-        let name = model.lowercased()
-        guard guidedFamilies.contains(where: name.contains) else { return nil }
-        return """
-        Tool use is mandatory: to look at, change or run anything, call a tool; never describe a call or write it as text. \
-        Act, don't ask: when the next step is clear, take it instead of asking for permission. Check every change by running it. \
-        Don't end a turn with a plan or a promise: finish the work, then report.
-        """
+        let id = model.lowercased()
+        guard let extra = familyNotes.first(where: { id.contains($0.family) })?.note else { return nil }
+        return [toolUse, extra].filter { !$0.isEmpty }.joined(separator: " ")
     }
 
     static let definitions: [[String: Any]] = [

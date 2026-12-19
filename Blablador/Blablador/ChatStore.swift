@@ -1531,10 +1531,8 @@ final class ChatStore: ObservableObject {
             system += "\n\nThis chat disappears: it is not saved, not searchable later and writes nothing to memory. You have no remember, forget or search_chats tools and no memories of the user here, so don't offer to remember anything. The other tools work as usual."
         }
         let folder = conversation.workspace.map { URL(fileURLWithPath: $0, isDirectory: true) }
-        if let folder {
-            system += "\n\n" + AgentTools.systemPrompt(workspace: folder)
-            if let guidance = AgentTools.familyGuidance(model: selectedModel) { system += "\n\n" + guidance }
-        }
+        if let folder { system += "\n\n" + AgentTools.systemPrompt(workspace: folder) }
+        if let guidance = AgentTools.familyGuidance(model: selectedModel) { system += "\n\n" + guidance }
         if let hint = Self.mentionPrompt(mentions) { system += "\n\n" + hint }
         if voiceConversation {
             system += "\n\nThe user is talking with you by voice and your answer is read aloud while you write it. Answer like in a conversation: short, natural spoken sentences in the user's language, no Markdown, headings, lists, tables, emoji, code or links unless they ask; write numbers, units and abbreviations the way they are spoken. Ask a short question back when it helps. The user is waiting to hear you, so answer within seconds: reply to what they said last, use a tool only when the answer really needs it (one or two calls at most, no long research), and if something needs digging, say so briefly and offer to look it up."
