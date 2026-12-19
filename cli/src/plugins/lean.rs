@@ -562,7 +562,7 @@ fn report(r: &LeanResult) -> ToolOutput {
         (true, 1) => "ok, 1 sorry".to_string(),
         (true, n) => format!("ok, {n} sorries"),
     };
-    let (text, _) = util::truncate_tail(&r.messages, 300, 30_000);
+    let text = super::core_tools::shorten(&r.messages, 300, 30_000);
     ToolOutput { content: format!("{head}\n{text}").trim().to_string(), is_error: !r.ok, images: Vec::new(), shown: None }
 }
 
@@ -874,7 +874,7 @@ fn verdict(r: &LeanResult, theorem: &str) -> String {
         None if r.ok => out.push(format!("Lean printed no axioms for {theorem}: is that its full name?")),
         None => {}
     }
-    let (text, _) = util::truncate_tail(&r.messages, 200, 20_000);
+    let text = super::core_tools::shorten(&r.messages, 200, 20_000);
     format!("{}\n\n{text}", out.join(" ")).trim().to_string()
 }
 

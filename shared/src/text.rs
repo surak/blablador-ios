@@ -156,9 +156,52 @@ fn lone_nul(bytes: &[u8]) -> Option<bool> {
         .then_some(big)
 }
 
+/// Long output cut to at most `max_lines` lines and about `max_bytes` bytes, keeping a third from the start (the
+/// first errors) and the rest from the end (the outcome), with a note in between saying how many lines were left
+/// out. The flag says whether anything was cut.
+pub fn head_and_tail(text: &str, max_lines: usize, max_bytes: usize) -> (String, bool) {
+    let lines: Vec<&str> = text.lines().collect();
+    if lines.len() <= max_lines && text.len() <= max_bytes {
+        return (text.to_string(), false);
+    }
+    let take = |budget_lines: usize, budget_bytes: usize, it: &mut dyn Iterator<Item = &str>| -> usize {
+        let (mut n, mut bytes) = (0, 0);
+        for l in it {
+            if n == budget_lines || bytes + l.len() + 1 > budget_bytes {
+                break;
+            }
+            bytes += l.len() + 1;
+            n += 1;
+        }
+        n
+    };
+    let head = take(max_lines / 3, max_bytes / 3, &mut lines.iter().copied());
+    let rest = &lines[head..];
+    let tail = take(max_lines - head, max_bytes.saturating_sub(lines[..head].iter().map(|l| l.len() + 1).sum()), &mut rest.iter().rev().copied());
+    let gone = lines.len() - head - tail;
+    let mut out: Vec<&str> = lines[..head].to_vec();
+    let note = format!("[… {gone} line{} cut …]", if gone == 1 { "" } else { "s" });
+    out.push(&note);
+    out.extend_from_slice(&lines[lines.len() - tail..]);
+    (out.join("\n"), true)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn long_output_keeps_head_and_tail() {
+        let text = (1..=100).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
+        let (kept, cut) = head_and_tail(&text, 9, 10_000);
+        assert!(cut);
+        assert_eq!(kept, "1\n2\n3\n[… 91 lines cut …]\n95\n96\n97\n98\n99\n100");
+        assert_eq!(head_and_tail("a\nb", 9, 100), ("a\nb".to_string(), false));
+        // The byte budget holds too.
+        let wide = format!("{}\n{}", "x".repeat(50), vec!["y".repeat(50); 40].join("\n"));
+        let (kept, _) = head_and_tail(&wide, 1000, 600);
+        assert!(kept.len() <= 700 && kept.starts_with('x') && kept.ends_with('y'), "{kept}");
+    }
 
     fn le(text: &str, bom: bool) -> Vec<u8> {
         encode(text, Encoding::Utf16Le { bom })

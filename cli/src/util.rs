@@ -200,23 +200,6 @@ pub fn glob_match(pattern: &str, text: &str, paths: bool) -> bool {
     go(p, t, 0, 0, paths, &mut memo)
 }
 
-/// Keeps the end of long output (where errors are), at most `max_lines` and `max_bytes`.
-pub fn truncate_tail(text: &str, max_lines: usize, max_bytes: usize) -> (String, bool) {
-    let lines: Vec<&str> = text.lines().collect();
-    let mut kept = Vec::new();
-    let mut bytes = 0;
-    for line in lines.iter().rev() {
-        if kept.len() == max_lines || bytes + line.len() + 1 > max_bytes {
-            break;
-        }
-        bytes += line.len() + 1;
-        kept.push(*line);
-    }
-    let cut = kept.len() < lines.len();
-    kept.reverse();
-    (kept.join("\n"), cut)
-}
-
 /// Cuts `text` to at most `max` bytes on a character boundary.
 pub fn clip(text: &str, max: usize) -> &str {
     if text.len() <= max {
@@ -610,11 +593,7 @@ mod tests {
     }
 
     #[test]
-    fn truncates_from_the_end() {
-        let text = (1..=10).map(|n| n.to_string()).collect::<Vec<_>>().join("\n");
-        let (kept, cut) = truncate_tail(&text, 3, 1000);
-        assert_eq!(kept, "8\n9\n10");
-        assert!(cut);
+    fn clips_on_a_character_boundary() {
         assert_eq!(clip("héllo", 2), "h");
     }
 

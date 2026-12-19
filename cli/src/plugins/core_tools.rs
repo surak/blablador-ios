@@ -364,6 +364,33 @@ fn picture(bytes: &[u8]) -> Option<String> {
     (bytes.len() <= MAX_PICTURE).then(|| format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
 
+/// Long output cut to its start and end, with the whole of it saved to a temporary file whose path the result gives,
+/// so nothing is lost: the model reads the middle there if it needs it.
+pub fn shorten(text: &str, max_lines: usize, max_bytes: usize) -> String {
+    let (kept, cut) = blablador_models::text::head_and_tail(text, max_lines, max_bytes);
+    if !cut {
+        return kept;
+    }
+    match save_output(text) {
+        Some(path) => format!("{kept}\n[Output cut to its start and end; all {} lines are in {}: read or grep it there.]", text.lines().count(), path.display()),
+        None => format!("{kept}\n[Output cut to its start and end.]"),
+    }
+}
+
+/// Saves full output under the temporary folder, readable by this user only.
+fn save_output(text: &str) -> Option<PathBuf> {
+    let dir = std::env::temp_dir().join("bla-output");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(format!("{}.txt", util::random_hex(12)));
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut open, 0o600);
+    use std::io::Write as _;
+    open.open(&path).ok()?.write_all(text.as_bytes()).ok()?;
+    Some(path)
+}
+
 pub struct Bash;
 
 impl Tool for Bash {
@@ -371,7 +398,7 @@ impl Tool for Bash {
         "bash"
     }
     fn description(&self) -> &str {
-        "Run a shell command in the working directory and get its output (the last 2000 lines or 50 KB) and exit code. Default timeout 120 s, at most 600. Not for interactive programs. To find files or text use glob and grep, to see a file use read, not find, grep, cat or sed."
+        "Run a shell command in the working directory and get its output and exit code. Long output keeps its start and end (2000 lines or 50 KB in all), and the whole of it is saved to a file whose path the result gives. Default timeout 120 s, at most 600. Not for interactive programs. To find files or text use glob and grep, to see a file use read, not find, grep, cat or sed."
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
@@ -437,14 +464,11 @@ impl Tool for Bash {
         };
         crate::jobs::release();
         let timed_out = outcome.is_none() && started.elapsed() > Duration::from_secs(seconds);
-        let text = crate::jobs::table().peek(id, BASH_LINES).unwrap_or_default();
+        let text = crate::jobs::table().peek(id, usize::MAX).unwrap_or_default();
         if outcome.is_none() {
             let _ = crate::jobs::table().kill(id);
         }
-        let (mut out, cut) = util::truncate_tail(text.trim_end(), BASH_LINES, BASH_BYTES);
-        if cut {
-            out = format!("[Earlier output cut; showing the end.]\n{out}");
-        }
+        let out = shorten(text.trim_end(), BASH_LINES, BASH_BYTES);
         match outcome {
             Some(Some(0)) => ToolOutput::ok(if out.is_empty() { "(no output)".into() } else { out }),
             Some(Some(code)) => ToolOutput::err(format!("{out}\n[exit code {code}]").trim_start().to_string()),
@@ -728,6 +752,12 @@ mod tests {
         std::env::set_var("BLABLADOR_API_KEY", "secret-test");
         let env = Bash.run(&json!({"command": "echo \"[$BLABLADOR_API_KEY]\""}), &ctx);
         assert_eq!(env.content, "[]");
+        // Long output keeps its first and last lines, and the whole of it is in the file the result names.
+        let long = Bash.run(&json!({"command": "seq 1 5000"}), &ctx);
+        assert!(long.content.starts_with("1\n2\n") && long.content.contains("\n5000\n[Output cut"), "{}", util::clip(&long.content, 200));
+        let saved = long.content.rsplit(" are in ").next().unwrap().split(": read").next().unwrap();
+        assert_eq!(std::fs::read_to_string(saved).unwrap().lines().count(), 5000);
+        let _ = std::fs::remove_file(saved);
         let slow = Bash.run(&json!({"command": "sleep 5", "timeout": 1}), &ctx);
         assert!(slow.content.contains("stopped after 1 s"));
         // A background job holding the pipes doesn't keep the call waiting.
