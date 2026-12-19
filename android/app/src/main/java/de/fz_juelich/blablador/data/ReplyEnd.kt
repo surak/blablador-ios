@@ -21,5 +21,14 @@ enum class ReplyEnd {
             !hasCalls && text.isBlank() -> empty
             else -> complete
         }
+
+        /** The calls that may run: none from a reply cut off for length, whose last call may be half-written. */
+        fun <T> runnable(end: ReplyEnd, calls: List<T>): List<T> = if (end == cutOff) emptyList() else calls
+
+        /** Whether a self-check verdict replaces the checked answer: not when it was cut off or empty, only a fragment. */
+        fun verdictReplaces(end: ReplyEnd, passed: Boolean) = !passed && end == complete
+
+        /** The part of a cut-off answer shown and sent back: without a picture whose data never finished. */
+        fun kept(answer: String) = InlineImages.visible(answer).trim()
     }
 }
