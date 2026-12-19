@@ -2141,6 +2141,9 @@ final class ChatStore: ObservableObject {
         if let last = messages.last, let role = last["role"] as? String, role == "tool" || role == "user",
            let content = last["content"] as? String {
             messages[messages.count - 1]["content"] = content + "\n\n" + note
+        } else if let last = messages.last, last["role"] as? String == "user", let parts = last["content"] as? [[String: Any]] {
+            // A user message with images: the note goes in as one more text part.
+            messages[messages.count - 1]["content"] = parts + [["type": "text", "text": note]]
         } else {
             messages.append(["role": "user", "content": note])
         }

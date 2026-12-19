@@ -206,6 +206,10 @@ final class RoleAlternationTests: XCTestCase {
         var chat: [[String: Any]] = [["role": "user", "content": "Hi"], ["role": "assistant", "content": "Hello"]]
         ChatStore.addNote(&chat, "Check your answer.")
         XCTAssertEqual(roles(chat), ["user", "assistant", "user"])
+        var picture: [[String: Any]] = [["role": "user", "content": [["type": "text", "text": "What is this?"], ["type": "image_url", "image_url": ["url": "data:"]]]]]
+        ChatStore.addNote(&picture, "Answer now.")
+        XCTAssertEqual(roles(picture), ["user"])
+        XCTAssertEqual(((picture[0]["content"] as? [[String: Any]])?.last?["text"]) as? String, "Answer now.")
     }
 
     func testAdjacentUserMessagesMerge() {
