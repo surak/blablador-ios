@@ -298,6 +298,7 @@ impl Agent {
         let mut continuations = 0;
         let mut steps = 0;
         let mut last_step = false;
+        let mut nudged = false;
         self.repeats.clear();
         let mut meter = crate::speed::Meter::default();
         let turn_started = std::time::Instant::now();
@@ -397,10 +398,33 @@ impl Agent {
                 self.session.record_usage(&self.model, usage.input);
             }
             let calls = reply.message.tool_calls.clone();
+            let empty = calls.is_empty() && reply.message.content.trim().is_empty();
             self.session.push(reply.message);
             if reply.finish == "cancelled" {
                 self.answer_unrun(&calls, "Cancelled by the user.");
                 break Err("cancelled".into());
+            }
+            // Cut off at the model's output limit: a call in it may have half its arguments, so none of them runs.
+            // The model is told and goes on, in smaller pieces, bounded like any other continuation.
+            if reply.finish == "length" {
+                self.answer_unrun(&calls, CUT_CALLS);
+                if last_step || continuations >= max_continuations {
+                    ui.notice("The reply was cut off at the model's output limit.");
+                    break Ok(());
+                }
+                continuations += 1;
+                ui.notice("↻ The reply was cut off at the model's output limit; asking it to go on.");
+                if calls.is_empty() {
+                    self.session.push(Message::user(CUT_TEXT));
+                }
+                continue;
+            }
+            // An empty reply (no text, no calls) is no answer: asked once to give one, then taken as the end.
+            if empty && !nudged && !last_step {
+                nudged = true;
+                ui.notice("↻ The model sent an empty reply; asking it again.");
+                self.session.push(Message::user(EMPTY_REPLY));
+                continue;
             }
             if last_step && !calls.is_empty() {
                 self.answer_unrun(&calls, "Not run: the step budget for this message is used up.");
@@ -751,6 +775,16 @@ impl Agent {
 /// What the model is told when its step budget is used up: the last request has no tools.
 const LAST_STEP: &str = "This is your last step for this message: tools won't run. Reply with what you did, what's left, and what \
 to do next. Don't apologise or start new work.";
+
+/// What a tool call in a reply cut off at the output limit is answered with: it is not run.
+const CUT_CALLS: &str = "Not run: your reply was cut off at the output limit, so this call's arguments may be incomplete. \
+Make it again in smaller pieces: write a long file in parts, or with several edits.";
+
+/// What the model is told when its text was cut off at the output limit.
+const CUT_TEXT: &str = "Your reply was cut off at the output limit. Go on from exactly where it stopped, without repeating it.";
+
+/// What the model is told after an empty reply.
+const EMPTY_REPLY: &str = "Your reply was empty. Answer, or call a tool to go on.";
 
 /// The same call, with the same arguments, this many times in one message: the model is told so.
 const REPEAT_NOTE_AT: u32 = 3;

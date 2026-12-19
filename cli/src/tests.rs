@@ -1004,3 +1004,39 @@ fn a_new_chat_is_named_on_the_side() {
     let request = asked.lock().unwrap().clone();
     assert!(request.contains("\"model\":\"alias-fast\""), "{request}");
 }
+
+#[test]
+fn a_call_cut_off_at_the_length_limit_is_not_run() {
+    let dir = temp();
+    let cut = json!({"choices": [{"delta": {"tool_calls": [{"index": 0, "id": "c1", "function": {"name": "write", "arguments": "{\"path\": \"a.txt\", \"content\": \"half"}}]}, "finish_reason": "length"}]});
+    let (address, seen) = fake_server(vec![
+        vec![cut],
+        vec![json!({"choices": [{"delta": {"content": "Half an ans"}, "finish_reason": "length"}]})],
+        vec![text("wer.")],
+    ]);
+    let mut agent = agent(&address, &dir, permissions::Mode::Yolo);
+    let mut ui = Recorder::default();
+    agent.turn("write a.txt", &mut ui).unwrap();
+    assert!(!dir.join("a.txt").exists());
+    assert!(ui.tools.is_empty());
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 3);
+    let second = requests[1]["messages"].as_array().unwrap();
+    assert!(second.last().unwrap()["content"].as_str().unwrap().contains("cut off"));
+    let third = requests[2]["messages"].as_array().unwrap();
+    assert!(third.last().unwrap()["content"].as_str().unwrap().contains("Go on from exactly"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn an_empty_reply_is_nudged_once() {
+    let dir = temp();
+    let (address, seen) = fake_server(vec![vec![text("")], vec![text("")], vec![text("never asked")]]);
+    let mut agent = agent(&address, &dir, permissions::Mode::Default);
+    let mut ui = Recorder::default();
+    agent.turn("hello", &mut ui).unwrap();
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().contains("empty"));
+    let _ = std::fs::remove_dir_all(dir);
+}
