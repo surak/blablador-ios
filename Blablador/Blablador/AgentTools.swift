@@ -31,7 +31,6 @@ enum AgentPrompt {
 /// Coding-agent tools confined to a workspace folder: list, read, search, write, edit and run commands.
 enum AgentTools {
     static let maxRounds = 40
-    private static let maxOutput = 30_000
 
     static let names: Set<String> = ["list_files", "read_file", "search_files", "write_file", "edit_file", "run_command"]
 
@@ -410,18 +409,26 @@ enum AgentTools {
     static let outputFolder = FileManager.default.temporaryDirectory.appendingPathComponent("agent-output", isDirectory: true)
 
     /// Keeps the head and tail of long command output and saves all of it to a file named in the result.
-    static func truncatedSaving(_ text: String, limit: Int = maxOutput) -> String {
+    static func truncatedSaving(_ text: String, limit: Int = outputLimit) -> String {
         guard text.count > limit else { return text }
         let file = outputFolder.appendingPathComponent("output-\(UUID().uuidString.prefix(8)).txt")
         let saved = (try? FileManager.default.createDirectory(at: outputFolder, withIntermediateDirectories: true)) != nil
             && (try? text.write(to: file, atomically: true, encoding: .utf8)) != nil
         let note = saved ? "\n(Full output, \(text.count) characters, saved to \(file.standardizedFileURL.resolvingSymlinksInPath().path): read_file or search_files it for the cut part.)" : ""
-        return truncated(text, limit: limit) + note
+        return truncated(text, limit: limit, head: min(outputHead, limit / 3)) + note
     }
 
-    private static func truncated(_ text: String, limit: Int = maxOutput) -> String {
+    /// Long tool output keeps its start, where the first errors are, and its end, where the result is.
+    /// Same limits and note as Android's ToolOutput.
+    static let outputLimit = 20_000
+    static let outputHead = 6_000
+
+    static func truncated(_ text: String, limit: Int = outputLimit, head: Int = outputHead) -> String {
         guard text.count > limit else { return text }
-        let half = limit / 2
-        return String(text.prefix(half)) + "\n… (\(text.count - limit) characters cut) …\n" + String(text.suffix(half))
+        let tail = limit - head
+        let omitted = text.count - head - tail
+        let middle = text.dropFirst(head).dropLast(tail)
+        let lines = middle.filter { $0 == "\n" }.count
+        return String(text.prefix(head)) + "\n[… \(omitted) characters (\(lines) lines) left out …]\n" + String(text.suffix(tail))
     }
 }
