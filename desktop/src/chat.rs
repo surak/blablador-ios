@@ -171,6 +171,38 @@ pub fn wire(message: &Message) -> Value {
     json!({ "role": role, "content": content })
 }
 
+/// The sampling fields for a request: the user's `sampling` setting, else the family's recommendation. Kept in step
+/// with `sampling_fields` in bla's `config.rs`.
+pub fn sampling_fields(setting: &Value, model: &str, effort: Option<Effort>) -> Map<String, Value> {
+    match setting {
+        Value::Object(fields) => fields.clone(),
+        Value::Bool(false) => Map::new(),
+        _ => {
+            let mut out = Map::new();
+            if let Some((temperature, top_p)) = blablador_models::recommended_sampling(model, effort != Some(Effort::Off)) {
+                out.insert("temperature".into(), temperature.into());
+                if let Some(p) = top_p {
+                    out.insert("top_p".into(), p.into());
+                }
+            }
+            out
+        }
+    }
+}
+
+/// The extra request fields to try in order: the effort's candidates (see effort.rs), each with the sampling unless
+/// the candidate sets it itself.
+fn request_fields(turn: &Turn) -> Vec<Map<String, Value>> {
+    let mut candidates = if turn.effort.is_some() { turn.candidates.clone() } else { vec![Map::new()] };
+    let sampling = sampling_fields(&turn.settings.sampling, &turn.model, turn.effort);
+    for candidate in &mut candidates {
+        for (key, value) in &sampling {
+            candidate.entry(key.clone()).or_insert_with(|| value.clone());
+        }
+    }
+    candidates
+}
+
 pub async fn run(mut turn: Turn, events: Events) {
     let mut reply = turn.reply.clone();
     let started = Instant::now();
@@ -352,7 +384,7 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
         let requested = Instant::now();
         let mut first: Option<Instant> = None;
         let mut round_completion: Option<u64> = None;
-        let candidates = if turn.effort.is_some() { turn.candidates.clone() } else { vec![Map::new()] };
+        let candidates = request_fields(turn);
         let streamed = turn
             .api
             .stream_chat(&turn.model, &messages, &tool_list, &candidates, |event| match event {
@@ -664,6 +696,28 @@ mod tests {
         assert!(asked[0]["messages"][0]["content"].as_str().unwrap().ends_with(crate::mcp::PROMPT));
         assert!(asked[0]["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "x__echo"));
         assert_eq!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"], "key=[]");
+    }
+
+    /// Recommended sampling per family unless the user chose, on every effort candidate (#199).
+    #[test]
+    fn requests_carry_the_family_sampling() {
+        let mut turn = test_turn(Api::new("http://127.0.0.1:9", "k", 1), crate::mcp::Library::with(vec![]));
+        turn.model = "Qwen3-32B".into();
+        assert_eq!(request_fields(&turn), vec![json!({"temperature": 0.6, "top_p": 0.95}).as_object().unwrap().clone()]);
+        turn.effort = Some(Effort::Off);
+        turn.candidates = vec![json!({"reasoning_effort": "none"}).as_object().unwrap().clone(), json!({"temperature": 0.1}).as_object().unwrap().clone()];
+        assert_eq!(request_fields(&turn)[0], *json!({"reasoning_effort": "none", "temperature": 0.7, "top_p": 0.8}).as_object().unwrap());
+        assert_eq!(request_fields(&turn)[1]["temperature"], 0.1, "a candidate's own value stays");
+        turn.settings.sampling = json!(false);
+        assert_eq!(request_fields(&turn)[0], *json!({"reasoning_effort": "none"}).as_object().unwrap());
+        turn.settings.sampling = json!({"temperature": 0.2});
+        assert_eq!(request_fields(&turn)[0]["temperature"], 0.2);
+        turn.settings.sampling = Value::Null;
+        turn.model = "alias-code".into();
+        turn.effort = None;
+        assert_eq!(request_fields(&turn), vec![Map::new()], "unknown family: the server decides");
+        let saved: Settings = serde_json::from_value(json!({"sampling": {"top_p": 0.9}})).unwrap();
+        assert_eq!(saved.sampling, json!({"top_p": 0.9}));
     }
 
     fn test_turn(api: Api, mcp: crate::mcp::Library) -> Turn {

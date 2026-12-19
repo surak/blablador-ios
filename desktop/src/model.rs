@@ -221,6 +221,10 @@ pub struct Settings {
     /// The name the Blablador Token Generator gives the key, for the greeting and as the author of proof papers;
     /// kept when a lookup fails, so being offline never loses it.
     pub user_name: String,
+    /// Temperature and top_p, as `sampling` in bla's settings. Null (the default): what the model's makers recommend
+    /// for its family (`blablador_models::recommended_sampling`), else the server's defaults. `false`: none sent. An
+    /// object such as `{"temperature": 0.2, "top_p": 0.9}`: exactly that, for every model.
+    pub sampling: serde_json::Value,
 }
 
 impl Default for Settings {
@@ -244,6 +248,7 @@ impl Default for Settings {
             video_aspect: "16:9".into(),
             speech_language: String::new(),
             user_name: String::new(),
+            sampling: serde_json::Value::Null,
         }
     }
 }
