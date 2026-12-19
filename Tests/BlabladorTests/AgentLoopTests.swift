@@ -108,6 +108,31 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertEqual(store.current?.messages.last?.content, "Here.")
     }
 
+    func testToolCallsWrittenAsTextAreRun() async throws {
+        let written = #"Let me plan.\n<tool_call>\n{\"name\": \"update_plan\", \"arguments\": {\"steps\": [{\"step\": \"Look\", \"status\": \"done\"}]}}\n</tool_call>"#
+        let bodies = serve([Self.sse([#"{"choices":[{"delta":{"content":""#  + written + #""}}]}"#]), Self.sse([#"{"choices":[{"delta":{"content":"Done."}}]}"#])])
+        store.send("Make a plan")
+        try await waitUntilIdle()
+        let messages = try XCTUnwrap(bodies().dropFirst().first?["messages"] as? [[String: Any]])
+        XCTAssertEqual(messages.last?["role"] as? String, "tool")
+        XCTAssertEqual(store.current?.messages.last?.plan.map(\.text), ["Look"])
+    }
+
+    func testTextToolCallFormats() {
+        let known: Set = ["read_file", "run_command"]
+        let xml = "<tool_call>\n<function=read_file>\n<parameter=path>\na.txt\n</parameter>\n<parameter=limit>\n5\n</parameter>\n</function>\n</tool_call>"
+        let calls = ChatStore.textToolCalls(xml, known: known)
+        XCTAssertEqual(calls.map(\.name), ["read_file"])
+        let arguments = (try? JSONSerialization.jsonObject(with: Data(calls[0].arguments.utf8))) as? [String: Any]
+        XCTAssertEqual(arguments?["path"] as? String, "a.txt")
+        XCTAssertEqual(arguments?["limit"] as? Int, 5)
+        XCTAssertEqual(ChatStore.textToolCalls(#"<tool_call>{"name":"run_command","arguments":"{\"command\":\"ls\"}"}</tool_call>"#, known: known).first?.arguments, #"{"command":"ls"}"#)
+        // Unknown tools and broken JSON are left as text.
+        XCTAssertTrue(ChatStore.textToolCalls(#"<tool_call>{"name":"rm_rf","arguments":{}}</tool_call>"#, known: known).isEmpty)
+        XCTAssertTrue(ChatStore.textToolCalls(#"<tool_call>{"name":"read_file", </tool_call>"#, known: known).isEmpty)
+        XCTAssertTrue(ChatStore.textToolCalls("Use <tool_call> tags like this.", known: known).isEmpty)
+    }
+
     func testServerThatRejectsReasoningGetsItWithoutAndIsRemembered() async throws {
         MockServer.start { _, body in
             let messages = body.json["messages"] as? [[String: Any]] ?? []

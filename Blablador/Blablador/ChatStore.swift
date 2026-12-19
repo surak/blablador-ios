@@ -2027,6 +2027,15 @@ final class ChatStore: ObservableObject {
                 continue
             }
 
+            if calls.isEmpty, !isFinalRound, !checking {
+                // The server's tool parser missed calls the model wrote as text: run them as calls.
+                let names = Set(tools.compactMap { ($0["function"] as? [String: Any])?["name"] as? String })
+                let written = Self.textToolCalls(Self.splitThinking(text).answer, known: names)
+                if !written.isEmpty {
+                    calls = written
+                    text = Self.withoutTextToolCalls(text)
+                }
+            }
             let answer = Self.stripToolMarkup(Self.splitThinking(text).answer).trimmingCharacters(in: .whitespacesAndNewlines)
             if !isFinalRound, !checking, finishReason == "length", cutOff < Self.maxCutOffRetries {
                 // Cut off: a half-written tool call must not run. Keep what was written and ask for the rest.
@@ -2437,6 +2446,56 @@ final class ChatStore: ObservableObject {
     /// Thinking from earlier tool rounds, then this round's.
     static func joined(_ earlier: String, _ new: String) -> String {
         earlier.isEmpty ? new : earlier + "\n\n" + new
+    }
+
+    private static let textCallPatterns = [#"<tool_call>\s*([\s\S]*?)\s*</tool_call>"#, #"<function=([\w.-]+)>([\s\S]*?)</function>"#]
+
+    /// Tool calls written as text: Hermes/Qwen `<tool_call>{"name": …, "arguments": {…}}</tool_call>` or Qwen XML
+    /// `<function=name><parameter=key>value</parameter></function>`. Empty unless every call is well formed and
+    /// names a tool in `known`.
+    static func textToolCalls(_ text: String, known: Set<String>) -> [BlabladorAPI.ToolCall] {
+        var calls: [BlabladorAPI.ToolCall] = []
+        func groups(_ pattern: String, in text: String) -> [[String]] {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+            let ns = text as NSString
+            return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).map { match in
+                (1..<match.numberOfRanges).map { ns.substring(with: match.range(at: $0)) }
+            }
+        }
+        for block in groups(textCallPatterns[0], in: text) {
+            guard let object = (try? JSONSerialization.jsonObject(with: Data(block[0].utf8))) as? [String: Any],
+                  let name = object["name"] as? String else {
+                // Qwen XML can sit inside <tool_call> too; it is read below.
+                if block[0].contains("<function=") { continue }
+                return []
+            }
+            var arguments = object["arguments"] ?? object["parameters"] ?? [String: Any]()
+            if let string = arguments as? String { arguments = (try? JSONSerialization.jsonObject(with: Data(string.utf8))) ?? [String: Any]() }
+            guard let data = try? JSONSerialization.data(withJSONObject: arguments) else { return [] }
+            calls.append(BlabladorAPI.ToolCall(id: "", name: name, arguments: String(decoding: data, as: UTF8.self)))
+        }
+        for function in groups(textCallPatterns[1], in: text) {
+            var arguments: [String: Any] = [:]
+            for parameter in groups(#"<parameter=([\w.-]+)>\n?([\s\S]*?)\n?</parameter>"#, in: function[1]) {
+                let value = parameter[1]
+                arguments[parameter[0]] = (try? JSONSerialization.jsonObject(with: Data(value.utf8), options: .fragmentsAllowed)).flatMap { $0 is String ? nil : $0 } ?? value
+            }
+            guard let data = try? JSONSerialization.data(withJSONObject: arguments) else { return [] }
+            calls.append(BlabladorAPI.ToolCall(id: "", name: function[0], arguments: String(decoding: data, as: UTF8.self)))
+        }
+        guard !calls.isEmpty, calls.allSatisfy({ known.contains($0.name) }) else { return [] }
+        return calls.enumerated().map { index, call in
+            var call = call
+            call.id = "text_call_\(index + 1)"
+            return call
+        }
+    }
+
+    /// The text without the tool calls written in it.
+    static func withoutTextToolCalls(_ text: String) -> String {
+        textCallPatterns.reduce(text) { $0.replacingOccurrences(of: $1, with: "", options: .regularExpression) }
+            .replacingOccurrences(of: #"</?tool_call>"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// Removes raw tool-call markup some models emit as text instead of structured tool calls.
