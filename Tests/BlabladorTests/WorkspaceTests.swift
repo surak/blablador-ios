@@ -96,3 +96,21 @@ final class LooseEditTests: XCTestCase {
         XCTAssertThrowsError(try edit("a\n", old: "b", new: "c"))
     }
 }
+
+final class SavedOutputTests: XCTestCase {
+    func testLongOutputKeepsHeadAndTailAndIsSaved() throws {
+        let text = "FIRST ERROR\n" + String(repeating: "x", count: 50_000) + "\nLAST LINE"
+        let output = AgentTools.truncatedSaving(text, limit: 1_000)
+        XCTAssertTrue(output.hasPrefix("FIRST ERROR"))
+        XCTAssertTrue(output.contains("LAST LINE"))
+        let path = try XCTUnwrap(output.range(of: "saved to ").map { output[$0.upperBound...].prefix { $0 != ":" } }).description
+        defer { try? FileManager.default.removeItem(atPath: path) }
+        XCTAssertEqual(try String(contentsOfFile: path, encoding: .utf8), text)
+        // The agent reads it back without leaving-the-folder approval.
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        XCTAssertNil(AgentTools.leavesWorkspace("read_file", ["path": path], in: root))
+        XCTAssertNotNil(AgentTools.leavesWorkspace("write_file", ["path": path], in: root))
+        XCTAssertTrue(try AgentTools.run("read_file", ["path": path, "limit": 1], in: root).contains("FIRST ERROR"))
+        XCTAssertEqual(AgentTools.truncatedSaving("short", limit: 1_000), "short")
+    }
+}

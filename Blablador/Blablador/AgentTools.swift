@@ -173,7 +173,7 @@ enum AgentTools {
     /// unless `outside` says the user allowed it.
     static func resolve(_ path: String, in root: URL, outside: Bool = false) throws -> URL {
         let candidate = target(path, in: root)
-        guard outside || isInside(candidate, root) else {
+        guard outside || isInside(candidate, root) || isInside(candidate, outputFolder) else {
             throw ToolError(message: "\(path) is outside the workspace.")
         }
         return candidate
@@ -196,6 +196,8 @@ enum AgentTools {
     static func leavesWorkspace(_ tool: String, _ arguments: [String: Any], in root: URL) -> URL? {
         guard ["list_files", "read_file", "search_files", "write_file", "edit_file"].contains(tool) else { return nil }
         let url = target(arguments["path"] as? String ?? ".", in: root)
+        // Saved command output can be read without asking: the agent's own command wrote it.
+        if ["list_files", "read_file", "search_files"].contains(tool), isInside(url, outputFolder) { return nil }
         return isInside(url, root) ? nil : url
     }
 
@@ -330,7 +332,7 @@ enum AgentTools {
 #if os(macOS)
         let seconds = TimeInterval(min(max(timeout, 1), 600))
         let result = try await Task.detached { try execute("/bin/zsh", ["-lc", command], in: root, timeout: seconds) }.value
-        var output = result.output.isEmpty ? "(no output)" : truncated(result.output)
+        var output = result.output.isEmpty ? "(no output)" : truncatedSaving(result.output)
         if result.timedOut { output += "\n(stopped after \(Int(seconds)) seconds)" }
         return output + "\nExit code: \(result.status)"
 #else
@@ -402,6 +404,19 @@ enum AgentTools {
             }
         }
         return files
+    }
+
+    /// Where full command output too long to return is saved, for read_file and search_files.
+    static let outputFolder = FileManager.default.temporaryDirectory.appendingPathComponent("agent-output", isDirectory: true)
+
+    /// Keeps the head and tail of long command output and saves all of it to a file named in the result.
+    static func truncatedSaving(_ text: String, limit: Int = maxOutput) -> String {
+        guard text.count > limit else { return text }
+        let file = outputFolder.appendingPathComponent("output-\(UUID().uuidString.prefix(8)).txt")
+        let saved = (try? FileManager.default.createDirectory(at: outputFolder, withIntermediateDirectories: true)) != nil
+            && (try? text.write(to: file, atomically: true, encoding: .utf8)) != nil
+        let note = saved ? "\n(Full output, \(text.count) characters, saved to \(file.standardizedFileURL.resolvingSymlinksInPath().path): read_file or search_files it for the cut part.)" : ""
+        return truncated(text, limit: limit) + note
     }
 
     private static func truncated(_ text: String, limit: Int = maxOutput) -> String {
