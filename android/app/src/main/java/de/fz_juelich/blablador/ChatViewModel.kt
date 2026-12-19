@@ -1125,7 +1125,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val offered = ToolChoice.offered(conversation.toolGroups, usePython, task != null)
 
         val now = Date()
-        var system = AgentPrompt.system(systemPrompt)
+        var system = AgentPrompt.system(systemPrompt, selectedModel)
         system += "\n\nToday is ${DateFormat.getDateInstance(DateFormat.FULL).format(now)}, local time ${DateFormat.getTimeInstance(DateFormat.SHORT).format(now)}."
         if (useWeb) system += WebSearch.SYSTEM_PROMPT
         if (ToolChoice.documents in groups) system += " " + DocumentTools.SYSTEM_PROMPT
