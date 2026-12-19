@@ -171,10 +171,16 @@ pub fn wire(message: &Message) -> Value {
     json!({ "role": role, "content": content })
 }
 
-/// Endpoints that refused the reasoning sent back with a tool call: it is left out for them while the app runs.
+/// Endpoint and model pairs (see [`reasoning_key`]) that refused the reasoning sent back with a tool call: a 400 with
+/// it, then success without it. It is left out for them while the app runs. One endpoint serves models with different
+/// chat templates, so one model's refusal does not turn it off for the others.
 fn reasoning_rejected() -> &'static Mutex<std::collections::HashSet<String>> {
     static REJECTED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
     REJECTED.get_or_init(Default::default)
+}
+
+fn reasoning_key(api: &Api, model: &str) -> String {
+    format!("{}|{model}", api.endpoint)
 }
 
 /// The fields a thinking model's reasoning goes back in: `reasoning_content` (DeepSeek, Kimi, GLM, Qwen) and
@@ -338,12 +344,19 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
     }
 
     let mut round = 0;
+    // Set while a round is asked again without reasoning; the refusal is recorded only if that works, so an unrelated
+    // 400 (context length, a broken tool call) does not turn reasoning off.
+    let mut without_reasoning = false;
+    let mut stop_asked = false;
+    let reasoning_key = reasoning_key(&turn.api, &turn.model);
     // Output tokens and seconds of streaming after the first token, over every model request of the turn.
     let (mut out_tokens, mut streaming_secs) = (0u64, 0f64);
     loop {
         round += 1;
         let final_round = round > MAX_ROUNDS;
-        if final_round {
+        if final_round && !stop_asked {
+            // Once only: a round asked again without reasoning is still the final round.
+            stop_asked = true;
             // Keep the tools declared (removing them makes some models print raw tool markup),
             // but tell the model to answer with what it has.
             messages.push(json!({ "role": "user", "content": "Stop using tools now and write the final answer using the results above." }));
@@ -396,6 +409,9 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
             .await;
         match streamed {
             Ok(index) => {
+                if std::mem::take(&mut without_reasoning) {
+                    reasoning_rejected().lock().unwrap().insert(reasoning_key.clone());
+                }
                 if let Some(level) = turn.effort {
                     if index > 0 {
                         events.send(Event::EffortWorked { model: turn.model.clone(), level, index });
@@ -407,9 +423,9 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
             }
             Err(error) => {
                 let body = error.downcast_ref::<api::HttpError>().map(|e| e.body.to_lowercase()).unwrap_or_default();
-                if api::http_status(&error) == Some(400) && strip_reasoning(&mut messages) {
-                    // A server that won't take the reasoning back: the same round again without it.
-                    reasoning_rejected().lock().unwrap().insert(turn.api.endpoint.clone());
+                if api::http_status(&error) == Some(400) && !without_reasoning && strip_reasoning(&mut messages) {
+                    // Perhaps a server that won't take the reasoning back: the same round again without it.
+                    without_reasoning = true;
                     round -= 1;
                     continue;
                 }
@@ -439,7 +455,7 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
             "content": if text.is_empty() { Value::Null } else { Value::String(text.clone()) },
             "tool_calls": calls.iter().map(|c| c.wire()).collect::<Vec<_>>(),
         });
-        if !reasoning.trim().is_empty() && !reasoning_rejected().lock().unwrap().contains(&turn.api.endpoint) {
+        if !reasoning.trim().is_empty() && !reasoning_rejected().lock().unwrap().contains(&reasoning_key) {
             for field in REASONING_FIELDS {
                 assistant[field] = Value::String(reasoning.clone());
             }
@@ -650,6 +666,7 @@ mod tests {
 
     /// A made-up model: answers each request with the next of `replies`, either the stream's chunks or an HTTP
     /// status. Returns its address and, once every reply is sent, the requests it got.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn fake_model(replies: Vec<Result<Vec<Value>, u16>>) -> (String, std::thread::JoinHandle<Vec<Value>>) {
         use std::io::{BufRead, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -688,21 +705,25 @@ mod tests {
     }
 
     /// One stream chunk with this delta.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) fn chunk(delta: Value) -> Value {
         json!({ "choices": [{ "delta": delta }] })
     }
 
     /// Runs a turn against the made-up model; returns the finished reply.
+    #[cfg_attr(not(unix), allow(dead_code))]
     pub(crate) async fn finished(turn: Turn) -> Message {
         let (sender, receiver) = std::sync::mpsc::channel();
         run(turn, Events { sender, context: Default::default() }).await;
         receiver.try_iter().find_map(|e| if let Event::Done { message, .. } = e { Some(message) } else { None }).unwrap()
     }
 
+    #[cfg(unix)]
     fn echo_call() -> Value {
         chunk(json!({ "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "x__echo", "arguments": "{}" } }] }))
     }
 
+    #[cfg(unix)]
     fn echo_library() -> crate::mcp::Library {
         crate::mcp::Library::with(vec![crate::mcp::Server { name: "x".into(), command: crate::mcp::tests::FAKE.into(), always_allow: true, ..Default::default() }])
     }
@@ -756,6 +777,36 @@ mod tests {
         // The second 400 is stream_chat's own retry without token counts.
         assert!(assistant(&asked[3]).get("reasoning").is_none() && assistant(&asked[3]).get("reasoning_content").is_none());
         assert!(assistant(&asked[5]).get("reasoning").is_none(), "learned for the endpoint");
+    }
+
+    /// A 400 for something else: the round without reasoning fails too, and reasoning stays on for the endpoint.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_unrelated_400_keeps_reasoning() {
+        let think = chunk(json!({ "reasoning": "Echo it." }));
+        let answer = || Ok(vec![chunk(json!({ "content": "All done" }))]);
+        // Each refused request is two: stream_chat retries without token counts.
+        let (endpoint, model) = fake_model(vec![Ok(vec![think.clone(), echo_call()]), Err(400), Err(400), Err(400), Err(400), Ok(vec![think, echo_call()]), answer()]);
+        let api = Api::new(&endpoint, "k", 1);
+        assert!(finished(test_turn(api.clone(), echo_library())).await.error.is_some());
+        assert_eq!(finished(test_turn(api, echo_library())).await.content, "All done");
+        let asked = model.join().unwrap();
+        let assistant = asked[6]["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").cloned().unwrap();
+        assert_eq!(assistant["reasoning"], "Echo it.");
+    }
+
+    /// A refusal in the final round: asked again without reasoning, with the instruction to stop only once.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_final_round_asked_again_says_stop_once() {
+        let think = chunk(json!({ "reasoning": "Echo again." }));
+        let mut replies = vec![Ok(vec![think.clone(), echo_call()]); MAX_ROUNDS];
+        replies.extend([Err(400), Err(400), Ok(vec![chunk(json!({ "content": "All done" }))])]);
+        let (endpoint, model) = fake_model(replies);
+        assert_eq!(finished(test_turn(Api::new(&endpoint, "k", 1), echo_library())).await.content, "All done");
+        let asked = model.join().unwrap();
+        let stops = asked.last().unwrap()["messages"].as_array().unwrap().iter().filter(|m| m["content"].as_str().is_some_and(|c| c.starts_with("Stop using tools now"))).count();
+        assert_eq!(stops, 1);
     }
 
     fn test_turn(api: Api, mcp: crate::mcp::Library) -> Turn {
