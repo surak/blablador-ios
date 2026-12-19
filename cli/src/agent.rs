@@ -425,6 +425,15 @@ impl Agent {
                 }
                 self.session.record_usage(&self.model, usage.input);
             }
+            let mut reply = reply;
+            // A call written as text, because the server's tool parser missed it, is run as the call it is.
+            if reply.message.tool_calls.is_empty() && !last_step && reply.finish != "cancelled" {
+                let tools = self.host.tools();
+                if let Some((calls, rest)) = calls_in_text(&reply.message.content, |name| find_tool(tools, name).is_some()) {
+                    reply.message.tool_calls = calls;
+                    reply.message.content = rest;
+                }
+            }
             let calls = reply.message.tool_calls.clone();
             let empty = calls.is_empty() && reply.message.content.trim().is_empty();
             self.session.push(reply.message);
@@ -1078,6 +1087,66 @@ pub fn parse_arguments(raw: &str) -> Result<Value, String> {
     Err(first_err)
 }
 
+/// Tool calls the model wrote as text, because the server's tool parser missed them: `<tool_call>` blocks holding
+/// `{"name": …, "arguments": …}` (Hermes, Qwen) or `<function=name><parameter=key>value</parameter></function>`
+/// (Qwen3-Coder). Only when every block is well formed and names a tool that `known` accepts; returns the calls and
+/// the text without them. Anything less is left as text: a model explaining the format must not set off a call.
+pub fn calls_in_text(text: &str, known: impl Fn(&str) -> bool) -> Option<(Vec<crate::llm::ToolCall>, String)> {
+    const OPEN: &str = "<tool_call>";
+    const CLOSE: &str = "</tool_call>";
+    let mut calls = Vec::new();
+    let mut rest = String::new();
+    let mut left = text;
+    while let Some(start) = left.find(OPEN) {
+        rest.push_str(&left[..start]);
+        let after = &left[start + OPEN.len()..];
+        // The last block may lack its closing tag when the reply ends with it.
+        let (inside, next) = match after.find(CLOSE) {
+            Some(end) => (&after[..end], &after[end + CLOSE.len()..]),
+            None => (after, ""),
+        };
+        let (name, arguments) = text_call(inside.trim())?;
+        if !known(&name) {
+            return None;
+        }
+        calls.push(crate::llm::ToolCall { id: format!("call_{}_{}", calls.len(), crate::util::random_hex(8)), name, arguments: arguments.to_string() });
+        left = next;
+    }
+    rest.push_str(left);
+    (!calls.is_empty()).then(|| (calls, rest.trim().to_string()))
+}
+
+/// One block's tool name and arguments, in either form.
+fn text_call(block: &str) -> Option<(String, Value)> {
+    if let Some(body) = block.strip_prefix("<function=") {
+        let (name, mut body) = body.split_once('>')?;
+        let mut arguments = serde_json::Map::new();
+        while let Some(at) = body.find("<parameter=") {
+            let (key, after) = body[at + "<parameter=".len()..].split_once('>')?;
+            let end = after.find("</parameter>")?;
+            let raw = after[..end].strip_prefix('\n').unwrap_or(&after[..end]);
+            let raw = raw.strip_suffix('\n').unwrap_or(raw);
+            // Numbers, flags, lists and objects come as their JSON text; everything else is a string.
+            let value = match serde_json::from_str::<Value>(raw.trim()) {
+                Ok(v) if !v.is_string() && !v.is_null() => v,
+                _ => Value::from(raw),
+            };
+            arguments.insert(key.trim().to_string(), value);
+            body = &after[end + "</parameter>".len()..];
+        }
+        return Some((name.trim().to_string(), Value::Object(arguments)));
+    }
+    let v = parse_arguments(block).ok()?;
+    let name = v["name"].as_str()?.trim().to_string();
+    let arguments = match &v["arguments"] {
+        Value::String(s) => parse_arguments(s).ok()?,
+        Value::Null => Value::Object(Default::default()),
+        o @ Value::Object(_) => o.clone(),
+        _ => return None,
+    };
+    Some((name, arguments))
+}
+
 #[cfg(test)]
 mod forgiving_tests {
     use super::*;
@@ -1102,6 +1171,22 @@ mod forgiving_tests {
         assert_eq!(name("str_replace").as_deref(), Some("edit"));
         assert_eq!(name("Grep").as_deref(), Some("grep"));
         assert_eq!(name("nonsense"), None);
+    }
+
+    #[test]
+    fn calls_written_as_text_are_read() {
+        let known = |n: &str| ["read", "bash"].contains(&n);
+        let (calls, rest) = calls_in_text("Let me look.\n<tool_call>\n{\"name\": \"read\", \"arguments\": {\"path\": \"a.txt\"}}\n</tool_call>", known).unwrap();
+        assert_eq!(rest, "Let me look.");
+        assert_eq!((calls[0].name.as_str(), parse_arguments(&calls[0].arguments).unwrap()["path"].as_str()), ("read", Some("a.txt")));
+        let xml = "<tool_call>\n<function=bash>\n<parameter=command>\nls -l\n</parameter>\n<parameter=timeout>\n30\n</parameter>\n</function>\n</tool_call>";
+        let (calls, _) = calls_in_text(xml, known).unwrap();
+        let args = parse_arguments(&calls[0].arguments).unwrap();
+        assert_eq!((calls[0].name.as_str(), args["command"].as_str(), args["timeout"].as_u64()), ("bash", Some("ls -l"), Some(30)));
+        // An unknown tool, a broken block or plain text: nothing is run.
+        assert!(calls_in_text("<tool_call>{\"name\": \"rm_everything\", \"arguments\": {}}</tool_call>", known).is_none());
+        assert!(calls_in_text("<tool_call>{\"name\": \"read\", \"argu</tool_call>", known).is_none());
+        assert!(calls_in_text("Calls go in a <tool_call> block.", known).is_none());
     }
 }
 

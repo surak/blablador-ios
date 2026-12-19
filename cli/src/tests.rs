@@ -1080,3 +1080,25 @@ fn an_empty_reply_is_nudged_once() {
     assert!(requests[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().contains("empty"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn a_call_written_as_text_is_run() {
+    let dir = temp();
+    std::fs::write(dir.join("a.txt"), "secret words\n").unwrap();
+    let (address, seen) = fake_server(vec![
+        vec![text("Reading it.\n<tool_call>\n{\"name\": \"read\", \"arguments\": {\"path\": \"a.txt\"}}\n</tool_call>")],
+        vec![text("It says secret words.")],
+    ]);
+    let mut agent = agent(&address, &dir, permissions::Mode::Default);
+    let mut ui = Recorder::default();
+    agent.turn("what is in a.txt?", &mut ui).unwrap();
+    assert_eq!(ui.tools.len(), 1);
+    let requests = seen.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    let messages = requests[1]["messages"].as_array().unwrap();
+    // Sent back as a real call with its result, not as text.
+    assert_eq!(messages[2]["tool_calls"][0]["function"]["name"], "read");
+    assert_eq!(messages[2]["content"], "Reading it.");
+    assert!(messages[3]["content"].as_str().unwrap().contains("secret words"));
+    let _ = std::fs::remove_dir_all(dir);
+}
