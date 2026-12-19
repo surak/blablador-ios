@@ -1065,9 +1065,7 @@ fn name_chat(
     tx: std::sync::mpsc::Sender<String>,
 ) {
     std::thread::spawn(move || {
-        let system = "Write a title of at most six words for a chat that starts with this message. Answer with the title only, without quotes.";
-        let first: String = first.chars().take(2000).collect();
-        if let Ok(answer) = provider.complete(&model, system, &first) {
+        if let Ok(answer) = provider.complete(&model, blablador_models::title::SYSTEM, &blablador_models::title::prompt(&first)) {
             if let Some(title) = clean_title(&answer) {
                 show(&title);
                 let _ = tx.send(title);
@@ -1076,13 +1074,9 @@ fn name_chat(
     });
 }
 
-/// A model's answer as a one-line title: thinking, quotes and markup left out.
+/// A model's answer as a one-line title, or nothing when it is no title (a refusal, an answer to the message).
 fn clean_title(answer: &str) -> Option<String> {
-    let answer = answer.rsplit("</think>").next().unwrap_or(answer);
-    let line = answer.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let title: String =
-        line.trim_matches(|c: char| c == '"' || c == '\'' || c == '*' || c == '#' || c.is_whitespace()).chars().filter(|c| !c.is_control()).take(60).collect();
-    (!title.trim().is_empty()).then(|| title.trim().to_string())
+    blablador_models::title::clean(answer)
 }
 
 fn shown_title(agent: &Agent) -> String {

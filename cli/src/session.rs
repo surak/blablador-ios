@@ -87,8 +87,9 @@ fn custom_name(id: &str) -> Option<String> {
 }
 
 /// Whether this session has a name of its own: the user's (`/rename`) or the title model's.
+/// A name that is the title helper's refusal doesn't count: a new title may replace it.
 pub fn has_custom_name(id: &str) -> bool {
-    custom_name(id).is_some()
+    custom_name(id).is_some_and(|n| !blablador_models::title::is_refusal(&n))
 }
 
 fn validate_name(name: &str) -> Result<(), String> {
@@ -139,8 +140,11 @@ pub fn first_line(text: &str) -> Option<String> {
 
 impl Session {
     pub fn title(&self) -> String {
+        // A name that is the title helper's refusal ("I'm sorry, I can't help with that") gives way to the first line.
+        let real = |t: &String| !blablador_models::title::is_refusal(t);
         custom_name(&self.id)
-            .or_else(|| self.app_title.clone())
+            .filter(real)
+            .or_else(|| self.app_title.clone().filter(real))
             .or_else(|| self.messages.iter().find(|m| m.role == "user").and_then(|m| first_line(&m.content)))
             .unwrap_or_else(|| self.id.clone())
     }

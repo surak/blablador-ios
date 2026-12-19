@@ -991,6 +991,9 @@ fn a_models_answer_becomes_a_one_line_title() {
     assert_eq!(crate::clean_title("\"Fixing the egui renderer\"\n").as_deref(), Some("Fixing the egui renderer"));
     assert_eq!(crate::clean_title("<think>hmm</think>\n\n**Christmas tree picture**").as_deref(), Some("Christmas tree picture"));
     assert_eq!(crate::clean_title("  \n\"\"\n"), None);
+    // A refusal or an answer instead of a title is no title: the chat keeps its first line.
+    assert_eq!(crate::clean_title("I'm sorry, I can't help with that"), None);
+    assert_eq!(crate::clean_title("Sure, here is how:\n1. Open it"), None);
 }
 
 #[test]

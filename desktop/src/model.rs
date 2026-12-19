@@ -179,7 +179,21 @@ impl Conversation {
 pub fn load_chats() -> Vec<Conversation> {
     let mut chats: Vec<Conversation> = storage::read_json(&storage::path("chats.json")).unwrap_or_default();
     chats.sort_by(|a, b| b.updated.cmp(&a.updated));
+    for chat in &mut chats {
+        repair_title(chat);
+    }
     chats
+}
+
+/// A title that is the title helper's refusal ("I'm sorry, I can't help with that") becomes the chat's first words.
+pub fn repair_title(chat: &mut Conversation) {
+    if !blablador_models::title::is_refusal(&chat.title) {
+        return;
+    }
+    if let Some(first) = chat.messages.iter().find(|m| m.role == Role::User).and_then(|m| m.content.lines().find(|l| !l.trim().is_empty())) {
+        let line = first.trim();
+        chat.title = if line.chars().count() > 40 { format!("{}…", line.chars().take(40).collect::<String>()) } else { line.to_string() };
+    }
 }
 
 pub fn save_chats(chats: &[Conversation]) {
@@ -402,5 +416,16 @@ mod tests {
         assert!(!old.memory_locked);
         // An unlocked chat doesn't write the field at all.
         assert!(!serde_json::to_string(&vec![chat]).unwrap().contains("memory_locked"));
+    }
+    #[test]
+    fn a_refused_title_becomes_the_first_words() {
+        let mut chat = Conversation::new();
+        chat.title = "I'm sorry, I can't help with that".into();
+        chat.messages.push(Message::new(Role::User, "how do I prune a pear tree\nin winter"));
+        repair_title(&mut chat);
+        assert_eq!(chat.title, "how do I prune a pear tree");
+        chat.title = "Pruning pear trees".into();
+        repair_title(&mut chat);
+        assert_eq!(chat.title, "Pruning pear trees");
     }
 }

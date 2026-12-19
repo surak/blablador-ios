@@ -193,11 +193,10 @@ pub async fn run(mut turn: Turn, events: Events) {
         events.send(Event::MemoryLocked { chat: turn.chat });
     }
     if turn.needs_title && !turn.ephemeral && !question.trim().is_empty() {
-        let system = "Write a title of at most six words for a chat that starts with this message. Answer with the title only, without quotes.";
-        if let Ok(answer) = turn.api.complete(&helper, system, &question).await {
-            let title = split_thinking(&answer).1.trim().trim_matches('"').lines().next().unwrap_or("").to_string();
-            if !title.is_empty() {
-                events.send(Event::Title { chat: turn.chat, title: title.chars().take(60).collect() });
+        // A refusal or an answer instead of a title leaves the chat with its first words.
+        if let Ok(answer) = turn.api.complete(&helper, blablador_models::title::SYSTEM, &blablador_models::title::prompt(&question)).await {
+            if let Some(title) = blablador_models::title::clean(&split_thinking(&answer).1) {
+                events.send(Event::Title { chat: turn.chat, title });
             }
         }
     }
