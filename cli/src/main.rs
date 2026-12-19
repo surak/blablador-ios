@@ -1611,8 +1611,21 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                         None => screen.error("No API key. Run `bla login`."),
                     }
                 }
-                "tools" => screen
-                    .say(&agent.host.tools().iter().map(|t| format!("{:<12} {}", t.name(), util::clip(t.description(), 100))).collect::<Vec<_>>().join("\n")),
+                "tools" => match agent.host.groups().cloned() {
+                    Some(groups) if !args.trim().is_empty() => match plugins::toolbox::command(&groups, args) {
+                        Ok(text) => screen.say(&text),
+                        Err(e) => screen.error(&e),
+                    },
+                    groups => {
+                        // What goes out with each request, then the groups that can be turned on.
+                        let sent = agent.host.tools().iter().filter(|t| agent.host.sent(t.name()));
+                        let mut out = sent.map(|t| format!("{:<12} {}", t.name(), util::clip(t.description(), 100))).collect::<Vec<_>>().join("\n");
+                        if let Some(groups) = groups {
+                            out.push_str(&format!("\n\nTool groups (/tools on NAME, /tools off NAME):\n{}", groups.listing()));
+                        }
+                        screen.say(&out)
+                    }
+                },
                 "plugins" => screen.error("/plugins opens the window; /plugins install SOURCE, /plugins uninstall NAME, /plugins update NAME."),
                 "system" => screen.say(agent.system_prompt()),
                 "feedback" => {

@@ -532,12 +532,8 @@ impl Plugin for Blablador {
         });
     }
     fn system_prompt(&self, _session: &Session, sections: &mut Vec<String>) {
-        let listing = self.catalog.listing();
-        if listing.is_empty() {
-            sections.push(GUIDE.to_string());
-        } else {
-            sections.push(format!("{GUIDE}\n\nModels on Blablador (from the last check):\n{listing}"));
-        }
+        // The list of models is not given here: it is long, changes, and blablador_models gives it when needed.
+        sections.push(GUIDE.to_string());
     }
 }
 

@@ -87,6 +87,9 @@ pub struct Settings {
     /// start one team by itself for each message the conversation gets, as if /swarm had been typed). Anything else
     /// reads as `user`. `teamStart` in settings.json.
     pub team_start: String,
+    /// Tool groups sent from the start of every session (`images`, `audio`, `models`, `lean`, `timers`, `messages`,
+    /// `teams`, `artifacts`, `chats`, or `all`). Empty: only the core tools, the rest when asked for. `toolGroups`.
+    pub tool_groups: Vec<String>,
     /// How many requests a team (across its whole tree of sub-teams) sends to one model at once. 0, the default: no limit
     /// of bla's own. A rate limit (HTTP 429) still drops that model to one at a time until it answers again, so the
     /// account's limit decides, not a number bla guessed. An audit keeps its own 2 unless this is set. `perModel` in
@@ -139,6 +142,7 @@ impl Default for Settings {
             team_voters: 2,
             team_models: Vec::new(),
             team_start: "user".into(),
+            tool_groups: Vec::new(),
             per_model: 0,
             team_budget: 0,
             preview_lines: 3,

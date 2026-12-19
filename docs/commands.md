@@ -54,7 +54,7 @@ plugins are enabled. `/system` is handled directly even though it is absent from
 | `/jobs` | — | — | — | — | Background shell jobs, agents, timers and teams belong to the CLI. A team starts after `/swarm` (a built-in skill, see `/skills`) and runs in its own process. `/jobs` covers the conversation, the agents it started and the shell jobs, with what each has spent, which models are rate limited, and a view per job showing what it did. |
 | `/agents` | — | — | — | — | CLI only: the agent types the `agent` tool and teams use. |
 | `/cron` | — | — | — | — | A timer for this conversation: `/cron in 20m TEXT` or `every 1h TEXT`; the model sets the same timers with `timer_set`. App tasks use a separate scheduler. |
-| `/tools` `/plugins` `/system` | — | — | — | — | Inspect the agent's tools or prompt. In the CLI `/plugins` is one window for packages, plugins, skills and recipes, agent types, MCP servers and hooks, with `/plugins install SOURCE`, `uninstall NAME` and `update NAME`. |
+| `/tools` `/plugins` `/system` | — | — | — | — | Inspect the agent's tools or prompt. In the CLI `/tools` lists the tools sent with each request and the optional tool groups; `/tools on NAME…` and `/tools off NAME…` turn groups on and off (the model can also turn them on with `enable_tools`). `/plugins` is one window for packages, plugins, skills and recipes, agent types, MCP servers and hooks, with `/plugins install SOURCE`, `uninstall NAME` and `update NAME`. |
 | `/help` `/exit` | — | — | — | — | CLI help and session controls. Type `/` in a GUI to browse its list. |
 
 Aliases such as `/?`, `/q`, `/quit` and `/clear`, user skills and external plugin commands are excluded.

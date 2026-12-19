@@ -15,6 +15,7 @@ pub mod mcp;
 pub mod memory;
 pub mod messages;
 pub mod timer;
+pub mod toolbox;
 pub mod openai;
 pub mod permissions;
 pub mod plan;
@@ -51,6 +52,7 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("lean", "Lean 4 tools: compile against Mathlib, try tactics, search Mathlib, print axioms; /lean setup installs Lean and Mathlib"),
     ("mcp", "MCP servers from ~/.bla/mcp.json and a trusted project's .mcp.json, as tools"),
     ("checkpoints", "Keeps files as they were before each turn; /undo restores them"),
+    ("tools", "Sends only the core tools; enable_tools and /tools turn on images, audio, Lean, timers, messages, teams, artifacts, chats"),
     ("compaction", "Summarises long conversations so they fit the model's context"),
 ];
 
@@ -98,6 +100,14 @@ pub fn load(o: Options) -> (Vec<Arc<dyn Plugin>>, Vec<String>) {
             .with_foreign_instructions(!s.project_trusted && on("context") && context::project_has_instructions(o.cwd)));
         permissions = Some(perms.clone());
         plugins.push(perms);
+    }
+    if on("tools") {
+        // A team may be started by the model itself only when the setting says so, so its tool is on from the start then.
+        let mut wanted = s.tool_groups.clone();
+        if s.teams_auto() {
+            wanted.push("teams".into());
+        }
+        plugins.push(Arc::new(toolbox::Toolbox::new(&wanted)));
     }
     if on("core-tools") {
         plugins.push(Arc::new(core_tools::CoreTools::new()));

@@ -201,6 +201,120 @@ pub trait Plugin: Send + Sync {
         None
     }
     fn session_end(&self, _session: &Session) {}
+    /// The tool groups this plugin keeps, if it is the one that does. The host sends only the tools of groups that are on.
+    fn tool_groups(&self) -> Option<ToolGroups> {
+        None
+    }
+}
+
+/// The tools outside the core set, by group. A group's tools are sent to the model only once the group is on: the
+/// user turns it on with `/tools on NAME` or the `toolGroups` setting, the model with `enable_tools`, and a command
+/// that needs one (`/cron`, `/lean`, `/swarm`) turns it on by itself. Tools in no group are always sent.
+pub const TOOL_GROUPS: &[(&str, &str, &[&str])] = &[
+    ("images", "look at an image with a vision model, read a scan's text (OCR), make a picture", &["look_at_image", "ocr_image", "generate_image"]),
+    ("audio", "turn speech in an audio or video file into text", &["transcribe_audio"]),
+    ("models", "list every model Blablador serves and what each is for", &["blablador_models"]),
+    ("lean", "Lean 4 proofs: compile against Mathlib, try tactics, search Mathlib, check axioms", &[
+        "lean_run_code", "lean_diagnostic_messages", "lean_multi_attempt", "lean_local_search", "lean_verify", "lean_setup",
+    ]),
+    ("timers", "reminders and repeating ticks that come back as a message", &["timer_set"]),
+    ("messages", "talk to the user's other sessions and agents", &["list_agents", "send_message", "read_messages"]),
+    ("teams", "start a team of agents on one shared board (after the user types /swarm)", &["team_start"]),
+    ("artifacts", "keep long results as named files: write, read, list", &["artifact_write", "artifact_read", "artifact_list"]),
+    ("chats", "search the user's earlier conversations", &["search_chats"]),
+];
+
+/// The plugins whose part of the system prompt is only about a group's tools, so it is left out until one is on.
+const PLUGIN_GROUPS: &[(&str, &[&str])] =
+    &[("blablador", &["images", "audio", "models"]), ("lean", &["lean"]), ("timer", &["timers"]), ("messages", &["messages"]), ("artifacts", &["artifacts"])];
+
+/// Commands that need a group: typing one turns the group on.
+const COMMAND_GROUPS: &[(&str, &str)] = &[("cron", "timers"), ("lean", "lean"), ("swarm", "teams")];
+
+/// Passes the groups that are on to agents started from this one.
+pub const GROUPS_ENV: &str = "BLA_TOOL_GROUPS";
+
+/// The group a tool belongs to, or None for a core tool.
+pub fn group_of(tool: &str) -> Option<&'static str> {
+    TOOL_GROUPS.iter().find(|(_, _, tools)| tools.contains(&tool)).map(|(g, ..)| *g)
+}
+
+#[derive(Default)]
+struct GroupState {
+    on: std::collections::BTreeSet<String>,
+    /// The prompt sections left out while their group was off, by plugin: given with the tools when it comes on.
+    guides: Vec<(String, String)>,
+}
+
+/// Which tool groups are on in this session. Shared between the host, which sends the tools, and the plugin
+/// that turns groups on.
+#[derive(Clone, Default)]
+pub struct ToolGroups(Arc<std::sync::Mutex<GroupState>>);
+
+impl ToolGroups {
+    /// Starts with these groups on; `all` turns on every group, unknown names are ignored.
+    pub fn new<S: AsRef<str>>(on: impl IntoIterator<Item = S>) -> ToolGroups {
+        let groups = ToolGroups::default();
+        let names: Vec<String> = on.into_iter().map(|s| s.as_ref().trim().to_string()).filter(|s| !s.is_empty()).collect();
+        let _ = groups.set(&names, true);
+        groups
+    }
+
+    pub fn is_on(&self, group: &str) -> bool {
+        self.0.lock().unwrap().on.contains(group)
+    }
+
+    /// Turns groups on or off. Returns the groups that changed, or an error naming the unknown ones (and changes
+    /// nothing then).
+    pub fn set(&self, names: &[String], on: bool) -> Result<Vec<String>, String> {
+        let mut wanted = Vec::new();
+        let mut unknown = Vec::new();
+        for n in names {
+            let n = n.trim().to_ascii_lowercase();
+            if n == "all" {
+                wanted.extend(TOOL_GROUPS.iter().map(|(g, ..)| g.to_string()));
+            } else if TOOL_GROUPS.iter().any(|(g, ..)| *g == n) {
+                wanted.push(n);
+            } else if !n.is_empty() {
+                unknown.push(n);
+            }
+        }
+        if !unknown.is_empty() {
+            return Err(format!("no such tool group: {}. The groups: {}.", unknown.join(", "), TOOL_GROUPS.iter().map(|(g, ..)| *g).collect::<Vec<_>>().join(", ")));
+        }
+        let mut state = self.0.lock().unwrap();
+        let changed: Vec<String> = wanted.into_iter().filter(|g| if on { state.on.insert(g.clone()) } else { state.on.remove(g) }).collect();
+        // Agents started from here from now on get the same tools.
+        std::env::set_var(GROUPS_ENV, state.on.iter().cloned().collect::<Vec<_>>().join(","));
+        Ok(changed)
+    }
+
+    /// The prompt sections that belong to these groups, kept when the prompt was built without them.
+    pub fn guides_for(&self, groups: &[String]) -> String {
+        let state = self.0.lock().unwrap();
+        state
+            .guides
+            .iter()
+            .filter(|(plugin, _)| PLUGIN_GROUPS.iter().any(|(p, gs)| p == plugin && gs.iter().any(|g| groups.iter().any(|x| x == g))))
+            .map(|(_, guide)| guide.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// One line per group: on or off, and what it is for.
+    pub fn listing(&self) -> String {
+        TOOL_GROUPS
+            .iter()
+            .map(|(g, what, _)| format!("{} {:<10} {what}", if self.is_on(g) { "on " } else { "off" }, g))
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn keep_guide(&self, plugin: &str, guide: String) {
+        let mut state = self.0.lock().unwrap();
+        state.guides.retain(|(p, _)| p != plugin);
+        state.guides.push((plugin.to_string(), guide));
+    }
 }
 
 /// Runs a command at once from another thread (the chat window's), when a plugin takes it that way.
@@ -208,6 +322,8 @@ pub type Immediate = Arc<dyn Fn(&str, &str) -> Option<Result<String, String>> + 
 
 pub struct Host {
     pub plugins: Vec<Arc<dyn Plugin>>,
+    /// The optional tool groups, from the plugin that keeps them. None: every tool is sent.
+    groups: Option<ToolGroups>,
     tools: Vec<Arc<dyn Tool>>,
     providers: Vec<Arc<dyn Provider>>,
     pub warnings: Vec<String>,
@@ -250,7 +366,8 @@ impl Host {
             }
             providers.extend(plugin.providers());
         }
-        Host { plugins, tools, providers, warnings }
+        let groups = plugins.iter().find_map(|p| p.tool_groups());
+        Host { plugins, groups, tools, providers, warnings }
     }
 
     pub fn tool(&self, name: &str) -> Option<&Arc<dyn Tool>> {
@@ -265,9 +382,22 @@ impl Host {
         self.providers.iter().find(|p| p.name() == name).or_else(|| self.providers.first()).cloned()
     }
 
+    pub fn groups(&self) -> Option<&ToolGroups> {
+        self.groups.as_ref()
+    }
+
+    /// Whether a tool goes out with requests: a core tool always, a group's tool once its group is on.
+    pub fn sent(&self, tool: &str) -> bool {
+        match (&self.groups, group_of(tool)) {
+            (Some(groups), Some(g)) => groups.is_on(g),
+            _ => true,
+        }
+    }
+
     pub fn schemas(&self) -> Vec<Value> {
         self.tools
             .iter()
+            .filter(|t| self.sent(t.name()))
             .map(|t| {
                 serde_json::json!({
                     "type": "function",
@@ -290,7 +420,18 @@ impl Host {
     pub fn system_prompt(&self, session: &Session, base: String) -> String {
         let mut sections = vec![base];
         for p in &self.plugins {
-            p.system_prompt(session, &mut sections);
+            // A part only about tools not sent is kept for when its group comes on, rather than spent on every request.
+            let off = self.groups.as_ref().and_then(|g| {
+                PLUGIN_GROUPS.iter().find(|(name, _)| *name == p.name()).filter(|(_, gs)| !gs.iter().any(|x| g.is_on(x))).map(|_| g)
+            });
+            match off {
+                Some(groups) => {
+                    let mut own = Vec::new();
+                    p.system_prompt(session, &mut own);
+                    groups.keep_guide(p.name(), own.join("\n\n"));
+                }
+                None => p.system_prompt(session, &mut sections),
+            }
         }
         sections.retain(|s| !s.trim().is_empty());
         sections.join("\n\n")
@@ -356,7 +497,13 @@ impl Host {
     }
 
     pub fn command(&self, ctx: &Ctx, name: &str, args: &str, messages: &mut Vec<Message>) -> Option<Result<CommandResult, String>> {
-        self.plugins.iter().find_map(|p| p.command(ctx, name, args, messages))
+        let result = self.plugins.iter().find_map(|p| p.command(ctx, name, args, messages));
+        if result.as_ref().is_some_and(|r| r.is_ok()) {
+            if let (Some(groups), Some((_, g))) = (&self.groups, COMMAND_GROUPS.iter().find(|(c, _)| *c == name)) {
+                let _ = groups.set(&[g.to_string()], true);
+            }
+        }
+        result
     }
 
     /// The commands that run at once, for the chat window to call while the chat loop is busy with an answer.
