@@ -11,6 +11,7 @@ import androidx.compose.runtime.setValue
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.fz_juelich.blablador.data.AudioPlayback
+import de.fz_juelich.blablador.data.Compaction
 import de.fz_juelich.blablador.data.ReasoningReplay
 import de.fz_juelich.blablador.data.ReplyEnd
 import de.fz_juelich.blablador.data.RoleAlternation
@@ -232,8 +233,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
 
     fun canRerun(tool: String) = tool !in setOf("update_plan", "remember", "forget", "use_skill", "suggest_skill", "generate_image", "edit_image",
         "generate_speech", "create_event", "update_event", "delete_event", "create_reminder", "schedule_task", "write_file", "edit_file")
-    /** Above this many characters (about 30,000 tokens) older messages are replaced by a summary. */
-    private val compactionThreshold = 120_000
+    /** Above this many characters older messages are replaced by a summary. */
+    private val compactionThreshold = Compaction.THRESHOLD
     /** Messages always sent in full. */
     private val recentMessages = 8
 
@@ -1418,7 +1419,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             var firstAt: Long? = null
             var usageOut: Int? = null
             try {
-                api.streamChat(model, messages, tools, extras) { extra ->
+                // Old tool output is shortened first, before a long tool run fills the window.
+                api.streamChat(model, Compaction.pruned(messages), tools, extras) { extra ->
                     if (effort != null) {
                         val position = ReasoningEffort.position(model, effort, extra)
                         if (position >= 0 && position != settings.effortWorked(model, effort.name)) settings.setEffortWorked(model, effort.name, position)
@@ -1995,7 +1997,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (message.images.isNotEmpty()) text = "[${message.images.size} image(s)]\n$text"
             transcript.append("$who: ${text.take(6_000)}\n\n")
         }
-        val system = "Summarize this conversation so an assistant can continue it without the original messages. Keep facts, decisions, names, numbers, code and file names, open questions and what the user wants, in the conversation's language. At most 500 words. Reply with only the summary."
+        val system = Compaction.SUMMARY_PROMPT
         val summary = runCatching { api.complete(BlabladorApi.helperModel(model), system, transcript.takeLast(300_000).toString()) }
             .getOrNull()?.trim().orEmpty()
         val index = conversations.indexOfFirst { it.id == conversation.id }
