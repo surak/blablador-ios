@@ -398,7 +398,9 @@ struct BlabladorAPI {
                     // Slow models can take minutes before the first token; the default is 60 s.
                     let minutes = Self.responseTimeoutMinutes
                     request.timeoutInterval = minutes == 0 ? 7 * 24 * 3600 : TimeInterval(minutes * 60)
-                    var body: [String: Any] = ["model": model, "messages": messages, "stream": true]
+                    // A server that refused the model's reasoning sent back gets messages without it.
+                    var carried = Self.reasoningRejected ? Self.withoutReasoning(messages) : messages
+                    var body: [String: Any] = ["model": model, "messages": carried, "stream": true]
                     if !tools.isEmpty { body["tools"] = tools }
                     let candidates = effort.map { ReasoningEffort.candidates(for: model, $0) } ?? [[:]]
                     // Ask for token counts at the end of the stream; a server that rejects the option gets every
@@ -406,9 +408,12 @@ struct BlabladorAPI {
                     let usage = !Self.usageRejected
                     let attempts = (usage ? candidates.map { ($0, true) } : []) + candidates.map { ($0, false) }
                     var bytes: URLSession.AsyncBytes!
-                    for (attempt, (extra, withUsage)) in attempts.enumerated() {
+                    var tries = Array(attempts.enumerated())
+                    while !tries.isEmpty {
+                        let (attempt, (extra, withUsage)) = tries.removeFirst()
                         let index = attempt % candidates.count
                         var sent = body.merging(extra) { $1 }
+                        sent["messages"] = carried
                         if withUsage { sent["stream_options"] = ["include_usage": true] }
                         request.httpBody = try JSONSerialization.data(withJSONObject: sent)
                         let (stream, response) = try await URLSession.shared.bytes(for: request)
@@ -417,6 +422,14 @@ struct BlabladorAPI {
                             for try await line in stream.lines { text += line }
                             // A way of setting the effort the model doesn't take: try the next.
                             if [400, 422].contains(http.statusCode), attempt + 1 < attempts.count { continue }
+                            if [400, 422].contains(http.statusCode), text.localizedCaseInsensitiveContains("reasoning"), Self.hasReasoning(carried) {
+                                // The server rejects reasoning in messages: send it without, and remember.
+                                Self.reasoningRejected = true
+                                carried = Self.withoutReasoning(carried)
+                                body["messages"] = carried
+                                tries = Array(attempts.enumerated())
+                                continue
+                            }
                             throw BlabladorAPIError.http(status: http.statusCode, body: text)
                         }
                         if usage && !withUsage { Self.usageRejected = true }
@@ -462,6 +475,21 @@ struct BlabladorAPI {
                 }
             }
             continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Set when a server refused `reasoning_content` in messages; later requests leave it out.
+    nonisolated(unsafe) static var reasoningRejected = false
+
+    static func hasReasoning(_ messages: [[String: Any]]) -> Bool {
+        messages.contains { $0["reasoning_content"] != nil }
+    }
+
+    static func withoutReasoning(_ messages: [[String: Any]]) -> [[String: Any]] {
+        messages.map { message in
+            var message = message
+            message["reasoning_content"] = nil
+            return message
         }
     }
 

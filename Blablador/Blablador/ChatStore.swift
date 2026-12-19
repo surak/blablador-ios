@@ -2065,6 +2065,9 @@ final class ChatStore: ObservableObject {
 
             var assistant: [String: Any] = ["role": "assistant", "tool_calls": calls.map(\.wire)]
             assistant["content"] = text.isEmpty ? NSNull() : text
+            // Thinking models keep their plan between tool calls only if their reasoning goes back.
+            let thought = Self.joined(reasoning, Self.splitThinking(text).thinking).trimmingCharacters(in: .whitespacesAndNewlines)
+            if !thought.isEmpty { assistant["reasoning_content"] = thought }
             messages.append(assistant)
             // Preambles like "Let me look that up" are status, not part of the answer;
             // notes between steps of an agent or a plan are kept.
