@@ -18,6 +18,7 @@ import de.fz_juelich.blablador.data.ReplyEnd
 import de.fz_juelich.blablador.data.RoleAlternation
 import de.fz_juelich.blablador.data.TextToolCalls
 import de.fz_juelich.blablador.data.ToolChoice
+import de.fz_juelich.blablador.data.ToolOutput
 import de.fz_juelich.blablador.data.KnownAddresses
 import de.fz_juelich.blablador.data.CongestionTracker
 import de.fz_juelich.blablador.data.Latency
@@ -1883,7 +1884,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             if (names.isNotEmpty()) output += "\n[${names.size} figure(s) shown to the user]"
             if (documents.isNotEmpty()) output += "\n[File(s) given to the user as attachments: ${documents.joinToString { it.name }}]"
             output = output.trim()
-            (if (output.isEmpty()) "The code ran without output." else output.takeLast(20_000)) to (if (result.error == null) StepState.done else StepState.failed)
+            (if (output.isEmpty()) "The code ran without output." else ToolOutput.headTail(output)) to (if (result.error == null) StepState.done else StepState.failed)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
