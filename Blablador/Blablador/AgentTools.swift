@@ -286,7 +286,7 @@ enum AgentTools {
     static func looseReplace(_ old: String, with new: String, in text: String) -> (String, String)? {
         let lines = text.components(separatedBy: "\n")
         var wanted = old.components(separatedBy: "\n")
-        while wanted.count > 1, wanted.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { wanted.removeLast() }
+        if old.hasSuffix("\n"), wanted.count > 1 { wanted.removeLast() }
         guard !wanted.isEmpty, wanted.count <= lines.count else { return nil }
         for strategy in looseStrategies {
             let target = wanted.map(strategy.normalize)
@@ -298,6 +298,8 @@ enum AgentTools {
             var result = lines
             var replacement = new.components(separatedBy: "\n")
             if old.hasSuffix("\n"), replacement.last == "" { replacement.removeLast() }
+            // Keep CRLF line endings when the matched lines had them.
+            if lines[starts[0]].hasSuffix("\r") { replacement = replacement.map { $0.hasSuffix("\r") ? $0 : $0 + "\r" } }
             result.replaceSubrange(starts[0]..<starts[0] + wanted.count, with: replacement)
             return (result.joined(separator: "\n"), strategy.name)
         }

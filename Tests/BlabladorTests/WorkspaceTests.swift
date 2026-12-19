@@ -76,6 +76,11 @@ final class LooseEditTests: XCTestCase {
         XCTAssertEqual(text, "let s = \"c\"\n")
     }
 
+    func testTrailingBlankLineAndCRLF() throws {
+        XCTAssertEqual(try edit("a  \n\nb\n", old: "a\n\n", new: "c\n\n").0, "c\n\nb\n")
+        XCTAssertEqual(try edit("a\r\nb\r\n", old: "a\n", new: "c\n").0, "c\r\nb\r\n")
+    }
+
     func testAmbiguousOrMissingStillFails() {
         XCTAssertThrowsError(try edit("x()\nx()\n", old: "x() ", new: "y()"))
         XCTAssertThrowsError(try edit("a\n", old: "b", new: "c"))
