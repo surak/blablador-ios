@@ -219,3 +219,23 @@ final class RoleAlternationTests: XCTestCase {
         XCTAssertEqual(merged[1]["content"] as? String, "a\n\nb")
     }
 }
+
+final class CompactionTests: XCTestCase {
+    func testOnlyOlderLongToolResultsAreShortened() {
+        let long = String(repeating: "x", count: 10_000)
+        let messages: [[String: Any]] = [["role": "user", "content": long]]
+            + (0..<(ChatStore.keepToolResults + 2)).map { _ in ["role": "tool", "content": long] } + [["role": "tool", "content": "short"]]
+        let contents = ChatStore.pruned(messages).map { $0["content"] as? String ?? "" }
+        XCTAssertEqual(contents[0], long)
+        XCTAssertEqual(contents[1], String(long.prefix(ChatStore.prunedLength)) + ChatStore.prunedNote)
+        XCTAssertEqual(contents[4], long)
+        XCTAssertEqual(contents.last, "short")
+    }
+
+    func testSummaryAsksForStructure() {
+        for heading in ["Goal:", "Requirements:", "Decisions:", "Work state:", "Next:", "Files and links:"] {
+            XCTAssertTrue(ChatStore.summaryPrompt.contains(heading))
+        }
+        XCTAssertEqual(ChatStore.compactionThreshold, 80_000)
+    }
+}

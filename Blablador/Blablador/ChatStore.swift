@@ -1834,8 +1834,35 @@ final class ChatStore: ObservableObject {
 
     // MARK: - Long chats
 
-    /// Above this many characters (about 30,000 tokens) older messages are replaced by a summary.
-    private static let compactionThreshold = 120_000
+    /// Above this many characters (about 20,000 tokens) older messages are replaced by a summary. Same as Android.
+    static let compactionThreshold = 80_000
+    /// Tool results of a turn kept whole; older ones longer than `prunedLength` keep only their start.
+    static let keepToolResults = 4
+    static let prunedLength = 1_500
+    static let prunedNote = "\n[Older tool output shortened. Call the tool again if you need all of it.]"
+    /// Same headings on every platform, so a summary keeps what the next step needs.
+    static let summaryPrompt = "Summarize this conversation so an assistant can continue it without the original messages. " +
+        "Write it in the conversation's language under these headings:\n" +
+        "Goal: what the user wants overall.\n" +
+        "Requirements: constraints, preferences and details the user gave.\n" +
+        "Decisions: what was settled, and facts, names and numbers found.\n" +
+        "Work state: what is done, results of tools, errors met.\n" +
+        "Next: open questions and the next step.\n" +
+        "Files and links: names of documents, files, URLs and code mentioned.\n" +
+        "At most 500 words. Reply with only the summary."
+
+    /// `messages` with tool results older than the last `keepToolResults` shortened.
+    nonisolated static func pruned(_ messages: [[String: Any]]) -> [[String: Any]] {
+        let tools = messages.indices.filter { messages[$0]["role"] as? String == "tool" }
+        let old = Set(tools.dropLast(keepToolResults))
+        return messages.enumerated().map { index, message in
+            guard old.contains(index), let content = message["content"] as? String,
+                  content.count > prunedLength + prunedNote.count else { return message }
+            var message = message
+            message["content"] = String(content.prefix(prunedLength)) + prunedNote
+            return message
+        }
+    }
     /// Messages always sent in full.
     private static let recentMessages = 8
 
@@ -1876,7 +1903,7 @@ final class ChatStore: ObservableObject {
             if !message.images.isEmpty { text = "[\(message.images.count) image(s)]\n" + text }
             transcript += "\(who): \(text.prefix(6_000))\n\n"
         }
-        let system = "Summarize this conversation so an assistant can continue it without the original messages. Keep facts, decisions, names, numbers, code and file names, open questions and what the user wants, in the conversation's language. At most 500 words. Reply with only the summary."
+        let system = Self.summaryPrompt
         guard let reply = try? await api.complete(model: BlabladorAPI.helperModel(else: model), system: system, user: String(transcript.suffix(300_000))) else {
             return nil
         }
@@ -1985,7 +2012,7 @@ final class ChatStore: ObservableObject {
                 if round == 1 { ModelLatency.shared.record(wait, model: model) }
             }
             do {
-                for try await event in api.streamChat(model: model, messages: messages, tools: tools, effort: ReasoningEffort.level(for: model)) {
+                for try await event in api.streamChat(model: model, messages: Self.pruned(messages), tools: tools, effort: ReasoningEffort.level(for: model)) {
                     switch event {
                     case let .content(delta):
                         arrived()
