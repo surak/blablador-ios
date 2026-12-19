@@ -208,6 +208,8 @@ class BlabladorApi(private val apiKey: String) {
             put("messages", JsonArray(messages))
             put("stream", true)
             if (tools.isNotEmpty()) put("tools", JsonArray(tools))
+            // The makers' recommended sampling for the model's family (see Sampling).
+            Sampling.forModel(model)?.fields?.forEach { (key, value) -> put(key, value) }
         }
         // Ask for token counts at the end of the stream; a server that rejects the option gets every way of setting
         // the effort again without it, and isn't asked again while the app runs.
