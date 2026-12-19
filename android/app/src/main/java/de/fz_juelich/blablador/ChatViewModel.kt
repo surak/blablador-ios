@@ -12,6 +12,7 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import de.fz_juelich.blablador.data.AudioPlayback
 import de.fz_juelich.blablador.data.ReasoningReplay
+import de.fz_juelich.blablador.data.ReplyEnd
 import de.fz_juelich.blablador.data.KnownAddresses
 import de.fz_juelich.blablador.data.CongestionTracker
 import de.fz_juelich.blablador.data.Latency
@@ -1365,6 +1366,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         var checkedAnswer = ""
         var checkedPrefix = ""
         var nudges = 0
+        var continuations = 0
+        var emptyNudges = 0
         fun goalStatus() = conversations.firstOrNull { it.id == chatId }?.goal?.status
         val replayKey = ReasoningReplay.key(BlabladorApi.endpoint, model)
         val replay = ReasoningReplay.Attempt(replayKey)
@@ -1391,6 +1394,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             var text = ""
             var reasoning = ""
             var calls: List<BlabladorApi.ToolCall> = emptyList()
+            var finishReason: String? = null
             // The screen is updated at most about 12 times a second: every update redraws the reply, and models send
             // many small pieces, so updating on each one gets slower as the reply grows.
             var shown = 0L
@@ -1430,6 +1434,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                             show()
                         }
                         is BlabladorApi.StreamEvent.ToolCalls -> calls = event.calls
+                        is BlabladorApi.StreamEvent.Finish -> finishReason = event.reason
                         is BlabladorApi.StreamEvent.Usage -> updateMessage(replyId) { m ->
                             usageOut = (usageOut ?: 0) + event.completion
                             m.copy(trace = m.trace?.let { it.copy(promptTokens = it.promptTokens + event.prompt, completionTokens = it.completionTokens + event.completion) })
@@ -1478,6 +1483,18 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                         trace = m.trace?.copy(check = if (passed) SelfCheck.Result.passed else SelfCheck.Result.corrected))
                 }
                 return outsideContent[0]
+            }
+            // Cut off for length: a half-written tool call never runs; the model is told and continues.
+            // An empty reply is nudged once.
+            val end = ReplyEnd.of(finishReason, answer, calls.isNotEmpty())
+            if (!isFinalRound && !checking && (end == ReplyEnd.cutOff && continuations < ReplyEnd.MAX_CONTINUATIONS ||
+                    end == ReplyEnd.empty && emptyNudges < ReplyEnd.MAX_EMPTY_NUDGES)) {
+                if (end == ReplyEnd.cutOff) continuations++ else emptyNudges++
+                if (answer.isNotEmpty()) messages += ReasoningReplay.assistant(answer, thought, endpoint = BlabladorApi.endpoint)
+                messages += buildJsonObject { put("role", "user"); put("content", if (end == ReplyEnd.cutOff) ReplyEnd.CUT_OFF_NOTE else ReplyEnd.EMPTY_NOTE) }
+                // The cut-off text stays on screen; the continuation follows it.
+                if (end == ReplyEnd.cutOff && answer.isNotEmpty()) updateMessage(replyId) { it.copy(content = prefix + answer) }
+                continue
             }
             if (isFinalRound || (calls.isEmpty() && containsToolMarkup(text))) {
                 if (stripToolMarkup(text).isEmpty()) updateMessage(replyId) { it.copy(content = prefix) }

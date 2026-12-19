@@ -68,6 +68,12 @@ class BlabladorApi(private val apiKey: String) {
         }.getOrNull()?.takeIf { it.isNotEmpty() }
         /** The OpenAI-compatible endpoint, Blablador unless changed in Settings. */
         @Volatile var endpoint = DEFAULT_ENDPOINT
+
+        /** The `finish_reason` of a streamed chunk, or null while the reply goes on. */
+        fun finishReason(chunk: String): String? = runCatching { finishReason(Json.parseToJsonElement(chunk).jsonObject) }.getOrNull()
+        internal fun finishReason(chunk: JsonObject): String? = runCatching {
+            chunk["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("finish_reason")?.jsonPrimitive?.contentOrNull
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
         const val DEFAULT_MODEL = "deepseek-v4.1-flash-at-hzdr"
         /** Blablador's quick model for small jobs: chat titles, picking out memories. */
         const val FAST_MODEL = "alias-fast"
@@ -124,6 +130,8 @@ class BlabladorApi(private val apiKey: String) {
         data class ToolCalls(val calls: List<ToolCall>) : StreamEvent
         /** Tokens the request used, sent at the end when the server reports them. */
         data class Usage(val prompt: Int, val completion: Int) : StreamEvent
+        /** Why the reply ended (`stop`, `tool_calls`, `length`…), sent at the end when the server says. */
+        data class Finish(val reason: String) : StreamEvent
     }
 
     data class ToolCall(var id: String = "", var name: String = "", var arguments: String = "") {
@@ -231,6 +239,7 @@ class BlabladorApi(private val apiKey: String) {
             val source = response.body!!.source()
             val toolCalls = sortedMapOf<Int, ToolCall>()
             var lastUsage: JsonObject? = null
+            var finish: String? = null
             while (true) {
                 currentCoroutineContext().ensureActive()
                 val line = source.readUtf8Line() ?: break
@@ -240,6 +249,7 @@ class BlabladorApi(private val apiKey: String) {
                 val chunk = runCatching { json.parseToJsonElement(payload).jsonObject }.getOrNull() ?: continue
                 // Some servers repeat running totals in many chunks: only the last one counts.
                 (chunk["usage"] as? JsonObject)?.let { lastUsage = it }
+                finishReason(chunk)?.let { finish = it }
                 val delta = runCatching { chunk["choices"]?.jsonArray?.firstOrNull()?.jsonObject?.get("delta")?.jsonObject }.getOrNull() ?: continue
                 // Thinking trace: vLLM and DeepSeek send reasoning_content, others reasoning.
                 (jsonString(delta["reasoning_content"]) ?: jsonString(delta["reasoning"]))?.takeIf { it.isNotEmpty() }
@@ -256,6 +266,7 @@ class BlabladorApi(private val apiKey: String) {
                 }
             }
             if (toolCalls.isNotEmpty()) emit(StreamEvent.ToolCalls(toolCalls.values.toList()))
+            finish?.let { emit(StreamEvent.Finish(it)) }
             lastUsage?.let { usage ->
                 emit(StreamEvent.Usage(usage["prompt_tokens"]?.jsonPrimitive?.intOrNull ?: 0, usage["completion_tokens"]?.jsonPrimitive?.intOrNull ?: 0))
             }

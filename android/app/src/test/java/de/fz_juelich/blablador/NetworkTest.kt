@@ -113,11 +113,12 @@ class StreamTest {
             """{"choices":[{"delta":{"content":", world"}}]}""",
             """{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"call_1","function":{"name":"web_search","arguments":"{\"que"}}]}}]}""",
             """{"choices":[{"delta":{"tool_calls":[{"index":0,"function":{"arguments":"ry\":\"JUPITER\"}"}}]}}]}""",
+            """{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}""",
         )
         server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream")
             .setBody(chunks.joinToString("") { "data: $it\n\n" } + "data: [DONE]\n\n"))
 
-        var reasoning = ""; var content = ""
+        var reasoning = ""; var content = ""; var finish: String? = null
         var calls = emptyList<BlabladorApi.ToolCall>()
         BlabladorApi("test").streamChat("m", listOf(buildJsonObject { put("role", "user"); put("content", "hi") })).collect {
             when (it) {
@@ -125,8 +126,10 @@ class StreamTest {
                 is BlabladorApi.StreamEvent.Content -> content += it.text
                 is BlabladorApi.StreamEvent.ToolCalls -> calls = it.calls
                 is BlabladorApi.StreamEvent.Usage -> {}
+                is BlabladorApi.StreamEvent.Finish -> finish = it.reason
             }
         }
+        assertEquals("tool_calls", finish)
         assertEquals("Let me think.", reasoning)
         assertEquals("Hello, world", content)
         assertEquals("call_1", calls.first().id)
