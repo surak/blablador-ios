@@ -1501,7 +1501,7 @@ final class ChatStore: ObservableObject {
         let useImages = imageToolsEnabled || mentioned.contains("image")
         let useSpeech = (VoiceLibrary.shared.toolsEnabled || mentioned.contains("speech")) && !voiceConversation
 
-        var system = systemPrompt
+        var system = AgentPrompt.system(systemPrompt)
         system += "\n\nToday is \(Date().formatted(date: .complete, time: .omitted)), local time \(Date().formatted(date: .omitted, time: .shortened))."
         if useWeb {
             system += WebSearch.systemPrompt

@@ -15,6 +15,19 @@ struct AgentStep: Identifiable, Codable, Hashable {
     var change: FileChange?
 }
 
+/// The app's own instructions, before the user's system prompt. Same wording as Android's AgentPrompt.BASE.
+enum AgentPrompt {
+    static let base = "Use your tools whenever they help instead of guessing, and look far enough to answer well. " +
+        "Check results before you report them, and say plainly when something failed. " +
+        "Don't contradict what you said or found earlier without saying what changed. " +
+        "Never end with a promise to do something later: do it now, or say what is left for the user."
+
+    /// The base instructions followed by the user's own system prompt, if any.
+    static func system(_ userPrompt: String) -> String {
+        [base, userPrompt.trimmingCharacters(in: .whitespacesAndNewlines)].filter { !$0.isEmpty }.joined(separator: "\n\n")
+    }
+}
+
 /// Coding-agent tools confined to a workspace folder: list, read, search, write, edit and run commands.
 enum AgentTools {
     static let maxRounds = 40

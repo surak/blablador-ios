@@ -34,4 +34,10 @@ final class AgentPromptTests: XCTestCase {
         XCTAssertTrue(prompt.contains("Never end with a promise"))
         XCTAssertTrue(prompt.contains("not to read or search files"))
     }
+
+    func testBaseComesBeforeTheUsersPrompt() {
+        XCTAssertEqual(AgentPrompt.system("  Be brief. "), AgentPrompt.base + "\n\nBe brief.")
+        XCTAssertEqual(AgentPrompt.system(""), AgentPrompt.base)
+        XCTAssertTrue(AgentPrompt.base.contains("Never end with a promise"))
+    }
 }
