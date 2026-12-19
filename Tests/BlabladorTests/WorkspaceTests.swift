@@ -51,3 +51,33 @@ final class FamilyGuidanceTests: XCTestCase {
         XCTAssertNil(AgentTools.familyGuidance(model: "some-other-model"))
     }
 }
+
+final class LooseEditTests: XCTestCase {
+    private func edit(_ text: String, old: String, new: String) throws -> (String, String) {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try text.write(to: root.appendingPathComponent("a.swift"), atomically: true, encoding: .utf8)
+        let output = try AgentTools.run("edit_file", ["path": "a.swift", "old_text": old, "new_text": new], in: root)
+        return (try String(contentsOf: root.appendingPathComponent("a.swift"), encoding: .utf8), output)
+    }
+
+    func testTrailingSpacesAndIndentation() throws {
+        let (text, output) = try edit("func a() {  \n    return 1\n}\n", old: "func a() {\n    return 1\n", new: "func a() {\n    return 2\n")
+        XCTAssertEqual(text, "func a() {\n    return 2\n}\n")
+        XCTAssertTrue(output.contains("ignoring trailing spaces"))
+        let (indented, how) = try edit("if x {\n\tcall()\n}\n", old: "    call()", new: "\tother()")
+        XCTAssertEqual(indented, "if x {\n\tother()\n}\n")
+        XCTAssertTrue(how.contains("ignoring indentation"))
+    }
+
+    func testQuotesAndDashes() throws {
+        let (text, _) = try edit("let s = \"a – b\"\n", old: "let s = \u{201C}a - b\u{201D}", new: "let s = \"c\"")
+        XCTAssertEqual(text, "let s = \"c\"\n")
+    }
+
+    func testAmbiguousOrMissingStillFails() {
+        XCTAssertThrowsError(try edit("x()\nx()\n", old: "x() ", new: "y()"))
+        XCTAssertThrowsError(try edit("a\n", old: "b", new: "c"))
+    }
+}

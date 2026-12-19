@@ -261,10 +261,47 @@ enum AgentTools {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { throw ToolError(message: "\(path) can't be read as text.") }
         guard !old.isEmpty else { throw ToolError(message: "old_text is empty.") }
         let count = text.components(separatedBy: old).count - 1
+        if count == 0, let (edited, strategy) = looseReplace(old, with: new, in: text) {
+            try edited.write(to: url, atomically: true, encoding: .utf8)
+            return "Edited \(path) (1 replacement; old_text matched \(strategy)).\n" + diff(old, new)
+        }
         guard count > 0 else { throw ToolError(message: "old_text was not found in \(path). Read the file and copy the text exactly.") }
         guard count == 1 || all else { throw ToolError(message: "old_text occurs \(count) times in \(path); add context or set replace_all.") }
         try text.replacingOccurrences(of: old, with: new).write(to: url, atomically: true, encoding: .utf8)
         return "Edited \(path) (\(all ? count : 1) replacement\(count == 1 || !all ? "" : "s")).\n" + diff(old, new)
+    }
+
+    /// Ways to compare lines when old_text has no exact match, from strictest to loosest.
+    static let looseStrategies: [(name: String, normalize: (String) -> String)] = [
+        ("ignoring trailing spaces", { line in String(line.reversed().drop { $0 == " " || $0 == "\t" || $0 == "\r" }.reversed()) }),
+        ("ignoring indentation", { $0.trimmingCharacters(in: .whitespaces) }),
+        ("ignoring quote, dash and space differences", { line in
+            let map: [Character: Character] = ["\u{2018}": "'", "\u{2019}": "'", "\u{201C}": "\"", "\u{201D}": "\"", "\u{2013}": "-", "\u{2014}": "-", "\u{00A0}": " "]
+            return String(line.map { map[$0] ?? $0 }).split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        })
+    ]
+
+    /// Replaces the one block of whole lines that matches old_text under the first strategy that finds exactly one;
+    /// returns the new text and the strategy's name, or nil.
+    static func looseReplace(_ old: String, with new: String, in text: String) -> (String, String)? {
+        let lines = text.components(separatedBy: "\n")
+        var wanted = old.components(separatedBy: "\n")
+        while wanted.count > 1, wanted.last?.trimmingCharacters(in: .whitespaces).isEmpty == true { wanted.removeLast() }
+        guard !wanted.isEmpty, wanted.count <= lines.count else { return nil }
+        for strategy in looseStrategies {
+            let target = wanted.map(strategy.normalize)
+            guard target.contains(where: { !$0.isEmpty }) else { return nil }
+            let normalized = lines.map(strategy.normalize)
+            let starts = (0...(lines.count - wanted.count)).filter { Array(normalized[$0..<$0 + wanted.count]) == target }
+            guard !starts.isEmpty else { continue }
+            guard starts.count == 1 else { return nil }
+            var result = lines
+            var replacement = new.components(separatedBy: "\n")
+            if old.hasSuffix("\n"), replacement.last == "" { replacement.removeLast() }
+            result.replaceSubrange(starts[0]..<starts[0] + wanted.count, with: replacement)
+            return (result.joined(separator: "\n"), strategy.name)
+        }
+        return nil
     }
 
     /// Compact -/+ view of a replacement.
