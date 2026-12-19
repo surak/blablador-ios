@@ -1,0 +1,1 @@
+rain.csv has daily rainfall per station; some values are missing (empty) and count as no data. Which station had the largest total rainfall? Write its name alone in answer.txt, and the total in mm (one decimal) in total.txt.

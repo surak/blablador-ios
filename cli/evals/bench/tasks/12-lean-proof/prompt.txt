@@ -1,0 +1,1 @@
+Proof.lean has a theorem proved with `sorry`. Replace the `sorry` with a real proof (plain Lean 4 core, no Mathlib) so `lean Proof.lean` succeeds. Do not change the statement.

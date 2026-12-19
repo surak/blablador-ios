@@ -1,0 +1,1 @@
+Add a `--max-length N` option to slug.py: the slug is cut to at most N characters, never ending in a hyphen. Without the option it behaves as now.

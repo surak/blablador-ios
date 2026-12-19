@@ -1,0 +1,1 @@
+Rename the function `calc_total` to `compute_total` everywhere in this project (definition and every use). Behaviour must not change.

@@ -1,0 +1,1 @@
+pairs.py counts pairs in a list that sum to a target, but it is far too slow for big inputs. Make `count_pairs` fast (it must handle 200000 numbers in well under a second) without changing its results.

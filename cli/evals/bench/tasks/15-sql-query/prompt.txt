@@ -1,0 +1,1 @@
+shop.sql is a SQLite dump of customers and orders. Which country has the highest total order amount? Write the country code in answer.txt and the total, rounded to 2 decimals, in total.txt.

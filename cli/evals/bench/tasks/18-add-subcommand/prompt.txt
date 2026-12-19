@@ -1,0 +1,1 @@
+todo is a small CLI (`python3 -m todo`). Add a `done N` subcommand that marks item N (1-based, as shown by `list`) as done; `list` then shows `[x]` before it instead of `[ ]`. Follow the existing structure.

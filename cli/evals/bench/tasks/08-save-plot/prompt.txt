@@ -1,0 +1,1 @@
+Plot column `temperature` against `time` from series.csv as a line chart with labelled axes and save it as plot.png (PNG, at least 300x200 pixels). Use whatever tools are available; if no plotting library is installed you may write the PNG yourself.

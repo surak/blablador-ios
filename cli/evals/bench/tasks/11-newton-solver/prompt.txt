@@ -1,0 +1,1 @@
+solve.py finds the root of x^3 - 2x - 5 with Newton's method but never converges. Fix it so `python3 solve.py` prints the root to 10 decimal places.

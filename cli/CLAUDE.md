@@ -31,5 +31,7 @@ archive ships the guides, so keep local links between them relative.
   needs ALSA headers. For models, roster or built-in product skills follow
   [the shared guide](../shared/CLAUDE.md).
 
+To measure a change to prompts, tools or the agent loop, run [the eval set](evals/bench/README.md) before and after.
+
 Use an isolated `BLA_HOME` for test sessions. It does **not** isolate the system keyring or the apps' shared
 memory. Use the existing test doubles for those. See [storage](../docs/architecture/storage.md).

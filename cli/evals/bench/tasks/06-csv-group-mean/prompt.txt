@@ -1,0 +1,1 @@
+measurements.csv has samples in groups A, B and C. Write the mean `value` of group B, to at least 3 decimal places, alone in answer.txt.

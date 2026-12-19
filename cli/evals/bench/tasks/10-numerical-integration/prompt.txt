@@ -1,0 +1,1 @@
+Implement `integrate(f, a, b, n)` in numeric.py with composite Simpson's rule (n subintervals; if n is odd, use n+1). It must reach 1e-7 accuracy on smooth functions with n=100.

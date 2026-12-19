@@ -6,6 +6,9 @@ Small tasks to develop bla's agents and teams against: each has a check a progra
 it got, not by what it said. Run each task one way or several — one agent, a team, or an older bla's `/swarm` — and
 compare what each cost in requests and tokens with what it got.
 
+For measuring a change to prompts, tools or the agent loop on single agents, [bench/](bench/README.md) has twenty graded
+coding and science tasks, a pass-rate table and a comparison of two binaries.
+
 | task | what it asks | how it is scored |
 | --- | --- | --- |
 | `code` | implement `textstats.py` from [TASK.md](code/TASK.md) | the tests in `code/hidden_test.py`, which the agents never see |

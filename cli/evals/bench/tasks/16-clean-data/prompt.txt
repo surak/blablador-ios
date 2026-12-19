@@ -1,0 +1,1 @@
+Clean people.csv into clean.csv: trim spaces in names, lower-case emails, drop rows whose age is missing or not a whole number, drop duplicate ids (keep the first), keep the header and the original order.

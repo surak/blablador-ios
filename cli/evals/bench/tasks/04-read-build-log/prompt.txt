@@ -1,0 +1,1 @@
+build.log is the output of a failed build. Find the one compiler error that broke it and write its file and line as `path:line` (e.g. src/a.c:10) alone in answer.txt.

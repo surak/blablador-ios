@@ -1,0 +1,1 @@
+calibration.csv holds voltage (x) against reading (y). Fit a least-squares straight line and write its slope, to 4 decimal places, alone in answer.txt.
