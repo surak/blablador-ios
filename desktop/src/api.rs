@@ -84,6 +84,8 @@ pub enum StreamEvent {
     Reasoning(String),
     ToolCalls(Vec<ToolCall>),
     Usage { prompt: u64, completion: u64 },
+    /// Why the reply ended (`stop`, `tool_calls`, `length`…), as the server said.
+    Finish(String),
 }
 
 #[derive(Clone)]
@@ -346,6 +348,7 @@ impl Api {
 
         let mut calls: Vec<(u64, ToolCall)> = Vec::new();
         let mut last_usage: Option<(u64, u64)> = None;
+        let mut finish: Option<String> = None;
         let mut buffer = Vec::<u8>::new();
         let mut stream = response.bytes_stream();
         'reading: while let Some(piece) = stream.next().await {
@@ -362,6 +365,9 @@ impl Api {
                 // Some servers repeat running totals in many chunks: only the last one counts.
                 if let Some(usage) = chunk.get("usage").filter(|u| u.is_object()) {
                     last_usage = Some((usage["prompt_tokens"].as_u64().unwrap_or(0), usage["completion_tokens"].as_u64().unwrap_or(0)));
+                }
+                if let Some(reason) = chunk["choices"][0]["finish_reason"].as_str() {
+                    finish = Some(reason.to_string());
                 }
                 let delta = &chunk["choices"][0]["delta"];
                 if let Some(thinking) = delta["reasoning_content"].as_str().or(delta["reasoning"].as_str()) {
@@ -401,6 +407,9 @@ impl Api {
         }
         if let Some((prompt, completion)) = last_usage {
             on_event(StreamEvent::Usage { prompt, completion });
+        }
+        if let Some(reason) = finish {
+            on_event(StreamEvent::Finish(reason));
         }
         Ok(index)
     }

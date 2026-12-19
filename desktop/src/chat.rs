@@ -171,6 +171,15 @@ pub fn wire(message: &Message) -> Value {
     json!({ "role": role, "content": content })
 }
 
+/// Times in a turn a reply cut off at the length limit is continued.
+const MAX_CONTINUATIONS: usize = 2;
+/// Said when a reply stopped at the length limit in the middle of a tool call; the call is not run.
+const CUT_CALL_NOTE: &str = "Your last reply hit the length limit before its tool call was complete, so the call was not run. Make it again with shorter arguments, or split the work into smaller steps.";
+/// Said when a reply stopped at the length limit in its text.
+const CUT_TEXT_NOTE: &str = "Your reply hit the length limit. Continue exactly where it stopped, without repeating anything.";
+/// Said once when a reply had neither text nor a tool call.
+const EMPTY_NOTE: &str = "Your reply was empty. Answer the question, or call a tool if you need one.";
+
 /// Endpoint and model pairs (see [`reasoning_key`]) that refused the reasoning sent back with a tool call: a 400 with
 /// it, then success without it. It is left out for them while the app runs. One endpoint serves models with different
 /// chat templates, so one model's refusal does not turn it off for the others.
@@ -349,6 +358,7 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
     let mut without_reasoning = false;
     let mut stop_asked = false;
     let reasoning_key = reasoning_key(&turn.api, &turn.model);
+    let (mut continuations, mut nudged) = (0, false);
     // Output tokens and seconds of streaming after the first token, over every model request of the turn.
     let (mut out_tokens, mut streaming_secs) = (0u64, 0f64);
     loop {
@@ -385,6 +395,7 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
         let requested = Instant::now();
         let mut first: Option<Instant> = None;
         let mut round_completion: Option<u64> = None;
+        let mut finish: Option<String> = None;
         let candidates = if turn.effort.is_some() { turn.candidates.clone() } else { vec![Map::new()] };
         let streamed = turn
             .api
@@ -400,6 +411,7 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
                     show(reply, &text, &reasoning, false);
                 }
                 StreamEvent::ToolCalls(found) => calls = found,
+                StreamEvent::Finish(reason) => finish = Some(reason),
                 StreamEvent::Usage { prompt, completion } => {
                     let (p, c) = reply.tokens.unwrap_or((0, 0));
                     reply.tokens = Some((p + prompt, c + completion));
@@ -447,20 +459,47 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
         }
         show(reply, &text, &reasoning, true);
 
+        // The model's own message for this round, with its reasoning (see `REASONING_FIELDS`).
+        let assistant = |calls: &[api::ToolCall]| {
+            let mut message = json!({ "role": "assistant", "content": if text.is_empty() { Value::Null } else { Value::String(text.clone()) } });
+            if !calls.is_empty() {
+                message["tool_calls"] = calls.iter().map(|c| c.wire()).collect();
+            }
+            if !reasoning.trim().is_empty() && !reasoning_rejected().lock().unwrap().contains(&reasoning_key) {
+                for field in REASONING_FIELDS {
+                    message[field] = Value::String(reasoning.clone());
+                }
+            }
+            message
+        };
+        if finish.as_deref() == Some("length") {
+            // A call cut off half-way would run with broken arguments: it never runs.
+            if !calls.is_empty() {
+                reply.content = prefix;
+            }
+            if final_round || continuations >= MAX_CONTINUATIONS {
+                if !calls.is_empty() {
+                    anyhow::bail!("The reply hit the model's length limit in the middle of a tool call.");
+                }
+                return Ok(outside);
+            }
+            continuations += 1;
+            if !text.is_empty() {
+                messages.push(assistant(&[]));
+            }
+            messages.push(json!({ "role": "user", "content": if calls.is_empty() { CUT_TEXT_NOTE } else { CUT_CALL_NOTE } }));
+            continue;
+        }
+        if calls.is_empty() && split_thinking(&text).1.trim().is_empty() && !nudged && !final_round {
+            // An empty reply (often thinking with no answer) gets one more chance.
+            nudged = true;
+            messages.push(json!({ "role": "user", "content": EMPTY_NOTE }));
+            continue;
+        }
         if calls.is_empty() || final_round {
             return Ok(outside);
         }
-        let mut assistant = json!({
-            "role": "assistant",
-            "content": if text.is_empty() { Value::Null } else { Value::String(text.clone()) },
-            "tool_calls": calls.iter().map(|c| c.wire()).collect::<Vec<_>>(),
-        });
-        if !reasoning.trim().is_empty() && !reasoning_rejected().lock().unwrap().contains(&reasoning_key) {
-            for field in REASONING_FIELDS {
-                assistant[field] = Value::String(reasoning.clone());
-            }
-        }
-        messages.push(assistant);
+        messages.push(assistant(&calls));
         // Preambles like "Let me look that up" are status, not part of the answer.
         reply.content = prefix;
 
@@ -716,6 +755,35 @@ mod tests {
         let (sender, receiver) = std::sync::mpsc::channel();
         run(turn, Events { sender, context: Default::default() }).await;
         receiver.try_iter().find_map(|e| if let Event::Done { message, .. } = e { Some(message) } else { None }).unwrap()
+    }
+
+    /// A reply cut off at the length limit is continued, its text kept; a call cut off half-way never runs (#195).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reply_cut_off_for_length_goes_on() {
+        let cut = |delta: Value| Ok(vec![chunk(delta), json!({ "choices": [{ "delta": {}, "finish_reason": "length" }] })]);
+        let half_call = json!({ "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "x__echo", "arguments": "{\"a\": \"" } }] });
+        let (endpoint, model) = fake_model(vec![cut(json!({ "content": "The first half, " })), cut(half_call), Ok(vec![chunk(json!({ "content": "the second half." }))])]);
+        let done = finished(test_turn(Api::new(&endpoint, "k", 1), echo_library())).await;
+        assert_eq!(done.content, "The first half, the second half.");
+        assert!(done.steps.is_empty(), "the half-written call never ran");
+        let asked = model.join().unwrap();
+        let last = |i: usize| asked[i]["messages"].as_array().unwrap().last().unwrap()["content"].clone();
+        assert_eq!((last(1), last(2)), (json!(CUT_TEXT_NOTE), json!(CUT_CALL_NOTE)));
+    }
+
+    /// An empty reply is nudged once, then the turn ends with the usual error (#195).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_empty_reply_is_nudged_once() {
+        let thinking_only = || Ok(vec![chunk(json!({ "reasoning_content": "Hm." }))]);
+        let (endpoint, model) = fake_model(vec![thinking_only(), Ok(vec![chunk(json!({ "content": "Here." }))]), thinking_only(), thinking_only()]);
+        let api = Api::new(&endpoint, "k", 1);
+        assert_eq!(finished(test_turn(api.clone(), echo_library())).await.content, "Here.");
+        assert!(finished(test_turn(api, echo_library())).await.error.is_some());
+        let asked = model.join().unwrap();
+        assert_eq!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"], EMPTY_NOTE);
+        assert_eq!(asked.len(), 4);
     }
 
     #[cfg(unix)]

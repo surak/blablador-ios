@@ -118,7 +118,7 @@ pub async fn run(turn: Turn, events: Events) {
                 match event {
                     StreamEvent::Content(delta) => text.push_str(&delta),
                     StreamEvent::ToolCalls(found_calls) => found = found_calls,
-                    StreamEvent::Reasoning(_) | StreamEvent::Usage { .. } => {}
+                    StreamEvent::Reasoning(_) | StreamEvent::Usage { .. } | StreamEvent::Finish(_) => {}
                 }
                 if shown.elapsed() >= STREAM_INTERVAL {
                     shown = Instant::now();
