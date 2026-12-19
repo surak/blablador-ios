@@ -615,3 +615,22 @@ pub fn set_json(on: bool) {
 pub fn json() -> bool {
     JSON.load(std::sync::atomic::Ordering::Relaxed)
 }
+
+/// Whether standard input holds something to read: a pipe or a file. Started from a program that leaves it as a
+/// socket or a device that never closes (a script, cron, an editor's terminal), reading it to the end waited forever
+/// before bla did anything, so only a pipe or a file is read.
+pub fn stdin_is_data() -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsFd;
+        use std::os::unix::fs::FileTypeExt;
+        let Ok(fd) = std::io::stdin().as_fd().try_clone_to_owned() else { return false };
+        let Ok(meta) = std::fs::File::from(fd).metadata() else { return false };
+        let kind = meta.file_type();
+        kind.is_fifo() || kind.is_file()
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}

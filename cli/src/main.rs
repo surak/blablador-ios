@@ -454,7 +454,7 @@ fn main() {
     // The question: words, plus whatever is piped in.
     let mut question = args.words.join(" ");
     let stdin_tty = std::io::stdin().is_terminal();
-    if !stdin_tty {
+    if !stdin_tty && util::stdin_is_data() {
         let mut piped = String::new();
         let _ = std::io::stdin().read_to_string(&mut piped);
         if !piped.trim().is_empty() {
