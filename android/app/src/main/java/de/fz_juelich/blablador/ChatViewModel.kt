@@ -16,6 +16,7 @@ import de.fz_juelich.blablador.data.ReasoningReplay
 import de.fz_juelich.blablador.data.ReplyEnd
 import de.fz_juelich.blablador.data.RoleAlternation
 import de.fz_juelich.blablador.data.TextToolCalls
+import de.fz_juelich.blablador.data.ToolChoice
 import de.fz_juelich.blablador.data.KnownAddresses
 import de.fz_juelich.blablador.data.CongestionTracker
 import de.fz_juelich.blablador.data.Latency
@@ -1118,12 +1119,16 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val useDevice = deviceToolsEnabled || "device" in mentioned
         val useImages = imageToolsEnabled || "image" in mentioned
         val useSpeech = (voices.toolsEnabled || "speech" in mentioned) && !voiceConversation
+        // Core tools always; documents, scheduling and skill drafting only when recent messages ask for them.
+        val extras = ToolChoice.extras(conversation.messages.filter { it.role == ChatRole.user }.map { it.content })
+        val useDocuments = extras.documents || usePython
+        val useSchedule = extras.schedule && task == null
 
         val now = Date()
         var system = systemPrompt
         system += "\n\nToday is ${DateFormat.getDateInstance(DateFormat.FULL).format(now)}, local time ${DateFormat.getTimeInstance(DateFormat.SHORT).format(now)}."
         if (useWeb) system += WebSearch.SYSTEM_PROMPT
-        system += " " + DocumentTools.SYSTEM_PROMPT
+        if (useDocuments) system += " " + DocumentTools.SYSTEM_PROMPT
         if (usePython) system += " " + PythonRunner.SYSTEM_PROMPT + " " + DocumentTools.PYTHON_PROMPT
         if (useImages) {
             system += " You can create images with generate_image and modify the latest image in the chat with edit_image. Never describe an image as created unless the tool succeeded."
@@ -1133,10 +1138,11 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (useDevice) system += " " + DeviceTools.SYSTEM_PROMPT
         system += " " + PlanTools.SYSTEM_PROMPT
-        system += " Use schedule_task when the user wants something done later or regularly."
+        if (useSchedule) system += " Use schedule_task when the user wants something done later or regularly."
         system += " Google Docs, Sheets and Slides links shared by link can be read with read_page."
         skills.systemPrompt?.let { system += "\n\n" + it }
-        system += "\n\n" + SkillLibrary.SYSTEM_PROMPT + (if (conversation.isEphemeral) "" else " Use search_chats when the user refers to an earlier conversation.")
+        if (extras.skills) system += "\n\n" + SkillLibrary.SYSTEM_PROMPT
+        if (!conversation.isEphemeral) system += "\n\nUse search_chats when the user refers to an earlier conversation."
         if (conversation.isEphemeral) {
             system += "\n\nThis chat disappears: it is not saved, not searchable later and writes nothing to memory. " +
                 "You have no remember, forget or search_chats tools and no memories of the user here, so don't offer to remember anything. " +
@@ -1165,13 +1171,15 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             // Links the user pastes (Google Docs among them) can be read even with web search off.
             add(Tools.readPage)
             if (usePython) add(Tools.runPython)
-            add(DocumentTools.tool)
+            if (useDocuments) add(DocumentTools.tool)
             if (useImages) { add(Tools.generateImage); add(Tools.editImage) }
             if (useSpeech) add(Tools.generateSpeech)
             if (memory.enabled && !conversation.isEphemeral) { add(Tools.remember); add(Tools.forget) }
             // A disappearing chat can't quote other chats, so it doesn't search them.
             if (!conversation.isEphemeral) add(Tools.searchChats)
-            add(Tools.suggestSkill); add(PlanTools.tool); add(ScheduledTask.tool)
+            if (extras.skills) add(Tools.suggestSkill)
+            add(PlanTools.tool)
+            if (useSchedule) add(ScheduledTask.tool)
             if (useDevice) addAll(DeviceTools.definitions)
             if (skills.skills.isNotEmpty()) add(Tools.useSkill)
             if (goal != null) add(GoalTools.tool)
