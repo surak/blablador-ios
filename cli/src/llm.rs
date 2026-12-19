@@ -29,6 +29,11 @@ pub struct Message {
     /// Pictures that go with it, as data URLs: the model itself sees them, in this turn and every later one.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub images: Vec<String>,
+    /// A note from bla itself (the step budget, mail from another agent), not something the user typed. Right after
+    /// tool results it goes in the last one rather than as a user message of its own, which some chat templates
+    /// handle poorly.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub note: bool,
 }
 
 /// What one picture counts for in [Message::size].
@@ -37,6 +42,10 @@ pub const IMAGE_SIZE: usize = 6000;
 impl Message {
     pub fn user(text: impl Into<String>) -> Message {
         Message { role: "user".into(), content: text.into(), ..Default::default() }
+    }
+
+    pub fn note(text: impl Into<String>) -> Message {
+        Message { role: "user".into(), content: text.into(), note: true, ..Default::default() }
     }
 
     pub fn assistant_text(text: impl Into<String>) -> Message {

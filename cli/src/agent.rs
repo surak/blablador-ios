@@ -283,7 +283,7 @@ impl Agent {
         }
         crate::registry::mark(&me, next);
         for message in waiting {
-            self.session.push(Message::user(crate::registry::quoted(&message)));
+            self.session.push(Message::note(crate::registry::quoted(&message)));
         }
     }
 
@@ -340,7 +340,7 @@ impl Agent {
             if steps == budget {
                 // One more request, without tools, so the turn ends with where things stand instead of mid-air.
                 last_step = true;
-                self.session.push(Message::user(LAST_STEP));
+                self.session.push(Message::note(LAST_STEP));
             }
             steps += 1;
             // Anything said to this agent since the last step. An agent that never looks at its mailbox is
@@ -476,11 +476,12 @@ impl Agent {
         result
     }
 
-    /// Adds what the user typed to steer the answer as their next message; true if there was something.
+    /// Adds what the user typed to steer the answer as their next message, all of it in one; true if there was
+    /// something.
     fn take_steer(&mut self, ui: &mut dyn Ui) -> bool {
         let steer = ui.steer();
-        for text in &steer {
-            self.session.push(Message::user(text.clone()));
+        if !steer.is_empty() {
+            self.session.push(Message::user(steer.join("\n\n")));
         }
         !steer.is_empty()
     }

@@ -138,8 +138,11 @@ const UNSEEN: &str = "[A picture was here, but this model can't see pictures: us
 /// an assistant message carries its reasoning back: thinking models (DeepSeek, Kimi, GLM, Qwen, gpt-oss) lose their plan
 /// between tool calls without it, and DeepSeek and Kimi refuse a tool-call turn that lacks it. It goes as
 /// `reasoning_content`, which most servers read, and as `reasoning`, which vLLM and Ollama read.
+///
+/// Roles alternate, as some chat templates insist: a note from bla right after tool results goes in the last result,
+/// and user messages in a row (a tool's picture, mail, what the user typed meanwhile) go as one.
 fn wire(system: &str, messages: &[Message], see: bool, think: bool) -> Vec<Value> {
-    let mut out = Vec::with_capacity(messages.len() + 1);
+    let mut out: Vec<Value> = Vec::with_capacity(messages.len() + 1);
     if !system.is_empty() {
         out.push(json!({"role": "system", "content": system}));
     }
@@ -148,23 +151,52 @@ fn wire(system: &str, messages: &[Message], see: bool, think: bool) -> Vec<Value
         parts.extend(images.iter().map(|url| json!({"type": "image_url", "image_url": {"url": url}})));
         Value::from(parts)
     };
+    // A user message, joined to the one before it if that is a user message too.
+    let user = |out: &mut Vec<Value>, content: Value| {
+        if let Some(last) = out.last_mut().filter(|m| m["role"] == "user") {
+            let as_parts = |c: &Value| match c {
+                Value::Array(a) => a.clone(),
+                other => vec![json!({"type": "text", "text": other.as_str().unwrap_or_default()})],
+            };
+            last["content"] = match (&last["content"], &content) {
+                (Value::String(a), Value::String(b)) => Value::from(format!("{a}\n\n{b}")),
+                (a, b) => Value::from([as_parts(a), as_parts(b)].concat()),
+            };
+        } else {
+            out.push(json!({"role": "user", "content": content}));
+        }
+    };
     let mut pending: Vec<String> = Vec::new();
     for (n, m) in messages.iter().enumerate() {
         let text = if !see && !m.images.is_empty() { format!("{}\n{UNSEEN}", m.content).trim().to_string() } else { m.content.clone() };
+        // A tool's pictures wait until the results and the notes after them are all in.
+        let flush = |out: &mut Vec<Value>, pending: &mut Vec<String>| {
+            if !pending.is_empty() && messages.get(n + 1).is_none_or(|next| next.role != "tool" && !next.note) {
+                user(out, parts("The picture from the tool result above.", pending));
+                pending.clear();
+            }
+        };
         match m.role.as_str() {
             "tool" => {
                 out.push(json!({"role": "tool", "tool_call_id": m.tool_call_id, "content": text}));
                 if see {
                     pending.extend(m.images.iter().cloned());
                 }
-                if !pending.is_empty() && messages.get(n + 1).is_none_or(|next| next.role != "tool") {
-                    out.push(json!({"role": "user", "content": parts("The picture from the tool result above.", &pending)}));
-                    pending.clear();
-                }
+                flush(&mut out, &mut pending);
+                continue;
+            }
+            "user" if m.note && out.last().is_some_and(|l| l["role"] == "tool") => {
+                let last = out.last_mut().unwrap();
+                last["content"] = Value::from(format!("{}\n\n[{text}]", last["content"].as_str().unwrap_or_default()));
+                flush(&mut out, &mut pending);
                 continue;
             }
             "user" if see && !m.images.is_empty() => {
-                out.push(json!({"role": "user", "content": parts(&text, &m.images)}));
+                user(&mut out, parts(&text, &m.images));
+                continue;
+            }
+            "user" => {
+                user(&mut out, Value::from(text));
                 continue;
             }
             _ => {}
@@ -273,6 +305,7 @@ impl StreamState {
                 tool_call_id: None,
                 reasoning: self.reasoning,
                 images: Vec::new(),
+                note: false,
             },
             usage: self.usage,
             finish: self.finish,
@@ -504,11 +537,11 @@ mod tests {
         let messages = vec![called, seen, Message::tool("2", "text"), asked];
         let w = wire("", &messages, true, true);
         let roles: Vec<&str> = w.iter().map(|m| m["role"].as_str().unwrap()).collect();
-        // Nothing comes between the tool results; the picture follows them.
-        assert_eq!(roles, ["assistant", "tool", "tool", "user", "user"]);
+        // Nothing comes between the tool results; the picture follows them, in one user message with the next.
+        assert_eq!(roles, ["assistant", "tool", "tool", "user"]);
         assert_eq!(w[3]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
-        assert_eq!(w[4]["content"][0]["text"], "and this?");
-        assert_eq!(w[4]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,BBBB");
+        assert_eq!(w[3]["content"][2]["text"], "and this?");
+        assert_eq!(w[3]["content"][3]["image_url"]["url"], "data:image/jpeg;base64,BBBB");
         let blind = wire("", &messages, false, true);
         assert_eq!(blind.len(), 4);
         assert!(blind[1]["content"].as_str().unwrap().contains("look_at_image"));
@@ -545,6 +578,24 @@ mod tests {
         assert!(!reply.message.tool_calls[1].id.is_empty());
         assert_eq!(reply.finish, "tool_calls");
         assert_eq!(reply.usage, Some(Usage { input: 10, output: 5 }));
+    }
+
+    #[test]
+    fn roles_alternate() {
+        let mut called = Message::assistant_text("");
+        called.tool_calls = vec![ToolCall { id: "1".into(), name: "read".into(), arguments: "{}".into() }];
+        let mut seen = Message::tool("1", "Read a.png");
+        seen.images = vec!["data:image/png;base64,AAAA".into()];
+        let messages = vec![Message::user("go"), Message::note("mail"), called, seen, Message::note("last step"), Message::user("steer")];
+        let w = wire_messages("", &messages);
+        let roles: Vec<&str> = w.iter().map(|m| m["role"].as_str().unwrap()).collect();
+        // The note before any tool joins the user's message; the one after the results goes in the last of them, and
+        // the picture and what the user typed go together.
+        assert_eq!(roles, ["user", "assistant", "tool", "user"]);
+        assert_eq!(w[0]["content"], "go\n\nmail");
+        assert_eq!(w[2]["content"], "Read a.png\n\n[last step]");
+        assert_eq!(w[3]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
+        assert_eq!(w[3]["content"][2]["text"], "steer");
     }
 
     #[test]
