@@ -171,6 +171,27 @@ pub fn wire(message: &Message) -> Value {
     json!({ "role": role, "content": content })
 }
 
+/// Endpoints that refused the reasoning sent back with a tool call: it is left out for them while the app runs.
+fn reasoning_rejected() -> &'static Mutex<std::collections::HashSet<String>> {
+    static REJECTED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
+    REJECTED.get_or_init(Default::default)
+}
+
+/// The fields a thinking model's reasoning goes back in: `reasoning_content` (DeepSeek, Kimi, GLM, Qwen) and
+/// `reasoning` (vLLM), so it keeps its plan between tool calls.
+const REASONING_FIELDS: [&str; 2] = ["reasoning_content", "reasoning"];
+
+/// Takes the reasoning out of every message; returns whether there was any.
+fn strip_reasoning(messages: &mut [Value]) -> bool {
+    let mut found = false;
+    for message in messages.iter_mut().filter_map(Value::as_object_mut) {
+        for field in REASONING_FIELDS {
+            found |= message.remove(field).is_some();
+        }
+    }
+    found
+}
+
 pub async fn run(mut turn: Turn, events: Events) {
     let mut reply = turn.reply.clone();
     let started = Instant::now();
@@ -386,6 +407,12 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
             }
             Err(error) => {
                 let body = error.downcast_ref::<api::HttpError>().map(|e| e.body.to_lowercase()).unwrap_or_default();
+                if api::http_status(&error) == Some(400) && strip_reasoning(&mut messages) {
+                    // A server that won't take the reasoning back: the same round again without it.
+                    reasoning_rejected().lock().unwrap().insert(turn.api.endpoint.clone());
+                    round -= 1;
+                    continue;
+                }
                 if api::http_status(&error) == Some(400) && !tool_list.is_empty() && round == 1 && !body.contains("image") {
                     // A model without tool support: answer without tools.
                     tool_list.clear();
@@ -407,11 +434,17 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
         if calls.is_empty() || final_round {
             return Ok(outside);
         }
-        messages.push(json!({
+        let mut assistant = json!({
             "role": "assistant",
             "content": if text.is_empty() { Value::Null } else { Value::String(text.clone()) },
             "tool_calls": calls.iter().map(|c| c.wire()).collect::<Vec<_>>(),
-        }));
+        });
+        if !reasoning.trim().is_empty() && !reasoning_rejected().lock().unwrap().contains(&turn.api.endpoint) {
+            for field in REASONING_FIELDS {
+                assistant[field] = Value::String(reasoning.clone());
+            }
+        }
+        messages.push(assistant);
         // Preambles like "Let me look that up" are status, not part of the answer.
         reply.content = prefix;
 
@@ -615,16 +648,15 @@ mod tests {
         assert_eq!(ask_server(&library, vec![], 1).await.2, 0);
     }
 
-    /// A whole reply against a made-up model that calls the server's tool, then answers.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_reply_uses_a_connected_tool() {
+    /// A made-up model: answers each request with the next of `replies`, either the stream's chunks or an HTTP
+    /// status. Returns its address and, once every reply is sent, the requests it got.
+    pub(crate) fn fake_model(replies: Vec<Result<Vec<Value>, u16>>) -> (String, std::thread::JoinHandle<Vec<Value>>) {
         use std::io::{BufRead, Read, Write};
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
         let model = std::thread::spawn(move || {
             let mut asked = Vec::new();
-            for round in 0..2 {
+            for reply in replies {
                 let (mut stream, _) = listener.accept().unwrap();
                 let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
                 let mut length = 0;
@@ -640,19 +672,48 @@ mod tests {
                 let mut body = vec![0; length];
                 reader.read_exact(&mut body).unwrap();
                 asked.push(serde_json::from_slice::<Value>(&body).unwrap());
-                let delta = if round == 0 {
-                    json!({ "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "x__echo", "arguments": "{}" } }] })
-                } else {
-                    json!({ "content": "All done" })
-                };
-                let text = format!("data: {}\n\ndata: [DONE]\n\n", json!({ "choices": [{ "delta": delta }] }));
-                write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).unwrap();
+                match reply {
+                    Ok(chunks) => {
+                        let text: String = chunks.iter().map(|c| format!("data: {c}\n\n")).collect::<String>() + "data: [DONE]\n\n";
+                        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len()).unwrap();
+                    }
+                    Err(status) => {
+                        write!(stream, "HTTP/1.1 {status} Bad Request\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}").unwrap();
+                    }
+                }
             }
             asked
         });
-        let library = crate::mcp::Library::with(vec![crate::mcp::Server { name: "x".into(), command: crate::mcp::tests::FAKE.into(), always_allow: true, ..Default::default() }]);
+        (endpoint, model)
+    }
+
+    /// One stream chunk with this delta.
+    pub(crate) fn chunk(delta: Value) -> Value {
+        json!({ "choices": [{ "delta": delta }] })
+    }
+
+    /// Runs a turn against the made-up model; returns the finished reply.
+    pub(crate) async fn finished(turn: Turn) -> Message {
         let (sender, receiver) = std::sync::mpsc::channel();
-        let turn = test_turn(Api::new(&endpoint, "k", 1), library);
+        run(turn, Events { sender, context: Default::default() }).await;
+        receiver.try_iter().find_map(|e| if let Event::Done { message, .. } = e { Some(message) } else { None }).unwrap()
+    }
+
+    fn echo_call() -> Value {
+        chunk(json!({ "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "x__echo", "arguments": "{}" } }] }))
+    }
+
+    fn echo_library() -> crate::mcp::Library {
+        crate::mcp::Library::with(vec![crate::mcp::Server { name: "x".into(), command: crate::mcp::tests::FAKE.into(), always_allow: true, ..Default::default() }])
+    }
+
+    /// A whole reply against a made-up model that calls the server's tool, then answers.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reply_uses_a_connected_tool() {
+        let (endpoint, model) = fake_model(vec![Ok(vec![echo_call()]), Ok(vec![chunk(json!({ "content": "All done" }))])]);
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let turn = test_turn(Api::new(&endpoint, "k", 1), echo_library());
         run(turn, Events { sender, context: Default::default() }).await;
         let events: Vec<Event> = receiver.try_iter().collect();
         let done = events.iter().find_map(|e| if let Event::Done { message, .. } = e { Some(message) } else { None }).unwrap();
@@ -663,6 +724,38 @@ mod tests {
         assert!(asked[0]["messages"][0]["content"].as_str().unwrap().ends_with(crate::mcp::PROMPT));
         assert!(asked[0]["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "x__echo"));
         assert_eq!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"], "key=[]");
+    }
+
+    /// A thinking model gets its reasoning back with its tool call (#187).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reasoning_goes_back_with_the_tool_call() {
+        let think = chunk(json!({ "reasoning_content": "Echo first, then answer." }));
+        let (endpoint, model) = fake_model(vec![Ok(vec![think, echo_call()]), Ok(vec![chunk(json!({ "content": "All done" }))])]);
+        let done = finished(test_turn(Api::new(&endpoint, "k", 1), echo_library())).await;
+        assert_eq!(done.content, "All done");
+        let asked = model.join().unwrap();
+        let call = &asked[1]["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").unwrap();
+        assert_eq!(call["reasoning_content"], "Echo first, then answer.");
+        assert_eq!(call["reasoning"], "Echo first, then answer.");
+    }
+
+    /// A server that refuses the reasoning gets the same round again without it, and never again (#187).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn reasoning_is_dropped_for_a_server_that_refuses_it() {
+        let think = chunk(json!({ "reasoning": "Echo it." }));
+        let answer = || Ok(vec![chunk(json!({ "content": "All done" }))]);
+        let (endpoint, model) = fake_model(vec![Ok(vec![think.clone(), echo_call()]), Err(400), Err(400), answer(), Ok(vec![think, echo_call()]), answer()]);
+        let api = Api::new(&endpoint, "k", 1);
+        assert_eq!(finished(test_turn(api.clone(), echo_library())).await.content, "All done");
+        assert_eq!(finished(test_turn(api, echo_library())).await.content, "All done");
+        let asked = model.join().unwrap();
+        let assistant = |request: &Value| request["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").cloned().unwrap();
+        assert!(assistant(&asked[1]).get("reasoning").is_some());
+        // The second 400 is stream_chat's own retry without token counts.
+        assert!(assistant(&asked[3]).get("reasoning").is_none() && assistant(&asked[3]).get("reasoning_content").is_none());
+        assert!(assistant(&asked[5]).get("reasoning").is_none(), "learned for the endpoint");
     }
 
     fn test_turn(api: Api, mcp: crate::mcp::Library) -> Turn {
