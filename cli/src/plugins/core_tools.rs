@@ -10,7 +10,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::Duration;
 
 const READ_LINES: usize = 2000;
 const READ_BYTES: usize = 50 * 1024;
@@ -18,28 +18,33 @@ const BASH_LINES: usize = 2000;
 const BASH_BYTES: usize = 50 * 1024;
 const MAX_FILE: u64 = 20 * 1024 * 1024;
 
-/// When each file was last read or written by a tool, so edits can check nothing changed in between.
+/// A hash of each file's content when it was last read or written by a tool, so a change can check what happened
+/// in between. Content rather than modification time: a formatter that rewrites a file unchanged, or a touch, is no
+/// change.
 #[derive(Default)]
-pub struct Seen(Mutex<HashMap<PathBuf, Option<SystemTime>>>);
+pub struct Seen(Mutex<HashMap<PathBuf, Option<u64>>>);
 
-fn modified(path: &Path) -> Option<SystemTime> {
-    std::fs::metadata(path).and_then(|m| m.modified()).ok()
+fn content_hash(path: &Path) -> Option<u64> {
+    use std::hash::{Hash, Hasher};
+    let bytes = std::fs::read(path).ok()?;
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    Some(h.finish())
 }
 
 impl Seen {
     fn record(&self, path: &Path) {
-        self.0.lock().unwrap().insert(path.to_path_buf(), modified(path));
+        self.0.lock().unwrap().insert(path.to_path_buf(), content_hash(path));
     }
 
-    /// An error when an existing file wasn't read first or changed since.
-    fn check(&self, path: &Path, shown: &str) -> Result<(), String> {
+    /// An error when an existing file wasn't read first; otherwise whether its content changed since.
+    fn check(&self, path: &Path, shown: &str) -> Result<bool, String> {
         if !path.exists() {
-            return Ok(());
+            return Ok(false);
         }
         match self.0.lock().unwrap().get(path) {
             None => Err(format!("{shown} exists and you haven't read it yet. Read it first, then change it.")),
-            Some(when) if *when != modified(path) => Err(format!("{shown} changed on disk since you read it. Read it again first.")),
-            Some(_) => Ok(()),
+            Some(hash) => Ok(*hash != content_hash(path)),
         }
     }
 }
@@ -189,8 +194,11 @@ impl Tool for Write {
         if path.is_dir() {
             return ToolOutput::err(format!("{given} is a folder."));
         }
-        if let Err(e) = self.seen.check(&path, given) {
-            return ToolOutput::err(e);
+        // Replacing the whole file needs the whole file seen as it is now.
+        match self.seen.check(&path, given) {
+            Err(e) => return ToolOutput::err(e),
+            Ok(true) => return ToolOutput::err(format!("{given} changed on disk since you read it. Read it again first.")),
+            Ok(false) => {}
         }
         let existed = path.exists();
         if let Err(e) = write_atomic(&path, content.as_bytes()) {
@@ -230,9 +238,155 @@ fn closest(text: &str, old: &str) -> Option<String> {
     Some(shown.join("\n"))
 }
 
-/// Applies the replacements in order; each old text must occur exactly once unless `all` is set.
-pub fn apply_edits(text: &str, edits: &[Change]) -> Result<String, String> {
+/// Straight quotes and plain hyphens for their typographic look-alikes, one character for one.
+fn plain_char(c: char) -> char {
+    match c {
+        '\u{2018}' | '\u{2019}' | '\u{201A}' | '\u{201B}' | '\u{2032}' => '\'',
+        '\u{201C}' | '\u{201D}' | '\u{201E}' | '\u{201F}' | '\u{2033}' => '"',
+        '\u{2010}' | '\u{2011}' | '\u{2012}' | '\u{2013}' | '\u{2014}' | '\u{2015}' | '\u{2212}' => '-',
+        '\u{00A0}' | '\u{2007}' | '\u{202F}' => ' ',
+        c => c,
+    }
+}
+
+/// `text` normalised, with the byte span in `text` each normalised character came from. With `collapse`, every run
+/// of whitespace becomes one space covering the whole run.
+fn normalised(text: &str, collapse: bool) -> (String, Vec<(usize, usize)>) {
+    let mut out = String::new();
+    let mut spans: Vec<(usize, usize)> = Vec::new();
+    for (i, c) in text.char_indices() {
+        let end = i + c.len_utf8();
+        let c = plain_char(c);
+        if collapse && c.is_whitespace() {
+            if out.ends_with(' ') && spans.last().is_some_and(|s| s.1 == i) {
+                spans.last_mut().unwrap().1 = end;
+                continue;
+            }
+            out.push(' ');
+        } else {
+            out.push(c);
+        }
+        spans.push((i, end));
+    }
+    (out, spans)
+}
+
+/// Where `old` occurs in `text` once character-normalised, as byte ranges of `text`.
+fn char_matches(text: &str, old: &str, collapse: bool) -> Vec<(usize, usize)> {
+    let (t, spans) = normalised(text, collapse);
+    let (o, _) = normalised(if collapse { old.trim() } else { old }, collapse);
+    if o.is_empty() {
+        return Vec::new();
+    }
+    // Byte offsets in `t` to character indices, so each hit maps back through `spans`.
+    let index: HashMap<usize, usize> = t.char_indices().enumerate().map(|(n, (b, _))| (b, n)).collect();
+    let lead = collapse && old.starts_with(char::is_whitespace);
+    let trail = if collapse { &old[old.trim_end().len()..] } else { "" };
+    t.match_indices(o.as_str())
+        .filter_map(|(b, m)| {
+            let first = *index.get(&b)?;
+            let last = first + m.chars().count() - 1;
+            Some(widened(text, spans[first].0, spans[last].1, lead, trail))
+        })
+        .collect()
+}
+
+/// A collapsed match widened over the whitespace `old` had around its text: the line's indentation before it when
+/// `old` was indented, and trailing blanks plus one line break after it when `old` ended with them.
+fn widened(text: &str, mut a: usize, mut b: usize, lead: bool, trail: &str) -> (usize, usize) {
+    let bytes = text.as_bytes();
+    if lead {
+        while a > 0 && matches!(bytes[a - 1], b' ' | b'\t') {
+            a -= 1;
+        }
+    }
+    if !trail.is_empty() {
+        while b < bytes.len() && matches!(bytes[b], b' ' | b'\t') {
+            b += 1;
+        }
+        if trail.contains('\n') {
+            if text[b..].starts_with("\r\n") {
+                b += 2;
+            } else if text[b..].starts_with('\n') {
+                b += 1;
+            }
+        }
+    }
+    (a, b)
+}
+
+/// Where the lines of `old` occur in `text` as whole lines, each line compared after `norm`. The range covers the
+/// matched lines, and their final line break only if `old` ends with one.
+fn line_matches(text: &str, old: &str, norm: fn(&str) -> String) -> Vec<(usize, usize)> {
+    let ends_nl = old.ends_with('\n');
+    let want: Vec<String> = old.strip_suffix('\n').unwrap_or(old).split('\n').map(norm).collect();
+    if want.iter().all(|l| l.is_empty()) {
+        return Vec::new();
+    }
+    let mut lines: Vec<(usize, usize)> = Vec::new();
+    let mut start = 0;
+    for (i, b) in text.bytes().enumerate() {
+        if b == b'\n' {
+            lines.push((start, i));
+            start = i + 1;
+        }
+    }
+    if start < text.len() {
+        lines.push((start, text.len()));
+    }
+    let have: Vec<String> = lines.iter().map(|&(a, b)| norm(&text[a..b])).collect();
+    (0..have.len().saturating_sub(want.len() - 1))
+        .filter(|&i| have[i..i + want.len()] == want[..])
+        .map(|i| {
+            let (a, mut b) = (lines[i].0, lines[i + want.len() - 1].1);
+            if ends_nl && b < text.len() {
+                b += 1;
+            } else if b > a && b < text.len() && text.as_bytes()[b - 1] == b'\r' {
+                // The CRLF break stays whole when `old` stops before it.
+                b -= 1;
+            }
+            (a, b)
+        })
+        .collect()
+}
+
+fn plain(line: &str) -> String {
+    line.chars().map(plain_char).collect()
+}
+
+/// The ways a near miss may still match, loosest last; each must find exactly one place.
+const LOOSE: &[(&str, fn(&str, &str) -> Vec<(usize, usize)>)] = &[
+    ("typographic quotes and dashes", |t, o| char_matches(t, o, false)),
+    ("trailing whitespace ignored", |t, o| line_matches(t, o, |l| plain(l).trim_end().to_string())),
+    ("indentation ignored", |t, o| line_matches(t, o, |l| plain(l).trim().to_string())),
+    ("whitespace collapsed", |t, o| char_matches(t, o, true)),
+];
+
+/// The leading whitespace of the first line that has text.
+fn indent_of(text: &str) -> &str {
+    let line = text.split('\n').find(|l| !l.trim().is_empty()).unwrap_or("");
+    &line[..line.len() - line.trim_start().len()]
+}
+
+/// `new` fitted to the text it replaces: re-indented when the model's indentation differed, and with CRLF line breaks
+/// when the replaced text has them.
+fn fitted(new: &str, old: &str, found: &str) -> String {
+    let (said, real) = (indent_of(old), indent_of(found));
+    let mut out = new.replace("\r\n", "\n");
+    if said != real && out.split('\n').filter(|l| !l.trim().is_empty()).all(|l| l.starts_with(said)) {
+        out = out.split('\n').map(|l| if l.trim().is_empty() { l.to_string() } else { format!("{real}{}", &l[said.len()..]) }).collect::<Vec<_>>().join("\n");
+    }
+    if found.contains("\r\n") {
+        out = out.replace('\n', "\r\n");
+    }
+    out
+}
+
+/// Applies the replacements in order; each old text must occur exactly once unless `all` is set. When the exact text is
+/// missing, a looser comparison may still find it in one place; the notes say which did.
+pub fn apply_edits(text: &str, edits: &[Change]) -> Result<(String, Vec<String>), String> {
     let mut out = text.to_string();
+    let mut notes = Vec::new();
     for (n, c) in edits.iter().enumerate() {
         let which = if edits.len() > 1 { format!("Edit {}: ", n + 1) } else { String::new() };
         if c.old.is_empty() {
@@ -243,13 +397,31 @@ pub fn apply_edits(text: &str, edits: &[Change]) -> Result<String, String> {
         }
         match out.matches(c.old.as_str()).count() {
             0 => {
-                let hint = if out.replace("\r\n", "\n").contains(&c.old.replace("\r\n", "\n")) || out.contains(c.old.trim()) {
-                    " It almost matches: check whitespace and line endings.".to_string()
-                } else if let Some(near) = closest(&out, &c.old) {
+                let mut loose = None;
+                for (how, find) in LOOSE {
+                    match find(&out, &c.old).as_slice() {
+                        [] => continue,
+                        [one] => {
+                            loose = Some((*how, *one));
+                            break;
+                        }
+                        many => return Err(format!("{which}old_text was not found exactly, and with {how} it matches {} places; copy it exactly from the file, with enough lines to be unique.", many.len())),
+                    }
+                }
+                if let Some((how, (a, b))) = loose {
+                    let new = fitted(&c.new, &c.old, &out[a..b]);
+                    out.replace_range(a..b, &new);
+                    notes.push(format!("{which}old_text matched only with {how}."));
+                    continue;
+                }
+                let mut hint = if let Some(near) = closest(&out, &c.old) {
                     format!(" The closest text in the file is:\n{near}\nCopy old_text exactly from it (without the line numbers).")
                 } else {
                     " Read the file again and copy the text exactly.".to_string()
                 };
+                if !c.new.trim().is_empty() && out.contains(c.new.as_str()) {
+                    hint.push_str(" new_text is already in the file: maybe this change was already made.");
+                }
                 return Err(format!("{which}old_text was not found.{hint}"));
             }
             _ if c.all => out = out.replace(c.old.as_str(), &c.new),
@@ -261,7 +433,83 @@ pub fn apply_edits(text: &str, edits: &[Change]) -> Result<String, String> {
             }
         }
     }
-    Ok(out)
+    Ok((out, notes))
+}
+
+/// Lines of context around each change in an edit's diff, and the most diff lines shown.
+const DIFF_CONTEXT: usize = 3;
+const DIFF_LINES: usize = 120;
+
+/// A compact unified diff of `before` and `after`, with `DIFF_CONTEXT` lines around each change.
+pub fn diff(before: &str, after: &str) -> String {
+    // Lines keep their breaks, so a change to a line ending or the final newline still shows.
+    let a: Vec<&str> = before.split_inclusive('\n').collect();
+    let b: Vec<&str> = after.split_inclusive('\n').collect();
+    let head = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let tail = a[head..].iter().rev().zip(b[head..].iter().rev()).take_while(|(x, y)| x == y).count();
+    let (am, bm) = (&a[head..a.len() - tail], &b[head..b.len() - tail]);
+    // Each line: ' ', '-' or '+', with its line numbers in before and after.
+    let mut ops: Vec<(char, usize, usize)> = (0..head).map(|i| (' ', i, i)).collect();
+    if am.len() * bm.len() <= 4_000_000 {
+        // Longest common subsequence of the changed middle, so separate changes show separately.
+        let (n, m) = (am.len(), bm.len());
+        let mut len = vec![0u32; (n + 1) * (m + 1)];
+        for i in (0..n).rev() {
+            for j in (0..m).rev() {
+                len[i * (m + 1) + j] = if am[i] == bm[j] { len[(i + 1) * (m + 1) + j + 1] + 1 } else { len[(i + 1) * (m + 1) + j].max(len[i * (m + 1) + j + 1]) };
+            }
+        }
+        let (mut i, mut j) = (0, 0);
+        while i < n || j < m {
+            if i < n && j < m && am[i] == bm[j] {
+                ops.push((' ', head + i, head + j));
+                i += 1;
+                j += 1;
+            } else if i < n && (j == m || len[(i + 1) * (m + 1) + j] >= len[i * (m + 1) + j + 1]) {
+                ops.push(('-', head + i, head + j));
+                i += 1;
+            } else {
+                ops.push(('+', head + i, head + j));
+                j += 1;
+            }
+        }
+    } else {
+        ops.extend((0..am.len()).map(|i| ('-', head + i, head)));
+        ops.extend((0..bm.len()).map(|j| ('+', head + am.len(), head + j)));
+    }
+    ops.extend((0..tail).map(|k| (' ', a.len() - tail + k, b.len() - tail + k)));
+    // Hunks: runs of changes, joined when their context would touch.
+    let changed: Vec<usize> = ops.iter().enumerate().filter(|(_, o)| o.0 != ' ').map(|(i, _)| i).collect();
+    let mut hunks: Vec<(usize, usize)> = Vec::new();
+    for &i in &changed {
+        let (from, to) = (i.saturating_sub(DIFF_CONTEXT), (i + DIFF_CONTEXT + 1).min(ops.len()));
+        match hunks.last_mut() {
+            Some(h) if from <= h.1 => h.1 = to,
+            _ => hunks.push((from, to)),
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (from, to) in hunks {
+        let part = &ops[from..to];
+        let olds = part.iter().filter(|o| o.0 != '+').count();
+        let news = part.iter().filter(|o| o.0 != '-').count();
+        // An empty side starts at line 0, as in a unified diff.
+        let (old_start, new_start) = (part[0].1 + usize::from(olds > 0), part[0].2 + usize::from(news > 0));
+        out.push(format!("@@ -{old_start},{olds} +{new_start},{news} @@"));
+        for &(k, i, j) in part {
+            let line = if k == '+' { b[j] } else { a[i] };
+            out.push(format!("{k}{}", line.trim_end_matches('\n').trim_end_matches('\r')));
+            if !line.ends_with('\n') {
+                out.push("\\ No newline at end of file".to_string());
+            }
+        }
+    }
+    if out.len() > DIFF_LINES {
+        let more = out.len() - DIFF_LINES;
+        out.truncate(DIFF_LINES);
+        out.push(format!("[{more} more diff lines; read the file to see the rest.]"));
+    }
+    out.join("\n")
 }
 
 impl Tool for Edit {
@@ -269,7 +517,7 @@ impl Tool for Edit {
         "edit"
     }
     fn description(&self) -> &str {
-        "Change a file you have read by replacing exact text. old_text must match the file exactly (whitespace included) and occur once (or set replace_all to change every occurrence, e.g. to rename). Several changes to one file go in edits, applied in order."
+        "Change a file you have read by replacing exact text; the result shows the diff. old_text should match the file exactly and occur once (a near miss in quotes, dashes or whitespace is still found if it fits one place only) (or set replace_all to change every occurrence, e.g. to rename). Several changes to one file go in edits, applied in order."
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
@@ -308,9 +556,12 @@ impl Tool for Edit {
         if !path.exists() {
             return ToolOutput::err(format!("{given} doesn't exist; use write to create it."));
         }
-        if let Err(e) = self.seen.check(&path, given) {
-            return ToolOutput::err(e);
-        }
+        // Changed since read (a formatter, a command): the edit still goes ahead when its old text matches in the file
+        // as it is now, since only that region has to be as the model saw it.
+        let stale = match self.seen.check(&path, given) {
+            Err(e) => return ToolOutput::err(e),
+            Ok(stale) => stale,
+        };
         // Written back in the file's own encoding: a UTF-16 file stays UTF-16, a byte order mark stays.
         let bytes = match std::fs::read(&path) {
             Ok(b) => b,
@@ -326,21 +577,31 @@ impl Tool for Edit {
                 "{given} isn't UTF-8 or UTF-16, so editing it here would damage it: convert it first, or change it with a command."
             ));
         }
-        let changed = match apply_edits(&text, &edits) {
+        let (changed, mut notes) = match apply_edits(&text, &edits) {
             Ok(t) => t,
+            Err(e) if stale => return ToolOutput::err(format!("{given} changed on disk since you read it, and the edit no longer fits it: {e} Read it again first.")),
             Err(e) => return ToolOutput::err(e),
         };
+        if stale {
+            notes.insert(0, format!("{given} had changed on disk since you read it; old_text still matched, so the edit was made."));
+        }
         if let Err(e) = write_atomic(&path, &blablador_models::text::encode(&changed, encoding)) {
             return ToolOutput::err(format!("{given}: {e}"));
         }
-        self.seen.record(&path);
+        // After a stale edit the model has seen only its own region, so the file stays unseen for a whole-file write.
+        if !stale {
+            self.seen.record(&path);
+        }
         let delta = changed.lines().count() as i64 - text.lines().count() as i64;
-        ToolOutput::ok(format!(
-            "Edited {given}: {} change{}, {}{delta} lines.",
-            edits.len(),
-            if edits.len() == 1 { "" } else { "s" },
-            if delta >= 0 { "+" } else { "" }
-        ))
+        let mut said = format!("Edited {given}: {} change{}, {}{delta} lines.", edits.len(), if edits.len() == 1 { "" } else { "s" }, if delta >= 0 { "+" } else { "" });
+        for note in notes {
+            said.push_str(&format!("\n{note}"));
+        }
+        let shown = diff(&text, &changed);
+        if !shown.is_empty() {
+            said.push_str(&format!("\n{shown}"));
+        }
+        ToolOutput::ok(said)
     }
 }
 
@@ -707,13 +968,109 @@ mod tests {
     #[test]
     fn edits_need_unique_exact_text() {
         let c = |o: &str, n: &str| Change { old: o.into(), new: n.into(), all: false };
-        assert_eq!(apply_edits("a b a", &[c("b", "c")]).unwrap(), "a c a");
+        let ok = |t: &str, e: &[Change]| apply_edits(t, e).map(|r| r.0);
+        assert_eq!(ok("a b a", &[c("b", "c")]).unwrap(), "a c a");
         assert!(apply_edits("a b a", &[c("a", "x")]).unwrap_err().contains("2 times"));
-        assert_eq!(apply_edits("a b a", &[Change { all: true, ..c("a", "x") }]).unwrap(), "x b x");
+        assert_eq!(ok("a b a", &[Change { all: true, ..c("a", "x") }]).unwrap(), "x b x");
         assert!(apply_edits("a b", &[c("z", "x")]).unwrap_err().contains("not found"));
-        assert_eq!(apply_edits("one two", &[c("one", "1"), c("two", "2")]).unwrap(), "1 2");
+        assert_eq!(ok("one two", &[c("one", "1"), c("two", "2")]).unwrap(), "1 2");
         let near = apply_edits("fn main() {\n    let total = count(items);\n}\n", &[c("let total = count(item_list);", "x")]).unwrap_err();
         assert!(near.contains("     2\t    let total = count(items);"), "{near}");
+    }
+
+    #[test]
+    fn near_misses_match_one_place_and_say_how() {
+        let c = |o: &str, n: &str| Change { old: o.into(), new: n.into(), all: false };
+        let one = |t: &str, o: &str, n: &str| apply_edits(t, &[c(o, n)]);
+        // Typographic quotes and dashes in old_text.
+        let (t, notes) = one("say(\"it's 1-2\");\n", "say(\u{201C}it\u{2019}s 1\u{2013}2\u{201D});", "say(\"x\");").unwrap();
+        assert_eq!(t, "say(\"x\");\n");
+        assert!(notes[0].contains("typographic"), "{notes:?}");
+        // Trailing whitespace in the file.
+        let (t, notes) = one("a = 1;   \nb = 2;\n", "a = 1;\nb = 2;\n", "a = 3;\nb = 4;\n").unwrap();
+        assert_eq!(t, "a = 3;\nb = 4;\n");
+        assert!(notes[0].contains("trailing whitespace"), "{notes:?}");
+        // Wrong indentation: the new text takes the file's.
+        let (t, notes) = one("fn f() {\n        if x {\n            y();\n        }\n}\n", "    if x {\n        y();\n    }", "    if x {\n        z();\n    }").unwrap();
+        assert_eq!(t, "fn f() {\n        if x {\n            z();\n        }\n}\n");
+        assert!(notes[0].contains("indentation"), "{notes:?}");
+        // Whitespace inside a line.
+        let (t, notes) = one("let  total =   a + b;\n", "let total = a + b;", "let total = a - b;").unwrap();
+        assert_eq!(t, "let total = a - b;\n");
+        assert!(notes[0].contains("collapsed"), "{notes:?}");
+        // CRLF file, LF old_text: the line breaks stay CRLF.
+        let (t, _) = one("a\r\nb\r\nc\r\n", "a\nb\n", "x\ny\n").unwrap();
+        assert_eq!(t, "x\r\ny\r\nc\r\n");
+        // CRLF file, old_text without a final break: the break after it stays CRLF.
+        assert_eq!(one("a\r\nb\r\nc\r\n", "a\nb", "x\ny").unwrap().0, "x\r\ny\r\nc\r\n");
+        assert_eq!(one("a = 1;\r\nb = 2;\r\n", "a = 1;   ", "a = 2;").unwrap().0, "a = 2;\r\nb = 2;\r\n");
+        // Collapsed match keeps the file's indentation for every new line.
+        assert_eq!(one("    x  = 1\n", "    x = 1", "    y = 2\n    z = 3").unwrap().0, "    y = 2\n    z = 3\n");
+        // Collapsed match takes the line break old_text ended with, so it is not doubled.
+        assert_eq!(one("let  total = a + b;\nlet y = 2;\n", "let total = a + b;\n", "let total = a - b;\n").unwrap().0, "let total = a - b;\nlet y = 2;\n");
+        assert_eq!(one("let  x = 1;   \nz\n", "let x = 1;  \n", "let x = 2;\n").unwrap().0, "let x = 2;\nz\n");
+        assert_eq!(one("let  x = 1;\r\nz\r\n", "let x = 1;\n", "let x = 2;\n").unwrap().0, "let x = 2;\r\nz\r\n");
+        // Ambiguous after loosening: refused.
+        let e = one("\tx = 1;\n  x = 1;\n", "    x = 1;\n", "y\n").unwrap_err();
+        assert!(e.contains("2 places"), "{e}");
+        // Already applied.
+        let e = one("let total = sum(items);\n", "let total = count(items);", "let total = sum(items);").unwrap_err();
+        assert!(e.contains("already in the file"), "{e}");
+    }
+
+    #[test]
+    fn an_edit_shows_its_diff() {
+        let before = (1..=20).map(|i| format!("line {i}")).collect::<Vec<_>>().join("\n") + "\n";
+        let after = before.replace("line 5\n", "line five\n").replace("line 15\n", "");
+        let d = diff(&before, &after);
+        assert_eq!(d, "@@ -2,7 +2,7 @@\n line 2\n line 3\n line 4\n-line 5\n+line five\n line 6\n line 7\n line 8\n@@ -12,7 +12,6 @@\n line 12\n line 13\n line 14\n-line 15\n line 16\n line 17\n line 18");
+        let dir = temp();
+        std::fs::write(dir.join("f.txt"), &before).unwrap();
+        let cancel = AtomicBool::new(false);
+        let ctx = ToolCtx { cwd: &dir, cancel: &cancel };
+        let tools = CoreTools::new().tools();
+        tools[0].run(&json!({"path": "f.txt"}), &ctx);
+        let out = tools[2].run(&json!({"path": "f.txt", "old_text": "line 5\n", "new_text": "line five\n"}), &ctx);
+        assert!(out.content.contains("-line 5\n+line five"), "{}", out.content);
+        // Emptying a file: the new side starts at line 0.
+        assert_eq!(diff("a\nb\n", ""), "@@ -1,2 +0,0 @@\n-a\n-b");
+        assert_eq!(diff("", "a\n"), "@@ -0,0 +1,1 @@\n+a");
+        // Only the final newline or the line endings change: the diff still shows it.
+        assert_eq!(diff("a", "a\n"), "@@ -1,1 +1,1 @@\n-a\n\\ No newline at end of file\n+a");
+        assert!(!diff("a\nb", "a\r\nb\r\n").is_empty());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn an_edit_after_a_formatter_needs_no_reread() {
+        let dir = temp();
+        let cancel = AtomicBool::new(false);
+        let ctx = ToolCtx { cwd: &dir, cancel: &cancel };
+        let tools = CoreTools::new().tools();
+        let (read, write, edit) = (&tools[0], &tools[1], &tools[2]);
+        let f = dir.join("f.rs");
+        std::fs::write(&f, "fn a() {}\nfn b() {}\n").unwrap();
+        read.run(&json!({"path": "f.rs"}), &ctx);
+        // Rewritten with the same content (a formatter with nothing to do): a later mtime, no change.
+        std::thread::sleep(Duration::from_millis(20));
+        std::fs::write(&f, "fn a() {}\nfn b() {}\n").unwrap();
+        let out = edit.run(&json!({"path": "f.rs", "old_text": "fn a() {}", "new_text": "fn a() { 1 }"}), &ctx);
+        assert!(!out.is_error && !out.content.contains("changed on disk"), "{}", out.content);
+        // Changed elsewhere: old_text still matches, so the edit goes ahead and says so.
+        std::fs::write(&f, "// formatted\nfn a() { 1 }\nfn b() {}\n").unwrap();
+        let out = edit.run(&json!({"path": "f.rs", "old_text": "fn b() {}", "new_text": "fn b() { 2 }"}), &ctx);
+        assert!(!out.is_error && out.content.contains("had changed on disk"), "{}", out.content);
+        assert_eq!(std::fs::read_to_string(&f).unwrap(), "// formatted\nfn a() { 1 }\nfn b() { 2 }\n");
+        // That edit didn't show the rest of the file, so a whole-file write still needs a read; edits still work.
+        assert!(write.run(&json!({"path": "f.rs", "content": "fn a() { 1 }\nfn b() { 2 }\n"}), &ctx).is_error);
+        assert!(!edit.run(&json!({"path": "f.rs", "old_text": "fn a() { 1 }", "new_text": "fn a() { 3 }"}), &ctx).is_error);
+        // The region itself changed: refused.
+        std::fs::write(&f, "fn c() {}\n").unwrap();
+        let out = edit.run(&json!({"path": "f.rs", "old_text": "fn b() { 2 }", "new_text": "x"}), &ctx);
+        assert!(out.is_error && out.content.contains("changed on disk"), "{}", out.content);
+        // A whole-file write still needs a fresh read.
+        assert!(write.run(&json!({"path": "f.rs", "content": "y"}), &ctx).is_error);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

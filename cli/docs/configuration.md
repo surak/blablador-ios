@@ -125,8 +125,8 @@ works too.
 
 Other safeguards:
 
-- **Read before change:** files have to be read before they are changed, and the change is refused if the file
-  changed on disk since. Writes go through a temporary file and a rename, so a file is never half-written.
+- **Read before change:** files have to be read before they are changed. If the content changed on disk since, a
+  whole-file write is refused, and an edit goes ahead only when its old text still matches. Writes go through a temporary file and a rename, so a file is never half-written.
 - **`/undo`:** puts back the files the last turn changed (the checkpoints plugin).
 - **Secrets:** the API key and the Telegram bot tokens never reach commands, hooks or plugins (they are removed
   from their environment) and the key is never sent over plain http except to this computer. Reading a file that
