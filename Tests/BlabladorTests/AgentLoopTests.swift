@@ -111,19 +111,30 @@ final class AgentLoopTests: XCTestCase {
 final class SamplingTests: XCTestCase {
     override func tearDown() { MockServer.stop() }
 
+    /// The same cases as Rust `recommended_sampling_by_family` in shared/src/lib.rs.
     func testRecommendedSamplingPerFamily() async throws {
-        XCTAssertEqual(BlabladorAPI.sampling(for: "Qwen3-Coder-30B"), .init(temperature: 0.7, topP: 0.8, topK: 20))
-        XCTAssertEqual(BlabladorAPI.sampling(for: "Qwen3-235B-Thinking"), .init(temperature: 0.6, topP: 0.95, topK: 20))
-        XCTAssertEqual(BlabladorAPI.sampling(for: "Kimi-K2"), .init(temperature: 0.6))
-        XCTAssertEqual(BlabladorAPI.sampling(for: "MiniMax-M2")?.topK, 40)
-        XCTAssertEqual(BlabladorAPI.sampling(for: "openai/gpt-oss-120b")?.temperature, 1.0)
-        XCTAssertNil(BlabladorAPI.sampling(for: "some-other-model"))
+        let s = BlabladorAPI.sampling(for:thinking:)
+        XCTAssertEqual(s("Qwen/Qwen3-32B", true), .init(temperature: 0.6, topP: 0.95))
+        XCTAssertEqual(s("qwen3-coder", false), .init(temperature: 0.7, topP: 0.8))
+        XCTAssertEqual(s("Qwen4-35B-A3B", true), .init(temperature: 1.0, topP: 0.95))
+        XCTAssertEqual(s("Qwen4-35B-A3B", false), .init(temperature: 0.7, topP: 0.8))
+        XCTAssertNil(s("qwen3.8-flash-next", true), "a later Qwen3.x is not the Qwen3 card")
+        XCTAssertEqual(s("deepseek-v4.1-flash-at-hzdr", true), .init(temperature: 1.0, topP: 0.95))
+        XCTAssertEqual(s("alias-deepseek-v41-flash-booster", true), .init(temperature: 1.0, topP: 0.95))
+        XCTAssertEqual(s("openai/gpt-oss-120b", true), .init(temperature: 1.0, topP: 1.0))
+        XCTAssertEqual(s("Kimi-K2-Instruct", true), .init(temperature: 0.6))
+        XCTAssertNil(s("alias-kimi-k31-pro", true))
+        XCTAssertNil(s("alias-glm-5.3-flash", true))
+        XCTAssertNil(s("MiniMax-M2", true))
+        XCTAssertNil(s("alias-fast", true))
+        XCTAssertNil(s("alias-qwen3-4b-embeddings", true), "not a chat model")
         MockServer.start { _, _ in .init(headers: ["Content-Type": "text/event-stream"], body: Data("data: [DONE]\n\n".utf8)) }
-        for try await _ in BlabladorAPI(apiKey: "test").streamChat(model: "deepseek-r1", messages: []) {}
+        for try await _ in BlabladorAPI(apiKey: "test").streamChat(model: "qwen3-32b", messages: [], effort: .off) {}
         for try await _ in BlabladorAPI(apiKey: "test").streamChat(model: "other", messages: []) {}
         let bodies = MockServer.requests.map { $0.body.json }.filter { $0["stream"] as? Bool == true }
-        XCTAssertEqual(bodies.first?["temperature"] as? Double, 0.6)
-        XCTAssertEqual(bodies.first?["top_p"] as? Double, 0.95)
+        XCTAssertEqual(bodies.first?["temperature"] as? Double, 0.7, "effort off samples as non-thinking")
+        XCTAssertEqual(bodies.first?["top_p"] as? Double, 0.8)
+        XCTAssertNil(bodies.first?["top_k"])
         XCTAssertNil(bodies.last?["temperature"])
     }
 }
