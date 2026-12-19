@@ -22,7 +22,8 @@ pub struct Message {
     pub tool_calls: Vec<ToolCall>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tool_call_id: Option<String>,
-    /// The model's thinking: kept in the log, never sent back.
+    /// The model's thinking: kept in the log, and sent back with its message so a thinking model keeps its plan
+    /// between tool calls.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub reasoning: String,
     /// Pictures that go with it, as data URLs: the model itself sees them, in this turn and every later one.

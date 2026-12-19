@@ -23,6 +23,8 @@ pub struct OpenAi {
     no_effort: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Models that refused a request with pictures and took it without: they get notes in place of pictures.
     blind: std::sync::Mutex<std::collections::HashSet<String>>,
+    /// Models whose server refused a request carrying earlier reasoning and took it without: it is left out for them.
+    no_reasoning: std::sync::Mutex<std::collections::HashSet<String>>,
     /// The endpoint's model list and when it was read, kept a minute: the context window and the real model behind an
     /// alias both come from it, and both are asked for at the start and at every /model.
     listing: std::sync::Mutex<Option<(std::time::Instant, Value)>>,
@@ -54,7 +56,7 @@ impl OpenAi {
             return Err(format!("{endpoint} is not an http(s) address"));
         }
         let agent = crate::http::agent(Duration::from_secs(20), Some(SILENCE));
-        Ok(OpenAi { endpoint, key, agent, no_effort: Default::default(), blind: Default::default(), listing: Default::default(), sampling: Value::Null })
+        Ok(OpenAi { endpoint, key, agent, no_effort: Default::default(), blind: Default::default(), no_reasoning: Default::default(), listing: Default::default(), sampling: Value::Null })
     }
 
     /// The same, with the user's `sampling` setting in place of the recommended one.
@@ -125,15 +127,18 @@ impl OpenAi {
 /// The OpenAI wire form of the history.
 #[cfg(test)]
 pub fn wire_messages(system: &str, messages: &[Message]) -> Vec<Value> {
-    wire(system, messages, true)
+    wire(system, messages, true, true)
 }
 
 /// Says where a picture was, for a model that can't see: what it would have been shown.
 const UNSEEN: &str = "[A picture was here, but this model can't see pictures: use look_at_image to ask about it.]";
 
 /// The messages as the endpoint takes them. With `see`, pictures go as image parts; a tool's go in a user message
-/// right after the tool results, since a tool message carries only text. Without, each becomes a note.
-fn wire(system: &str, messages: &[Message], see: bool) -> Vec<Value> {
+/// right after the tool results, since a tool message carries only text. Without, each becomes a note. With `think`,
+/// an assistant message carries its reasoning back: thinking models (DeepSeek, Kimi, GLM, Qwen, gpt-oss) lose their plan
+/// between tool calls without it, and DeepSeek and Kimi refuse a tool-call turn that lacks it. It goes as
+/// `reasoning_content`, which most servers read, and as `reasoning`, which vLLM and Ollama read.
+fn wire(system: &str, messages: &[Message], see: bool, think: bool) -> Vec<Value> {
     let mut out = Vec::with_capacity(messages.len() + 1);
     if !system.is_empty() {
         out.push(json!({"role": "system", "content": system}));
@@ -174,6 +179,10 @@ fn wire(system: &str, messages: &[Message], see: bool) -> Vec<Value> {
                         .iter()
                         .map(|c| json!({"id": c.id, "type": "function", "function": {"name": c.name, "arguments": if c.arguments.is_empty() { "{}" } else { &c.arguments }}}))
                         .collect();
+                }
+                if think && !m.reasoning.is_empty() {
+                    v["reasoning_content"] = Value::from(m.reasoning.clone());
+                    v["reasoning"] = Value::from(m.reasoning.clone());
                 }
                 out.push(v);
             }
@@ -283,9 +292,10 @@ impl Provider for OpenAi {
     fn stream(&self, request: &Request, on: &mut dyn FnMut(Delta), cancel: &AtomicBool) -> Result<Reply, String> {
         let pictures = request.messages.iter().any(|m| !m.images.is_empty());
         let see = !self.blind.lock().unwrap().contains(request.model);
+        let think = !self.no_reasoning.lock().unwrap().contains(request.model);
         let mut body = json!({
             "model": request.model,
-            "messages": wire(request.system, request.messages, see),
+            "messages": wire(request.system, request.messages, see, think),
             "stream": true,
             "stream_options": {"include_usage": true},
         });
@@ -306,7 +316,7 @@ impl Provider for OpenAi {
         let mut unseen = None;
         let first = match self.post("chat/completions", &body) {
             Err(e) if pictures && see && (e.starts_with("HTTP 400") || e.starts_with("HTTP 422")) => {
-                let blind_messages = Value::from(wire(request.system, request.messages, false));
+                let blind_messages = Value::from(wire(request.system, request.messages, false, think));
                 let seeing = std::mem::replace(&mut body["messages"], blind_messages.clone());
                 let again = self.post("chat/completions", &body);
                 if again.is_ok() {
@@ -318,6 +328,26 @@ impl Provider for OpenAi {
                     unseen = Some(blind_messages);
                 }
                 again
+            }
+            other => other,
+        };
+        // A server that doesn't take reasoning back answers 400: ask again without it, and remember.
+        let thought = think && request.messages.iter().any(|m| m.role == "assistant" && !m.reasoning.is_empty());
+        let first = match first {
+            Err(e) if thought && (e.starts_with("HTTP 400") || e.starts_with("HTTP 422")) => {
+                let plain = |see| Value::from(wire(request.system, request.messages, see, false));
+                let thinking = std::mem::replace(&mut body["messages"], plain(see));
+                match self.post("chat/completions", &body) {
+                    Ok(r) => {
+                        self.no_reasoning.lock().unwrap().insert(request.model.to_string());
+                        Ok(r)
+                    }
+                    // Not the reasoning, then: the field retries below go with it as before.
+                    Err(e) => {
+                        body["messages"] = thinking;
+                        Err(e)
+                    }
+                }
             }
             other => other,
         };
@@ -454,14 +484,14 @@ mod tests {
         let mut asked = Message::user("and this?");
         asked.images = vec!["data:image/jpeg;base64,BBBB".into()];
         let messages = vec![called, seen, Message::tool("2", "text"), asked];
-        let w = wire("", &messages, true);
+        let w = wire("", &messages, true, true);
         let roles: Vec<&str> = w.iter().map(|m| m["role"].as_str().unwrap()).collect();
         // Nothing comes between the tool results; the picture follows them.
         assert_eq!(roles, ["assistant", "tool", "tool", "user", "user"]);
         assert_eq!(w[3]["content"][1]["image_url"]["url"], "data:image/png;base64,AAAA");
         assert_eq!(w[4]["content"][0]["text"], "and this?");
         assert_eq!(w[4]["content"][1]["image_url"]["url"], "data:image/jpeg;base64,BBBB");
-        let blind = wire("", &messages, false);
+        let blind = wire("", &messages, false, true);
         assert_eq!(blind.len(), 4);
         assert!(blind[1]["content"].as_str().unwrap().contains("look_at_image"));
         assert!(blind[3]["content"].as_str().unwrap().starts_with("and this?"));
@@ -515,7 +545,11 @@ mod tests {
         assert_eq!(wire[0], json!({"role": "system", "content": "sys"}));
         assert_eq!(wire[2]["content"], Value::Null);
         assert_eq!(wire[2]["tool_calls"][0]["function"]["arguments"], "{}");
-        assert!(wire[2].get("reasoning").is_none());
+        // The reasoning goes back in both fields servers read.
+        assert_eq!(wire[2]["reasoning_content"], "secret");
+        assert_eq!(wire[2]["reasoning"], "secret");
+        assert!(super::wire("sys", &messages, true, false)[2].get("reasoning_content").is_none());
+        assert!(wire[1].get("reasoning_content").is_none());
         assert_eq!(wire[3], json!({"role": "tool", "tool_call_id": "1", "content": "file"}));
     }
 
@@ -604,5 +638,62 @@ mod tests {
         let answer = provider.stream(&request, &mut |_| {}, &AtomicBool::new(false));
         assert!(answer.is_ok(), "{:?}", answer.err());
         assert!(provider.blind.lock().unwrap().contains("m"));
+    }
+
+    /// A fake endpoint that refuses any request whose body `refuses` and answers the rest with "hi"; also returns
+    /// every body it was sent.
+    pub fn serve(refuses: fn(&str) -> bool) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = format!("http://{}", listener.local_addr().unwrap());
+        let bodies: std::sync::Arc<std::sync::Mutex<Vec<String>>> = Default::default();
+        let kept = bodies.clone();
+        std::thread::spawn(move || {
+            use std::io::{Read, Write};
+            for socket in listener.incoming() {
+                let mut socket = socket.unwrap();
+                let mut got = Vec::new();
+                let mut buf = [0u8; 65536];
+                loop {
+                    let n = socket.read(&mut buf).unwrap_or(0);
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got).to_string();
+                    let Some(end) = text.find("\r\n\r\n") else { if n == 0 { break } else { continue } };
+                    let length = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    if got.len() >= end + 4 + length || n == 0 {
+                        break;
+                    }
+                }
+                let text = String::from_utf8_lossy(&got).to_string();
+                kept.lock().unwrap().push(text.clone());
+                if refuses(&text) {
+                    let _ = socket.write_all(b"HTTP/1.1 400 Bad Request\r\ncontent-length: 2\r\nconnection: close\r\n\r\nno");
+                } else {
+                    let _ = socket.write_all(b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nconnection: close\r\n\r\ndata: {\"choices\":[{\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n");
+                }
+            }
+        });
+        (address, bodies)
+    }
+
+    #[test]
+    fn reasoning_goes_back_until_the_server_refuses_it() {
+        let mut thought = Message::assistant_text("");
+        thought.reasoning = "plan: read a then b".into();
+        thought.tool_calls = vec![ToolCall { id: "1".into(), name: "read".into(), arguments: "{}".into() }];
+        let messages = vec![Message::user("go"), thought, Message::tool("1", "a")];
+        let request = Request { model: "m", system: "", messages: &messages, tools: &[], effort: None };
+
+        let (address, bodies) = serve(|_| false);
+        let provider = OpenAi::new(&address, "k".into(), false).unwrap();
+        assert!(provider.stream(&request, &mut |_| {}, &AtomicBool::new(false)).is_ok());
+        assert!(bodies.lock().unwrap()[0].contains("plan: read a then b"));
+
+        // A server that rejects the field: answered without it, and not offered it again.
+        let (address, bodies) = serve(|body| body.contains("reasoning_content"));
+        let provider = OpenAi::new(&address, "k".into(), false).unwrap();
+        assert!(provider.stream(&request, &mut |_| {}, &AtomicBool::new(false)).is_ok());
+        assert!(provider.stream(&request, &mut |_| {}, &AtomicBool::new(false)).is_ok());
+        assert_eq!(bodies.lock().unwrap().len(), 3);
+        assert!(!bodies.lock().unwrap()[2].contains("plan: read a then b"));
     }
 }
