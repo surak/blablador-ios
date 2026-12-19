@@ -2032,7 +2032,7 @@ final class ChatStore: ObservableObject {
                 // Cut off: a half-written tool call must not run. Keep what was written and ask for the rest.
                 cutOff += 1
                 messages.append(["role": "assistant", "content": text.isEmpty ? NSNull() : text])
-                messages.append(["role": "user", "content": calls.isEmpty ? Self.cutOffNote : Self.cutOffCallNote])
+                messages.append(["role": "user", "content": Self.cutOffNote])
                 if !calls.isEmpty { updateMessage(replyID) { $0.content = prefix } }
                 continue
             }
@@ -2114,10 +2114,10 @@ final class ChatStore: ObservableObject {
         }
     }
 
+    /// Same wording and limits as Android's ReplyEnd.
     static let maxCutOffRetries = 2
-    static let cutOffNote = "Your reply was cut off at the length limit. Continue exactly where it stopped, in shorter pieces."
-    static let cutOffCallNote = "Your reply was cut off at the length limit, so its tool call was incomplete and was not run. Make the call again with less in it, for example write a big file in several smaller edits."
-    static let emptyReplyNote = "Your reply was empty. Continue with the task: call a tool, or give your answer."
+    static let cutOffNote = "Your reply was cut off because it was too long, and any tool call in it was not run. Continue exactly where you stopped. If you were writing a tool call, send it again with shorter arguments or split the work into smaller steps."
+    static let emptyReplyNote = "Your reply was empty. Answer the user now, or call a tool if you need one."
 
     /// Tools whose call can be repeated from the trace without changing anything.
     static func canRerun(_ tool: String) -> Bool {

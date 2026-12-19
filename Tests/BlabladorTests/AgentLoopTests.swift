@@ -84,7 +84,7 @@ final class AgentLoopTests: XCTestCase {
         try await waitUntilIdle()
         let messages = try XCTUnwrap(bodies().dropFirst().first?["messages"] as? [[String: Any]])
         XCTAssertFalse(messages.contains { $0["role"] as? String == "tool" })
-        XCTAssertEqual(messages.last?["content"] as? String, ChatStore.cutOffCallNote)
+        XCTAssertEqual(messages.last?["content"] as? String, ChatStore.cutOffNote)
         XCTAssertEqual(store.current?.messages.last?.plan.isEmpty, true)
         XCTAssertEqual(store.current?.messages.last?.content, "Done.")
     }
