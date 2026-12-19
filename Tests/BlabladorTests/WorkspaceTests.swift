@@ -22,3 +22,16 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertThrowsError(try AgentTools.run("write_file", ["path": other.appendingPathComponent(".git/hooks/x").path, "content": "x"], in: root, outside: true))
     }
 }
+
+final class AgentPromptTests: XCTestCase {
+    func testPromptAsksToExploreAndVerify() {
+        let prompt = AgentTools.systemPrompt(workspace: URL(fileURLWithPath: "/tmp/project"))
+        XCTAssertFalse(prompt.contains("Read only what the task needs"))
+        XCTAssertFalse(prompt.contains("fails twice"))
+        XCTAssertFalse(prompt.contains("add tests"))
+        XCTAssertTrue(prompt.contains("Explore enough"))
+        XCTAssertTrue(prompt.contains("Verify your work"))
+        XCTAssertTrue(prompt.contains("Never end with a promise"))
+        XCTAssertTrue(prompt.contains("not to read or search files"))
+    }
+}
