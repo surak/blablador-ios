@@ -76,6 +76,24 @@ jobs:
           Start-Sleep 15
           if ($p.HasExited) { Get-ChildItem $env:APPDATA -Recurse -Filter blablador-error.log | Get-Content; throw "the app quit at start (exit $($p.ExitCode))" }
           Stop-Process $p
+      # wgpu panics on any GPU error unless the app handles it; one after sleep ("Not enough memory left") used to
+      # end the app. The probe makes a GPU error on purpose; the app must log it and keep running.
+      - name: A GPU error does not stop the app
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:BLABLADOR_NO_DIALOG = '1'
+          $env:BLABLADOR_RENDERER = 'wgpu'
+          $env:BLABLADOR_GPU_ERROR_PROBE = '1'
+          $env:BLABLADOR_DATA_DIR = "$env:RUNNER_TEMP\gpu-probe"
+          New-Item -ItemType Directory -Force $env:BLABLADOR_DATA_DIR | Out-Null
+          $p = Start-Process target/${{ matrix.target }}/release/blablador.exe -PassThru
+          Start-Sleep 15
+          $log = Get-Content "$env:BLABLADOR_DATA_DIR\blablador-error.log" -Raw -ErrorAction SilentlyContinue
+          Write-Host "error log: [$log]"
+          if ($p.HasExited) { throw "the app stopped after a GPU error (exit $($p.ExitCode))" }
+          Stop-Process $p
+          if ($log -notmatch 'wgpu error \(kept running\)') { throw "the probe's GPU error was not logged" }
       # On the ARM64 runner the window never takes the foreground (window_focused=Some(false)), so SendKeys lands
       # nowhere and this can only be checked where a desktop session is really brought up: the x64 runner. ARM64 keeps
       # the start-up check above.
