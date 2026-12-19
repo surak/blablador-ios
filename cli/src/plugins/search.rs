@@ -47,7 +47,11 @@ fn walk(root: &Path, globs: &[&str]) -> Result<Vec<PathBuf>, String> {
 /// and the model then sees one kind of path everywhere).
 fn shown(path: &Path, cwd: &Path) -> String {
     let text = path.strip_prefix(cwd).unwrap_or(path).display().to_string();
-    if cfg!(windows) { text.replace('\\', "/") } else { text }
+    if cfg!(windows) {
+        text.replace('\\', "/")
+    } else {
+        text
+    }
 }
 
 fn mtime(path: &Path) -> SystemTime {
@@ -153,7 +157,12 @@ impl Tool for Grep {
     fn run(&self, args: &Value, ctx: &ToolCtx) -> ToolOutput {
         let Some(pattern) = args["pattern"].as_str().filter(|p| !p.is_empty()) else { return ToolOutput::err("Give a pattern.") };
         let multiline = args["multiline"].as_bool().unwrap_or(false);
-        let re = match RegexBuilder::new(pattern).case_insensitive(args["ignore_case"].as_bool().unwrap_or(false)).multi_line(true).dot_matches_new_line(multiline).build() {
+        let re = match RegexBuilder::new(pattern)
+            .case_insensitive(args["ignore_case"].as_bool().unwrap_or(false))
+            .multi_line(true)
+            .dot_matches_new_line(multiline)
+            .build()
+        {
             Ok(r) => r,
             Err(e) => {
                 let hint = if pattern.contains(['(', '{', '[']) { " Escape literal brackets with a backslash." } else { "" };

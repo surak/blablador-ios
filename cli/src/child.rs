@@ -10,8 +10,8 @@
 //! task waits for its one answer. That is a difference in how an agent is *used*, not in what an agent is.
 
 use crate::agent_type::AgentType;
-use serde_json::Value;
 use crate::registry::Handle;
+use serde_json::Value;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -146,12 +146,7 @@ pub struct Report {
 
 /// Starts the agent and watches it to the end. `watching` is its entry in the registry, which is told what it is
 /// doing and what it spends as the lines arrive; `each_line` is for anything the caller keeps of its own.
-pub fn run(
-    spec: Spec,
-    watching: &Arc<Mutex<Handle>>,
-    cancel: &AtomicBool,
-    each_line: &(dyn Fn(&serde_json::Value) + Sync),
-) -> Result<Report, String> {
+pub fn run(spec: Spec, watching: &Arc<Mutex<Handle>>, cancel: &AtomicBool, each_line: &(dyn Fn(&serde_json::Value) + Sync)) -> Result<Report, String> {
     run_with(spec, &[], watching, cancel, each_line)
 }
 

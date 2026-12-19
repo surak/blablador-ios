@@ -76,9 +76,7 @@ pub fn open_pr(cwd: &Path) -> Option<Pr> {
 /// there is one, else the first in the list.
 fn parse_prs(json: &str, branch: Option<&str>) -> Option<Pr> {
     let list: Vec<serde_json::Value> = serde_json::from_str(json).ok()?;
-    let to_pr = |v: &serde_json::Value| {
-        Some(Pr { number: v.get("number")?.as_u64()?, url: v.get("url")?.as_str()?.to_string() })
-    };
+    let to_pr = |v: &serde_json::Value| Some(Pr { number: v.get("number")?.as_u64()?, url: v.get("url")?.as_str()?.to_string() });
     let on_branch = branch.and_then(|b| list.iter().find(|v| v.get("headRefName").and_then(|h| h.as_str()) == Some(b)));
     on_branch.and_then(to_pr).or_else(|| list.first().and_then(to_pr))
 }

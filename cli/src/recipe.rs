@@ -204,7 +204,11 @@ impl Recipe {
         // A recipe that keeps work folders keeps them in `BLA_HOME/work/<name>/`, beside bla's own kinds: one named like
         // them would mix its folders with teams, audits or the team ledger.
         if self.work && RESERVED_WORK.contains(&self.name.as_str()) {
-            problems.push(format!("its name {} is the name of bla's own work folders ({}); a recipe with work: true needs another", self.name, RESERVED_WORK.join(", ")));
+            problems.push(format!(
+                "its name {} is the name of bla's own work folders ({}); a recipe with work: true needs another",
+                self.name,
+                RESERVED_WORK.join(", ")
+            ));
         }
         let fixed = self.team.as_ref().is_some_and(|t| !t.units.is_empty());
         if self.brief.trim().is_empty() && self.solo.trim().is_empty() && self.units.is_empty() && self.members.is_empty() && !fixed {
@@ -269,14 +273,19 @@ impl Recipe {
             return fixed_units(team);
         }
         if !self.units.is_empty() {
-            return self.units.iter().cloned().map(|mut u| {
-                u.status = "pending".into();
-                if u.kind.is_empty() {
-                    u.kind = "worker".into();
-                }
-                u.fixed = true;
-                u
-            }).collect();
+            return self
+                .units
+                .iter()
+                .cloned()
+                .map(|mut u| {
+                    u.status = "pending".into();
+                    if u.kind.is_empty() {
+                        u.kind = "worker".into();
+                    }
+                    u.fixed = true;
+                    u
+                })
+                .collect();
         }
         let id = |name: &str| name.trim_start_matches('@').to_lowercase();
         let mut units: Vec<Unit> = self
@@ -367,7 +376,11 @@ impl Recipe {
             Strictness::Between => {
                 let limits = self.team.as_ref().and_then(|t| t.planner.limits());
                 let planner = limits.map(|l| planner_words(&l)).unwrap_or_else(|| "the planner may add others".into());
-                out.push(if units.is_empty() { format!("As a team: between. No fixed units; {planner}.") } else { format!("As a team: between. These units are fixed; {planner}.") });
+                out.push(if units.is_empty() {
+                    format!("As a team: between. No fixed units; {planner}.")
+                } else {
+                    format!("As a team: between. These units are fixed; {planner}.")
+                });
             }
         }
         if !units.is_empty() {
@@ -462,9 +475,8 @@ pub fn reserve(budget: u64) -> u64 {
 /// A team's units as stages worked out from `after`: "together: a, b, c / then: d / last: merge". A race group is one
 /// entry, named; a sub-team says its recipe.
 pub fn stages(units: &[Unit]) -> String {
-    let deps = |u: &Unit| -> Vec<&Unit> {
-        u.after.iter().flat_map(|a| units.iter().filter(move |x| x.id == *a || (!x.race.is_empty() && x.race == *a))).collect()
-    };
+    let deps =
+        |u: &Unit| -> Vec<&Unit> { u.after.iter().flat_map(|a| units.iter().filter(move |x| x.id == *a || (!x.race.is_empty() && x.race == *a))).collect() };
     // Longest path from a unit with nothing to wait for; `last` units are counted among themselves. Bounded, so a
     // loop (refused when loading, but this only shows) cannot hang it.
     let mut level: HashMap<&str, usize> = units.iter().map(|u| (u.id.as_str(), 0)).collect();
@@ -617,10 +629,8 @@ fn team_problems(spec: &Spec) -> Vec<String> {
             match spec.roles.get(&u.role) {
                 None => problems.push(format!("unit {} has the role {}, which team.json does not define", u.id, u.role)),
                 // Both given: they must agree, or one of them would be quietly ignored.
-                Some(r) if !u.kind.is_empty() && !r.kind.is_empty() && u.kind != r.kind => problems.push(format!(
-                    "unit {} is a {} (type {}) but says type {}; give the role or the type, or make them agree",
-                    u.id, u.role, r.kind, u.kind
-                )),
+                Some(r) if !u.kind.is_empty() && !r.kind.is_empty() && u.kind != r.kind => problems
+                    .push(format!("unit {} is a {} (type {}) but says type {}; give the role or the type, or make them agree", u.id, u.role, r.kind, u.kind)),
                 Some(_) => {}
             }
         }
@@ -773,7 +783,11 @@ pub fn split_team(body: &str) -> (String, String) {
                 continue;
             }
         }
-        if in_team { team.push(line) } else { solo.push(line) }
+        if in_team {
+            team.push(line)
+        } else {
+            solo.push(line)
+        }
     }
     (solo.join("\n").trim().to_string(), team.join("\n").trim().to_string())
 }
@@ -810,7 +824,11 @@ pub fn from_files(text: &str, team: Option<&str>, folder_name: &str) -> Option<R
     read_files(text, team, folder_name).map(|r| {
         let recipe = r?;
         let wrong = recipe.problems();
-        if wrong.is_empty() { Ok(recipe) } else { Err(wrong.join("; ")) }
+        if wrong.is_empty() {
+            Ok(recipe)
+        } else {
+            Err(wrong.join("; "))
+        }
     })
 }
 
@@ -847,9 +865,8 @@ fn read_files(text: &str, team: Option<&str>, folder_name: &str) -> Option<Resul
         },
         None => None,
     };
-    let list = |k: &str| -> Vec<String> {
-        h.meta.get(k).map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default()
-    };
+    let list =
+        |k: &str| -> Vec<String> { h.meta.get(k).map(|v| v.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect()).unwrap_or_default() };
     let budget = match h.meta.get("budget") {
         Some(b) => match b.parse::<u64>() {
             Ok(n) => Some(n),
@@ -1052,7 +1069,10 @@ pub fn catalog(own: &std::path::Path, others: &[PathBuf], cwd: &std::path::Path,
         // A record that does not parse still marks it installed: it never makes someone else's skill yours.
         let record = dir.join(".installed.json");
         if root == own && record.exists() {
-            let source = std::fs::read_to_string(&record).ok().and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok()).and_then(|r| r["source"].as_str().map(String::from));
+            let source = std::fs::read_to_string(&record)
+                .ok()
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|r| r["source"].as_str().map(String::from));
             return Origin::Package { name: name.to_string(), dir: dir.to_path_buf(), source };
         }
         match &project {
@@ -1080,7 +1100,10 @@ pub fn catalog(own: &std::path::Path, others: &[PathBuf], cwd: &std::path::Path,
                 let Some(name) = place(&mut out, &built, &short, full.as_deref(), false, own, &file) else { continue };
                 reserved_note(&mut out, &name, full.as_deref(), &built, &file);
                 let (h, body) = header(&text);
-                let description = h.description.filter(|d| !d.is_empty()).unwrap_or_else(|| body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string());
+                let description = h
+                    .description
+                    .filter(|d| !d.is_empty())
+                    .unwrap_or_else(|| body.lines().find(|l| !l.trim().is_empty()).unwrap_or_default().trim().to_string());
                 out.entries.push(Entry { name, description, dir: None, text: text.clone(), recipe: None, built_in: false, full });
             }
             continue;
@@ -1166,7 +1189,8 @@ pub fn catalog(own: &std::path::Path, others: &[PathBuf], cwd: &std::path::Path,
     // back, and the next round sees it gone: one naming it is then refused too. Built-ins are never taken out (a test
     // holds them sound), so the rounds end.
     loop {
-        let bad: Vec<(String, String)> = sub_team_problems(&out.entries).into_iter().filter(|(n, _)| !out.entries.iter().any(|e| e.name == *n && e.built_in)).collect();
+        let bad: Vec<(String, String)> =
+            sub_team_problems(&out.entries).into_iter().filter(|(n, _)| !out.entries.iter().any(|e| e.name == *n && e.built_in)).collect();
         if bad.is_empty() {
             break;
         }
@@ -1263,15 +1287,82 @@ fn sub_team_problems(entries: &[Entry]) -> Vec<(String, String)> {
 
 /// bla's own command names, which a recipe of the user's may not take: `/NAME` would otherwise never reach it.
 pub const RESERVED: &[&str] = &[
-    "agents", "audit", "autocompact", "btw", "calendar", "camera", "careful", "clone", "commands", "compact", "config", "connect",
-    "context", "cron", "decide", "default", "drive", "effort", "exit", "feedback", "files", "folder", "goal", "help",
-    "image", "images", "jobs", "knowledge", "login", "mcp", "memories", "memory", "mode", "model", "models", "new", "paste",
-    "permissions", "photos", "plan", "plugins", "proof", "proteins", "python", "q", "quit", "recipes", "rename", "resume", "room",
-    "safe", "scan", "send", "sessions", "settings", "skills", "speech", "stats", "status", "steer", "swarm", "system", "talk",
-    "tasks", "telegram", "text", "tools", "tree", "undo", "usage", "video", "voice", "voices", "web", "yolo",
+    "agents",
+    "audit",
+    "autocompact",
+    "btw",
+    "calendar",
+    "camera",
+    "careful",
+    "clone",
+    "commands",
+    "compact",
+    "config",
+    "connect",
+    "context",
+    "cron",
+    "decide",
+    "default",
+    "drive",
+    "effort",
+    "exit",
+    "feedback",
+    "files",
+    "folder",
+    "goal",
+    "help",
+    "image",
+    "images",
+    "jobs",
+    "knowledge",
+    "login",
+    "mcp",
+    "memories",
+    "memory",
+    "mode",
+    "model",
+    "models",
+    "new",
+    "paste",
+    "permissions",
+    "photos",
+    "plan",
+    "plugins",
+    "proof",
+    "proteins",
+    "python",
+    "q",
+    "quit",
+    "recipes",
+    "rename",
+    "resume",
+    "room",
+    "safe",
+    "scan",
+    "send",
+    "sessions",
+    "settings",
+    "skills",
+    "speech",
+    "stats",
+    "status",
+    "steer",
+    "swarm",
+    "system",
+    "talk",
+    "tasks",
+    "telegram",
+    "text",
+    "tools",
+    "tree",
+    "undo",
+    "usage",
+    "video",
+    "voice",
+    "voices",
+    "web",
+    "yolo",
 ];
-
-
 
 #[cfg(test)]
 mod tests {
@@ -1375,7 +1466,10 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!((r.plugins.clone(), r.uses.clone(), r.work, r.budget, r.check.as_str()), (vec!["proof".to_string()], vec!["notes".into(), "arxiv".into()], true, Some(80), "make test"));
+        assert_eq!(
+            (r.plugins.clone(), r.uses.clone(), r.work, r.budget, r.check.as_str()),
+            (vec!["proof".to_string()], vec!["notes".into(), "arxiv".into()], true, Some(80), "make test")
+        );
         assert!(r.solo.contains("Alone.") && r.solo.contains("## Setup") && !r.solo.contains("Split it."), "{}", r.solo);
         assert_eq!(r.brief, "Split it.");
         let team_only = from_skill("---\nname: x\ndescription: d\n---\nAlone.\n## As a team\nSplit.", "x").unwrap().unwrap();
@@ -1455,7 +1549,11 @@ mod tests {
         let plan = find(&format!("{a}:plan")).unwrap();
         assert!(plan.recipe.as_ref().is_some_and(|r| r.answers_to(&format!("{a}:plan"))) && !c.entries.iter().any(|e| e.name == "plan"));
         // A plain skill named like one loads, and the note says how to type it.
-        assert!(find("jobs").is_some() && c.notes.iter().any(|n| n.contains("/jobs is a bla command") && n.contains(&format!("type /{a}:jobs"))), "{:?}", c.notes);
+        assert!(
+            find("jobs").is_some() && c.notes.iter().any(|n| n.contains("/jobs is a bla command") && n.contains(&format!("type /{a}:jobs"))),
+            "{:?}",
+            c.notes
+        );
         // Two of your own folders with one name: the first wins, and the other is not loaded, said.
         assert!(c.problems.iter().any(|p| p.contains(&format!("the name dup-{tag} is taken by"))), "{:?}", c.problems);
         for d in [pa, pb, own, other] {
@@ -1526,22 +1624,35 @@ mod tests {
         // The old Lean check of a proof project is gone: a team.json that still names it is refused, saying what to use.
         skill(&own, "old-proof", "", Some(&STRICT_PROOF.replace(r#""check": "vote""#, r#""check": "proof:Attempt.lean""#)));
         let c2 = catalog(&own, &[], &own, false);
-        assert!(entry(&c2, "old-proof").is_none() && c2.problems.iter().any(|p| p.contains("old-proof") && p.contains("no proof check any more")), "{:?}", c2.problems);
+        assert!(
+            entry(&c2, "old-proof").is_none() && c2.problems.iter().any(|p| p.contains("old-proof") && p.contains("no proof check any more")),
+            "{:?}",
+            c2.problems
+        );
         assert_eq!((r.strictness(), r.voters, r.parallel, r.budget, r.origin.clone()), (Strictness::Strict, Some(3), Some(2), Some(150), Origin::Yours));
         assert_eq!(r.team.as_ref().unwrap().on_fail(), crate::team::OnFail::Stop);
         let units = r.starting_units();
         assert!(units.iter().all(|u| u.fixed && u.status == "pending"), "{units:?}");
         let p1 = units.iter().find(|u| u.id == "prover-1").unwrap();
         assert_eq!((p1.kind.as_str(), p1.race.as_str(), p1.role.as_str()), ("worker", "prove", "prover"));
-        assert!(p1.goal.starts_with("Prove the statement in Statement.lean.") && p1.goal.ends_with("Attempt-prover-1.lean."), "the role's brief, then the goal: {}", p1.goal);
+        assert!(
+            p1.goal.starts_with("Prove the statement in Statement.lean.") && p1.goal.ends_with("Attempt-prover-1.lean."),
+            "the role's brief, then the goal: {}",
+            p1.goal
+        );
         let reviewer = units.iter().find(|u| u.id == "reviewer").unwrap();
         // The role's older `"model": "alias-large"` reads as a one-item list, filled in from the role; no pick yet.
-        assert_eq!((reviewer.kind.as_str(), reviewer.models.clone(), reviewer.choose, reviewer.independent), ("explore", vec!["alias-large".to_string()], false, true), "from its role");
+        assert_eq!(
+            (reviewer.kind.as_str(), reviewer.models.clone(), reviewer.choose, reviewer.independent),
+            ("explore", vec!["alias-large".to_string()], false, true),
+            "from its role"
+        );
         assert_eq!(reviewer.model, None);
         assert!(reviewer.goal.starts_with("Lean has accepted the proof."), "no goal of its own: the brief is the goal");
         assert_eq!(r.team_summary().unwrap(), "strict team: together: race prove (prover-1, prover-2) / then: reviewer / then: writer");
         let lines = r.team_lines().join("\n");
-        for expect in ["As a team: strict", "When a unit gives up: the team stops", "Budget 150 requests, at least 3 voters on a vote, at most 2 units at once"] {
+        for expect in ["As a team: strict", "When a unit gives up: the team stops", "Budget 150 requests, at least 3 voters on a vote, at most 2 units at once"]
+        {
             assert!(lines.contains(expect), "{expect} missing from:\n{lines}");
         }
         let _ = std::fs::remove_dir_all(&own);
@@ -1556,8 +1667,16 @@ mod tests {
         let merge = &units[0];
         assert!(merge.id == "merge" && merge.last && merge.independent && merge.fixed && merge.kind == "explore" && merge.check == "evidence", "{merge:?}");
         let limits = review.team.as_ref().unwrap().planner.limits().unwrap();
-        assert_eq!((limits.types.clone(), limits.check.as_str(), limits.max_units), (vec!["explore".to_string()], "evidence", None), "no limit on how many readers");
-        assert!(!review.brief.contains("merges their findings") && !review.brief.contains("last unit"), "the planner is no longer asked for a merge unit: {}", review.brief);
+        assert_eq!(
+            (limits.types.clone(), limits.check.as_str(), limits.max_units),
+            (vec!["explore".to_string()], "evidence", None),
+            "no limit on how many readers"
+        );
+        assert!(
+            !review.brief.contains("merges their findings") && !review.brief.contains("last unit"),
+            "the planner is no longer asked for a merge unit: {}",
+            review.brief
+        );
         assert_eq!(review.team_summary().unwrap(), "between team: last: merge; a planner may add units of type explore, checked by evidence");
         assert!(review.sub_recipes().is_empty());
         // Built-ins are never taken out of the catalog, so their sub-team rules must hold here.
@@ -1642,7 +1761,12 @@ mod tests {
             "planner": {"check": "vote:1"}}"#;
         assert!(from_files("---\nname: t\ndescription: d\n---\nDo it.", Some(fine), "t").unwrap().is_ok());
         // The metadata lines are checked as well.
-        for (meta, expect) in [("voters: 0", "voters is 0"), ("voters: many", "voters \"many\" is not a number"), ("parallel: 0", "parallel is 0"), ("parallel: lots", "not a number of units")] {
+        for (meta, expect) in [
+            ("voters: 0", "voters is 0"),
+            ("voters: many", "voters \"many\" is not a number"),
+            ("parallel: 0", "parallel is 0"),
+            ("parallel: lots", "not a number of units"),
+        ] {
             let why = from_files(&format!("---\nname: t\ndescription: d\nmetadata:\n  {meta}\n---\nDo it."), None, "t").unwrap().unwrap_err();
             assert!(why.contains(expect), "{meta}: {why}");
         }
@@ -1698,7 +1822,14 @@ mod tests {
         std::fs::write(pkg.join(".installed.json"), r#"{"source": "someone/kit"}"#).unwrap();
         let names = |name: &str| format!(r#"{{"units": [{{"id": "a", "recipe": "{name}", "budget": 20, "goal": "g"}}], "planner": false}}"#);
         skill(&pkg.join("skills"), "kit-inner", "", Some(r#"{"units": [{"id": "a", "goal": "g"}], "planner": false}"#));
-        skill(&pkg.join("skills"), "kit-good", "", Some(r#"{"units": [{"id": "a", "recipe": "kit-inner", "budget": 20, "goal": "g"}, {"id": "b", "recipe": "review", "budget": 20, "goal": "g"}], "planner": false}"#));
+        skill(
+            &pkg.join("skills"),
+            "kit-good",
+            "",
+            Some(
+                r#"{"units": [{"id": "a", "recipe": "kit-inner", "budget": 20, "goal": "g"}, {"id": "b", "recipe": "review", "budget": 20, "goal": "g"}], "planner": false}"#,
+            ),
+        );
         skill(&pkg.join("skills"), "kit-greedy", "", Some(&names("mine")));
         skill(&pkg.join("skills"), "kit-planner", "", Some(r#"{"planner": {"recipes": ["mine"]}}"#));
         // A single skill installed from a source is a package of one.
@@ -1760,12 +1891,20 @@ mod tests {
     /// team.json is unchanged: relaxed, with nothing to show.
     #[test]
     fn older_recipes_still_load_with_fixed_units() {
-        let units: Recipe = serde_json::from_str(r#"{"name": "old-units", "title": "t", "units": [{"id": "a", "goal": "g"}, {"id": "b", "goal": "g", "after": ["a"], "kind": "explore"}]}"#).unwrap();
+        let units: Recipe = serde_json::from_str(
+            r#"{"name": "old-units", "title": "t", "units": [{"id": "a", "goal": "g"}, {"id": "b", "goal": "g", "after": ["a"], "kind": "explore"}]}"#,
+        )
+        .unwrap();
         assert!(units.problems().is_empty(), "{:?}", units.problems());
         let started = units.starting_units();
         assert!(started.iter().all(|u| u.fixed && u.status == "pending"), "{started:?}");
-        assert_eq!((units.strictness(), units.team_summary().unwrap()), (Strictness::Between, "between team: first: a / then: b; the planner may add others".to_string()));
-        let both: Recipe = serde_json::from_str(r#"{"name": "both", "title": "t", "units": [{"id": "a", "goal": "g"}], "team": {"units": [{"id": "b", "goal": "g"}]}}"#).unwrap();
+        assert_eq!(
+            (units.strictness(), units.team_summary().unwrap()),
+            (Strictness::Between, "between team: first: a / then: b; the planner may add others".to_string())
+        );
+        let both: Recipe =
+            serde_json::from_str(r#"{"name": "both", "title": "t", "units": [{"id": "a", "goal": "g"}], "team": {"units": [{"id": "b", "goal": "g"}]}}"#)
+                .unwrap();
         assert!(both.problems().iter().any(|p| p.contains("give them in one place")), "{:?}", both.problems());
         let plain = from_skill("---\nname: p\ndescription: d\nmetadata:\n  budget: 80\n---\nAlone.\n## As a team\nSplit.", "p").unwrap().unwrap();
         assert!(plain.team.is_none() && plain.starting_units().is_empty() && plain.team_summary().is_none());
@@ -1819,7 +1958,14 @@ mod tests {
             last,
             ..Unit::default()
         };
-        let units = vec![u("a", &[], "", false), u("b", &[], "", false), u("c", &["a", "b"], "", false), u("d", &["c"], "", false), u("merge", &["d"], "", true), u("tidy", &["merge"], "", true)];
+        let units = vec![
+            u("a", &[], "", false),
+            u("b", &[], "", false),
+            u("c", &["a", "b"], "", false),
+            u("d", &["c"], "", false),
+            u("merge", &["d"], "", true),
+            u("tidy", &["merge"], "", true),
+        ];
         assert_eq!(stages(&units), "together: a, b / then: c / then: d / last: merge / then: tidy");
         let raced = vec![u("x", &[], "r", false), u("y", &[], "r", false), u("z", &["r"], "", false)];
         assert_eq!(stages(&raced), "together: race r (x, y) / then: z");

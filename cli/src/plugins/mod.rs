@@ -11,19 +11,19 @@ pub mod context;
 pub mod core_tools;
 pub mod external;
 pub mod hooks;
+pub mod lean;
 pub mod mcp;
 pub mod memory;
 pub mod messages;
-pub mod timer;
-pub mod toolbox;
 pub mod openai;
 pub mod permissions;
 pub mod plan;
 pub mod processes;
-pub mod lean;
 pub mod search;
 pub mod skills;
 pub mod swarm;
+pub mod timer;
+pub mod toolbox;
 pub mod web;
 
 use crate::config::Settings;
@@ -96,8 +96,10 @@ pub fn load(o: Options) -> (Vec<Arc<dyn Plugin>>, Vec<String>) {
     let mut permissions = None;
     if on("permissions") {
         let p = &s.permissions;
-        let perms = Arc::new(permissions::Permissions::new(o.mode, &p.allow, &p.ask, &p.deny, s.project_trusted)
-            .with_foreign_instructions(!s.project_trusted && on("context") && context::project_has_instructions(o.cwd)));
+        let perms = Arc::new(
+            permissions::Permissions::new(o.mode, &p.allow, &p.ask, &p.deny, s.project_trusted)
+                .with_foreign_instructions(!s.project_trusted && on("context") && context::project_has_instructions(o.cwd)),
+        );
         permissions = Some(perms.clone());
         plugins.push(perms);
     }
@@ -168,14 +170,10 @@ pub fn load(o: Options) -> (Vec<Arc<dyn Plugin>>, Vec<String>) {
         plugins.push(Arc::new(planner));
     }
     if on("swarm") {
-        plugins.push(Arc::new(swarm::Swarm::new(
-            &o.model,
-            o.settings.max_agents,
-            o.settings.max_agent_depth,
-            o.cwd,
-            s.project_trusted,
-            permissions.clone(),
-        ).with_team_start(o.settings.teams_auto())));
+        plugins.push(Arc::new(
+            swarm::Swarm::new(&o.model, o.settings.max_agents, o.settings.max_agent_depth, o.cwd, s.project_trusted, permissions.clone())
+                .with_team_start(o.settings.teams_auto()),
+        ));
     }
     if on("mcp") {
         let files: Vec<std::path::PathBuf> = crate::packages::enabled(&s.packages.disabled).into_iter().map(|p| p.dir.join(".mcp.json")).collect();

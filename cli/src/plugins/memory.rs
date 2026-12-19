@@ -380,8 +380,11 @@ impl Memory {
     }
 
     fn write_snapshot(&self, facts: &[String]) {
-        *self.snapshot.lock().unwrap() =
-            if facts.is_empty() { String::new() } else { format!("\n\nWhat you remember:\n{}", facts.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")) };
+        *self.snapshot.lock().unwrap() = if facts.is_empty() {
+            String::new()
+        } else {
+            format!("\n\nWhat you remember:\n{}", facts.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n"))
+        };
     }
 
     /// Takes out of the snapshot what has been forgotten since it was taken (in the /memory window), so the model stops
@@ -548,11 +551,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let log = dir.join("calls");
         let fake = dir.join("Blablador");
-        std::fs::write(
-            &fake,
-            format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n", log.display()),
-        )
-        .unwrap();
+        std::fs::write(&fake, format!("#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexit 0\n", log.display())).unwrap();
         let mut perms = std::fs::metadata(&fake).unwrap().permissions();
         std::os::unix::fs::PermissionsExt::set_mode(&mut perms, 0o755);
         std::fs::set_permissions(&fake, perms).unwrap();

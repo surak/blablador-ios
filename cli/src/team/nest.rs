@@ -221,7 +221,11 @@ pub(super) fn hash(bytes: &[u8]) -> String {
 pub(super) fn write_spec(dir: &Path, plan: &Plan) -> Result<String, String> {
     use std::io::Write;
     let text = serde_json::to_string_pretty(plan).map_err(|e| e.to_string())?;
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(dir.join("spec.json")).map_err(|e| format!("could not write the sub-team's spec: {e}"))?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(dir.join("spec.json"))
+        .map_err(|e| format!("could not write the sub-team's spec: {e}"))?;
     f.write_all(text.as_bytes()).map_err(|e| e.to_string())?;
     Ok(hash(text.as_bytes()))
 }
@@ -338,12 +342,8 @@ pub(super) fn budget_for(plan: &Plan, unit: &Unit, spent: u64) -> Result<u64, St
         return Ok(want);
     }
     let left = if unit.last {
-        let others: u64 = plan
-            .units
-            .iter()
-            .filter(|u| u.last && u.id != unit.id && super::sub_running(u))
-            .map(|u| u.budget.unwrap_or_else(|| sub_budget(plan, u)))
-            .sum();
+        let others: u64 =
+            plan.units.iter().filter(|u| u.last && u.id != unit.id && super::sub_running(u)).map(|u| u.budget.unwrap_or_else(|| sub_budget(plan, u))).sum();
         let summary = if plan.has_planner() { super::SUMMARY_REQUESTS } else { 0 };
         plan.budget.saturating_sub(spent + others + summary)
     } else {
@@ -651,7 +651,10 @@ impl Team {
     pub(super) fn sub_attempt(&self, unit: &Unit, model: &str, stop: &AtomicBool) -> Result<(String, u64, u64), String> {
         let parent = self.plan.lock().unwrap().clone();
         let Some(recipe) = parent.recipes.get(&unit.recipe).cloned() else {
-            return Err(self.end_now(&unit.id, &format!("its recipe {} was not copied into the team's plan when the team started, so no sub-team can run it", unit.recipe)));
+            return Err(self.end_now(
+                &unit.id,
+                &format!("its recipe {} was not copied into the team's plan when the team started, so no sub-team can run it", unit.recipe),
+            ));
         };
         let max = crate::config::Settings::load(&self.cwd).map(|s| s.max_agent_depth).unwrap_or(3) as u32;
         let depth = parent.depth.max(1) + 1;
@@ -703,7 +706,10 @@ impl Team {
                 u.worktree = folder.to_string_lossy().into_owned();
             }
         });
-        self.post(&self.with_planner(&[]), &format!("{} started as a sub-team running {} ({budget} requests, {} unit(s) at once).", unit.id, recipe.name, plan.parallel.unwrap_or(1)));
+        self.post(
+            &self.with_planner(&[]),
+            &format!("{} started as a sub-team running {} ({budget} requests, {} unit(s) at once).", unit.id, recipe.name, plan.parallel.unwrap_or(1)),
+        );
         self.say_line(&format!("  {} runs as a sub-team in {}", unit.id, dir.display()));
         // Its own switch: thrown by the engine's flag, by the team stopping, or by the team when another unit won its race.
         let mine = Arc::new(AtomicBool::new(false));
@@ -747,7 +753,9 @@ impl Team {
             return Err(e);
         }
         if !ended_well {
-            return Err(self.end_now(&unit.id, &format!("its sub-team's process ended without finishing; what it printed is in {}", dir.join("process.log").display())));
+            return Err(
+                self.end_now(&unit.id, &format!("its sub-team's process ended without finishing; what it printed is in {}", dir.join("process.log").display()))
+            );
         }
         if summary.is_empty() {
             return Err(self.end_now(&unit.id, "its sub-team ended with no summary"));
@@ -859,15 +867,7 @@ fn spawn(dir: &Path, hash: &str, cwd: &Path) -> Result<Child, String> {
 /// The variables that make an agent a team's planner or member, or a sub-team's voice: never handed on to a process
 /// that has not been given them on purpose.
 pub fn never_inherited() -> [&'static str; 7] {
-    [
-        super::ENV_TEAM,
-        super::ENV_ROLE,
-        super::ENV_KEY,
-        crate::plugins::swarm::ENV_BOARD,
-        crate::plugins::swarm::ENV_NAME,
-        ENV_PARENT_BOARD,
-        ENV_PARENT_UNIT,
-    ]
+    [super::ENV_TEAM, super::ENV_ROLE, super::ENV_KEY, crate::plugins::swarm::ENV_BOARD, crate::plugins::swarm::ENV_NAME, ENV_PARENT_BOARD, ENV_PARENT_UNIT]
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -1136,7 +1136,14 @@ mod tests {
     }
 
     fn unit(id: &str, after: &[&str]) -> Unit {
-        Unit { id: id.into(), goal: format!("do {id}"), after: after.iter().map(|s| s.to_string()).collect(), kind: "worker".into(), status: "pending".into(), ..Unit::default() }
+        Unit {
+            id: id.into(),
+            goal: format!("do {id}"),
+            after: after.iter().map(|s| s.to_string()).collect(),
+            kind: "worker".into(),
+            status: "pending".into(),
+            ..Unit::default()
+        }
     }
 
     fn team_unit(id: &str, recipe: &str) -> Unit {
@@ -1150,7 +1157,13 @@ mod tests {
     /// A sub-recipe: strict (`planner: false`) unless it is given a planner.
     fn sub_recipe(name: &str, planner: bool) -> SubRecipe {
         let team = if planner { Spec::default() } else { Spec { planner: PlannerRule::Allowed(false), ..Spec::default() } };
-        SubRecipe { name: name.into(), brief: format!("How {name} works."), team: Some(team), units: vec![Unit { fixed: true, check: "none".into(), ..unit("w", &[]) }], ..SubRecipe::default() }
+        SubRecipe {
+            name: name.into(),
+            brief: format!("How {name} works."),
+            team: Some(team),
+            units: vec![Unit { fixed: true, check: "none".into(), ..unit("w", &[]) }],
+            ..SubRecipe::default()
+        }
     }
 
     fn recipe(name: &str, team: Option<&str>) -> crate::recipe::Recipe {
@@ -1238,7 +1251,8 @@ mod tests {
         // Nothing of a half-made folder is listed as a sub-team until its spec is there.
         assert!(children(&root).is_empty());
 
-        let plan = Plan { task: "Review the parser.".into(), reply_to: root.to_string_lossy().into_owned(), parent_unit: "review-core".into(), ..Plan::default() };
+        let plan =
+            Plan { task: "Review the parser.".into(), reply_to: root.to_string_lossy().into_owned(), parent_unit: "review-core".into(), ..Plan::default() };
         let hash = write_spec(&one, &plan).unwrap();
         assert!(write_spec(&one, &plan).is_err(), "written once");
         assert_eq!(children(&root), [one.clone()]);
@@ -1382,7 +1396,8 @@ mod tests {
         let mut recipes = BTreeMap::new();
         recipes.insert("inner".to_string(), SubRecipe { budget: Some(150), ..sub_recipe("inner", false) });
         let sub = team_unit("s", "inner");
-        let plan = Plan { budget: 400, units: vec![sub.clone(), Unit { budget: Some(100), ..team_unit("t", "inner") }, unit("w", &[])], recipes, ..Plan::default() };
+        let plan =
+            Plan { budget: 400, units: vec![sub.clone(), Unit { budget: Some(100), ..team_unit("t", "inner") }, unit("w", &[])], recipes, ..Plan::default() };
         assert_eq!(crate::team::handed_down(&plan, 0), 250, "the recipe's budget for one, the unit's own for the other");
         assert_eq!(budget_for(&plan, &sub, 0), Ok(150));
         // What is left outside the reserve (5), the earlier units of the plan first: s gets its 150 of the 195 left, and t
@@ -1420,7 +1435,11 @@ mod tests {
         recipes.insert("narrow".to_string(), SubRecipe { parallel: Some(1), ..sub_recipe("narrow", false) });
         let model = format!("slot-model-{}", crate::util::random_hex(4));
         // w and v wait for a: they cannot run beside the three team-units.
-        let plan = Plan { units: vec![team_unit("a", "inner"), team_unit("b", "inner"), team_unit("n", "narrow"), unit("w", &["a"]), unit("v", &["a"])], recipes, ..Plan::default() };
+        let plan = Plan {
+            units: vec![team_unit("a", "inner"), team_unit("b", "inner"), team_unit("n", "narrow"), unit("w", &["a"]), unit("v", &["a"])],
+            recipes,
+            ..Plan::default()
+        };
         let t = team(&root.join("team"), &root, plan);
         t.set_slots(6);
         assert!(t.admit_attempt("a", &team_model("a")));
@@ -1532,7 +1551,10 @@ mod tests {
         assert_eq!(sub_budget(&some, &sub), 300, "two sub-teams and the rest of the team: a third each");
         let written = Unit { budget: Some(50), ..sub.clone() };
         assert_eq!(sub_budget(&some, &written), 50, "what is written wins");
-        assert_eq!((super::super::budget_with(0, 0), super::super::budget_with(150, 0), super::super::budget_with(0, 2000), super::super::budget_with(5000, 2000)), (0, 150, 2000, 2000));
+        assert_eq!(
+            (super::super::budget_with(0, 0), super::super::budget_with(150, 0), super::super::budget_with(0, 2000), super::super::budget_with(5000, 2000)),
+            (0, 150, 2000, 2000)
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 
@@ -1631,7 +1653,8 @@ mod tests {
         sh(&worktree, &["commit", "-qm", "the unit's start"]);
 
         let dir = make_folder(&parent.dir, "s").unwrap();
-        let start = SubStart { dir: &dir, base: worktree.to_string_lossy().into_owned(), branch: unit_branch.clone(), budget: 50, slots: 1, claims: String::new() };
+        let start =
+            SubStart { dir: &dir, base: worktree.to_string_lossy().into_owned(), branch: unit_branch.clone(), budget: 50, slots: 1, claims: String::new() };
         let mut plan = sub_plan(&parent.plan.lock().unwrap(), &parent.dir, &sub, &sub_recipe("inner", false), start);
         assert_eq!(plan.cwd, repo, "its cwd stays the user's project");
         plan.spec = strict();
@@ -1667,7 +1690,13 @@ mod tests {
         let top = root.join("top");
         std::fs::create_dir_all(&top).unwrap();
         let spec = |dir: &Path, unit: &str| {
-            let p = Plan { task: format!("do {unit}"), reply_to: "x".into(), parent_unit: unit.into(), units: vec![Unit { status: "running".into(), ..unit_of("w") }, unit_of("v")], ..Plan::default() };
+            let p = Plan {
+                task: format!("do {unit}"),
+                reply_to: "x".into(),
+                parent_unit: unit.into(),
+                units: vec![Unit { status: "running".into(), ..unit_of("w") }, unit_of("v")],
+                ..Plan::default()
+            };
             write_spec(dir, &p).unwrap();
             save(dir, &p).unwrap();
         };
@@ -1762,7 +1791,12 @@ mod tests {
         // What its plan says: one request, and a summary that tries to speak as the prompt.
         let p = Plan { task: "t".into(), spent: 1, units: vec![Unit { agents: vec![worker.clone()], ..unit("w", &[]) }], ..Plan::default() };
         save(&root, &p).unwrap();
-        let q = Plan { task: "t".into(), reply_to: root.to_string_lossy().into_owned(), units: vec![Unit { agent: deeper.clone(), ..unit("d", &[]) }], ..Plan::default() };
+        let q = Plan {
+            task: "t".into(),
+            reply_to: root.to_string_lossy().into_owned(),
+            units: vec![Unit { agent: deeper.clone(), ..unit("d", &[]) }],
+            ..Plan::default()
+        };
         write_spec(&below, &q).unwrap();
         save(&below, &q).unwrap();
         assert_eq!(registry_spent(&root), 8, "its own agents' and its sub-team's");
@@ -1780,7 +1814,17 @@ mod tests {
         let root = temp("reply");
         let owner = crate::registry::new_id();
         let done = |id: &str| Unit { status: "done".into(), handoff: format!("{id}: found it at x.rs:1"), ..unit(id, &[]) };
-        let sub = team(&root.join("sub"), &root, Plan { owner: owner.clone(), reply_to: root.join("parent").to_string_lossy().into_owned(), parent_unit: "s".into(), units: vec![done("w")], ..Plan::default() });
+        let sub = team(
+            &root.join("sub"),
+            &root,
+            Plan {
+                owner: owner.clone(),
+                reply_to: root.join("parent").to_string_lossy().into_owned(),
+                parent_unit: "s".into(),
+                units: vec![done("w")],
+                ..Plan::default()
+            },
+        );
         crate::team::finish(&sub);
         let p = load(&root.join("sub"));
         assert!(p.finished && p.summary.contains("w: found it"), "{}", p.summary);
@@ -1799,7 +1843,13 @@ mod tests {
         save(&top, &Plan { task: "t".into(), units: vec![team_unit("s", "inner")], ..Plan::default() }).unwrap();
         let sub = make_folder(&top, "s").unwrap();
         let agent = crate::registry::new_id();
-        let p = Plan { task: "do s".into(), reply_to: top.to_string_lossy().into_owned(), parent_unit: "s".into(), units: vec![Unit { agent: agent.clone(), ..unit("w", &[]) }], ..Plan::default() };
+        let p = Plan {
+            task: "do s".into(),
+            reply_to: top.to_string_lossy().into_owned(),
+            parent_unit: "s".into(),
+            units: vec![Unit { agent: agent.clone(), ..unit("w", &[]) }],
+            ..Plan::default()
+        };
         write_spec(&sub, &p).unwrap();
         save(&sub, &p).unwrap();
         let dirs = crate::team::team_dirs();
@@ -1819,7 +1869,8 @@ mod tests {
         let mut recipes = BTreeMap::new();
         recipes.insert("open".to_string(), sub_recipe("open", true));
         recipes.insert("closed".to_string(), sub_recipe("closed", false));
-        let plan = Plan { task: "t".into(), units: vec![unit("fix", &[]), team_unit("rev", "open"), team_unit("strict", "closed")], recipes, ..Plan::default() };
+        let plan =
+            Plan { task: "t".into(), units: vec![unit("fix", &[]), team_unit("rev", "open"), team_unit("strict", "closed")], recipes, ..Plan::default() };
         save(&parent, &plan).unwrap();
         parent
     }
@@ -1866,7 +1917,13 @@ mod tests {
         board.post("bla", &["rev".into(), "planner".into()], "check of fix (none) passed: no check", false).unwrap();
         board.post("fix", &["all".into()], "Everyone: src/a.rs:1.", false).unwrap();
         board.post("planner", &["rev".into()], "Look at the lexer first.", false).unwrap();
-        let p = Plan { reply_to: parent.to_string_lossy().into_owned(), parent_unit: "rev".into(), spec: Some(Spec::default()), units: vec![unit("w", &[])], ..Plan::default() };
+        let p = Plan {
+            reply_to: parent.to_string_lossy().into_owned(),
+            parent_unit: "rev".into(),
+            spec: Some(Spec::default()),
+            units: vec![unit("w", &[])],
+            ..Plan::default()
+        };
         let sub = team(&root.join("sub"), &root, p);
         let lines = sub.relayed();
         assert_eq!(lines.len(), 2, "to its unit by name, from units and the planner; not bla's records, not @all: {lines:?}");
@@ -1879,7 +1936,11 @@ mod tests {
         board.post("fix", &["rev".into()], "And src/a.rs:1 again.", false).unwrap();
         assert_eq!(sub.relayed().len(), 1, "what came in since, batched");
         // A strict sub-team: nothing relayed, and posts to its unit are refused on the parent's board.
-        let strict_sub = team(&root.join("strict"), &root, Plan { reply_to: parent.to_string_lossy().into_owned(), parent_unit: "strict".into(), units: vec![unit("w", &[])], ..Plan::default() });
+        let strict_sub = team(
+            &root.join("strict"),
+            &root,
+            Plan { reply_to: parent.to_string_lossy().into_owned(), parent_unit: "strict".into(), units: vec![unit("w", &[])], ..Plan::default() },
+        );
         board.post("fix", &["strict".into()], "src/a.rs:1", false).unwrap();
         assert!(strict_sub.relayed().is_empty());
         let why = closed_to_posts(&load(&parent), &["@strict".into()]).unwrap();

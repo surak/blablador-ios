@@ -98,9 +98,7 @@ impl Wizard {
                 Next::Ask("What do you want to ask about it? (one question)".into())
             }
             Step::Question if line.is_empty() && self.questions.is_empty() => Next::Ask("Ask at least one question.".into()),
-            Step::Question if line.is_empty() => {
-                Next::Send { state: std::mem::take(&mut self.state), questions: std::mem::take(&mut self.questions) }
-            }
+            Step::Question if line.is_empty() => Next::Send { state: std::mem::take(&mut self.state), questions: std::mem::take(&mut self.questions) },
             Step::Question => {
                 self.step = Step::Kind(line.into());
                 Next::Ask("What kind of answer? 1) yes or no  2) pick one of several options  3) a score on a scale".into())
@@ -259,10 +257,8 @@ mod tests {
 
     #[test]
     fn answers_read_as_text() {
-        let qs = vec![
-            Question { text: "Delay?".into(), kind: Kind::YesNo },
-            Question { text: "First?".into(), kind: Kind::Choice(vec!["x".into(), "y".into()]) },
-        ];
+        let qs =
+            vec![Question { text: "Delay?".into(), kind: Kind::YesNo }, Question { text: "First?".into(), kind: Kind::Choice(vec!["x".into(), "y".into()]) }];
         let answers = json!({"q1": {"type": "noul", "noul": 0.2}, "q2": {"type": "choice", "choice": "b", "probabilities": {"a": 0.3, "b": 0.7}}});
         let text = summary(&qs, &answers);
         assert!(text.contains("No (80% sure)"));

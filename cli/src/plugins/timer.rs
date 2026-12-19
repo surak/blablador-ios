@@ -73,7 +73,9 @@ fn set(seconds: u64, what: &str, repeat: bool, times: Option<u64>, by_user: bool
     // A day is already a long time to hold a terminal open; beyond that the operating system's scheduler is the right
     // tool and this one would only be pretending.
     if seconds > 86_400 {
-        return Err("That is more than a day. A timer only runs while this conversation is open, so use the system's own scheduler for longer than that.".into());
+        return Err(
+            "That is more than a day. A timer only runs while this conversation is open, so use the system's own scheduler for longer than that.".into()
+        );
     }
     let owner = crate::registry::self_id().ok_or("This process is not a registered agent, so there is nobody for a timer to come back to.")?;
     let wait = Duration::from_secs(seconds);
@@ -117,7 +119,11 @@ fn set(seconds: u64, what: &str, repeat: bool, times: Option<u64>, by_user: bool
 fn spoken(seconds: u64) -> String {
     let (d, h, m, s) = (seconds / 86_400, seconds % 86_400 / 3600, seconds % 3600 / 60, seconds % 60);
     let parts: Vec<String> = [(d, "d"), (h, "h"), (m, "m"), (s, "s")].iter().filter(|(n, _)| *n > 0).map(|(n, u)| format!("{n}{u}")).collect();
-    if parts.is_empty() { "0s".into() } else { parts.concat() }
+    if parts.is_empty() {
+        "0s".into()
+    } else {
+        parts.concat()
+    }
 }
 
 /// A length of time as people type it: `30s`, `10m`, `2h`, `1d`, `1h30m`. A bare number is not taken, because "5" could

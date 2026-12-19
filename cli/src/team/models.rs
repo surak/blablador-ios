@@ -112,7 +112,11 @@ fn team(plan: &Plan) -> Option<Allowed> {
 
 /// The main agent's model: what a team with no list starts on.
 fn main(plan: &Plan) -> String {
-    if plan.model.is_empty() { blablador_models::DEFAULT_MODEL.to_string() } else { plan.model.clone() }
+    if plan.model.is_empty() {
+        blablador_models::DEFAULT_MODEL.to_string()
+    } else {
+        plan.model.clone()
+    }
 }
 
 /// The list a unit has from above it: its role's in `team.json`; for a unit the planner made, the planner's
@@ -335,13 +339,17 @@ pub(super) fn menu(plan: &Plan) -> Option<String> {
     }
     let (head, list) = if a.auto() {
         (
-            format!("You may name the model of each unit you add (model). Left out, it starts on {}, the main agent's. What the endpoint serves, with bla's notes:", main(plan)),
+            format!(
+                "You may name the model of each unit you add (model). Left out, it starts on {}, the main agent's. What the endpoint serves, with bla's notes:",
+                main(plan)
+            ),
             auto_menu(plan),
         )
     } else {
         let served = served_of(plan, &a.models);
         (
-            "Name the model of each unit you add (model), from these alone; units you leave without one are spread evenly over them. bla's notes on each:".to_string(),
+            "Name the model of each unit you add (model), from these alone; units you leave without one are spread evenly over them. bla's notes on each:"
+                .to_string(),
             if served.is_empty() { a.models.clone() } else { served },
         )
     };
@@ -516,7 +524,11 @@ mod tests {
     impl Exec for Tries {
         fn attempt(&self, _: &Job, model: &str, _: Option<&str>, _: &AtomicBool) -> Result<(String, u64, u64), String> {
             self.tried.lock().unwrap().push(model.to_string());
-            if self.down.iter().any(|d| d == model) { Err(format!("{model} refused: internal error")) } else { Ok(("handoff: done".into(), 1, 1)) }
+            if self.down.iter().any(|d| d == model) {
+                Err(format!("{model} refused: internal error"))
+            } else {
+                Ok(("handoff: done".into(), 1, 1))
+            }
         }
         fn settled(&self, _: &Job, result: Option<(String, String)>) -> Vec<Job> {
             *self.settled.lock().unwrap() = Some(result);
@@ -607,11 +619,19 @@ mod tests {
         assert!(said.contains("the recipe's a choice of models k, d") && said.contains("wins over the one you passed"), "{said}");
         assert!(start_words(&Plan { model: "main-model".into(), ..Plan::default() }, &[]).contains("any model the endpoint serves, starting on main-model"));
         // Written in SKILL.md: a choice needs a list, and says yes or no.
-        for (meta, expect) in [("choose: yes", "says choose but lists no models"), ("models: a, b, a", "lists the model a twice"), ("models: a\n  choose: maybe", "yes or no")] {
+        for (meta, expect) in
+            [("choose: yes", "says choose but lists no models"), ("models: a, b, a", "lists the model a twice"), ("models: a\n  choose: maybe", "yes or no")]
+        {
             let why = crate::recipe::from_skill(&format!("---\nname: r\ndescription: d\nmetadata:\n  {meta}\n---\nDo it."), "r").unwrap().unwrap_err();
             assert!(why.contains(expect), "{meta}: {why}");
         }
-        let why = crate::recipe::from_files("---\nname: r\ndescription: d\n---\nDo it.", Some(r#"{"roles": {"r": {"choose": true}}, "units": [{"id": "a", "goal": "g", "recipe": "review", "models": ["x"]}]}"#), "r").unwrap().unwrap_err();
+        let why = crate::recipe::from_files(
+            "---\nname: r\ndescription: d\n---\nDo it.",
+            Some(r#"{"roles": {"r": {"choose": true}}, "units": [{"id": "a", "goal": "g", "recipe": "review", "models": ["x"]}]}"#),
+            "r",
+        )
+        .unwrap()
+        .unwrap_err();
         assert!(why.contains("role r says choose but lists no models") && why.contains("takes no role, type or models"), "{why}");
     }
 
@@ -620,7 +640,10 @@ mod tests {
     #[test]
     fn a_fixed_order_is_never_left_and_nobody_picks() {
         let m = fresh("fixed", 4);
-        let mut plan = from_spec(&format!(r#"{{"roles": {{"r": {{"models": ["{}", "{}", "{}"]}}}}, "units": [{{"id": "a", "role": "r", "goal": "g"}}]}}"#, m[0], m[1], m[2]));
+        let mut plan = from_spec(&format!(
+            r#"{{"roles": {{"r": {{"models": ["{}", "{}", "{}"]}}}}, "units": [{{"id": "a", "role": "r", "goal": "g"}}]}}"#,
+            m[0], m[1], m[2]
+        ));
         plan.served = vec![m[0].clone(), m[2].clone(), m[3].clone()];
         let a = plan.unit("a").unwrap().clone();
         let models = job_models(&plan, &a, "accept-edits", Some("type-model"));
@@ -673,7 +696,12 @@ mod tests {
         let picks = |list: &[(&str, &str)]| -> BTreeMap<String, String> { list.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect() };
         let wrong = pick_problems(&plan, &picks(&[("a", "q"), ("f", "k"), ("ghost", "k"), ("s", "k")]));
         let wrong = wrong.join("\n");
-        for expect in ["unit a may run only on k, d, g; q is not one of them", "unit f runs on models k, d in that order, which is not a choice", "no unit ghost", "done by a sub-team"] {
+        for expect in [
+            "unit a may run only on k, d, g; q is not one of them",
+            "unit f runs on models k, d in that order, which is not a choice",
+            "no unit ghost",
+            "done by a sub-team",
+        ] {
             assert!(wrong.contains(expect), "{expect}:\n{wrong}");
         }
         let fine = picks(&[("a", "g"), ("planner", "d")]);
@@ -717,7 +745,10 @@ mod tests {
         plan.served = names(&["main-model", "alias-code", "alias-kimi-k31-pro", "alias-fast", "alias-qwen38-27b", "alias-qwen3.8-27b"]);
         assert!(refusals(&plan, &Ask::Add(&[planners("alias-huge")]), cwd).iter().any(|x| x.contains("does not serve")));
         let said = menu(&plan).unwrap();
-        assert!(said.contains("starts on main-model") && said.contains("- alias-code: writing and fixing code") && said.contains("- alias-kimi-k31-pro: Kimi"), "{said}");
+        assert!(
+            said.contains("starts on main-model") && said.contains("- alias-code: writing and fixing code") && said.contains("- alias-kimi-k31-pro: Kimi"),
+            "{said}"
+        );
         assert!(!said.contains("alias-fast") && !said.contains("alias-huge"), "never excluded, only served: {said}");
         assert_eq!(said.matches("qwen").count(), 1, "one route a family: {said}");
         assert!(pick_wording(&plan).unwrap().contains("starts on main-model"));
@@ -727,7 +758,8 @@ mod tests {
     #[test]
     fn a_unit_none_of_whose_models_is_served_gives_up_saying_so() {
         let root = scratch("unserved");
-        let mut plan = from_spec(r#"{"units": [{"id": "u", "models": ["gone-1", "gone-2"], "check": "none", "goal": "g"}], "planner": false, "on_fail": "stop"}"#);
+        let mut plan =
+            from_spec(r#"{"units": [{"id": "u", "models": ["gone-1", "gone-2"], "check": "none", "goal": "g"}], "planner": false, "on_fail": "stop"}"#);
         plan.served = names(&["other"]);
         let t = team(&root, plan);
         let jobs = t.take_ready();

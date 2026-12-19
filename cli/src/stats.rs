@@ -74,10 +74,7 @@ pub fn path() -> PathBuf {
 }
 
 fn now() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
 
 fn append(line: Value) {
@@ -160,13 +157,7 @@ impl Stats {
     pub fn by_model(&self, days: Option<i64>) -> Vec<ModelTotals> {
         let mut map: std::collections::HashMap<String, ModelTotals> = std::collections::HashMap::new();
         for r in self.requests_in(days) {
-            let e = map.entry(r.model.clone()).or_insert_with(|| ModelTotals {
-                model: r.model.clone(),
-                requests: 0,
-                input: 0,
-                output: 0,
-                limited: 0,
-            });
+            let e = map.entry(r.model.clone()).or_insert_with(|| ModelTotals { model: r.model.clone(), requests: 0, input: 0, output: 0, limited: 0 });
             e.requests += 1;
             e.input += r.input;
             e.output += r.output;
@@ -394,7 +385,12 @@ not json at all
         let session = format!("s-speed-{}", crate::util::random_hex(6));
         record_request(&session, "m", 100, 50, Some((std::time::Duration::from_millis(1234), std::time::Duration::from_secs(2))));
         record_request(&session, "m", 100, 5, None);
-        let rows: Vec<Value> = std::fs::read_to_string(path()).unwrap().lines().filter_map(|l| serde_json::from_str(l).ok()).filter(|r: &Value| r["s"] == session.as_str()).collect();
+        let rows: Vec<Value> = std::fs::read_to_string(path())
+            .unwrap()
+            .lines()
+            .filter_map(|l| serde_json::from_str(l).ok())
+            .filter(|r: &Value| r["s"] == session.as_str())
+            .collect();
         assert_eq!((rows[0]["ft"].as_f64(), rows[0]["tps"].as_f64()), (Some(1.23), Some(25.0)));
         assert!(rows[1].get("ft").is_none(), "nothing streamed, no speed");
     }

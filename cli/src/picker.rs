@@ -36,8 +36,7 @@ fn entries(project: Option<&Path>) -> Vec<Entry> {
     // *through* the conversation that started it, from the strip or from /jobs, where its parent, its brief
     // and what it was doing are all still there. On its own in this list it would be a chat with no beginning,
     // and twenty of them would bury the conversations the user actually had.
-    let started_by_someone: std::collections::HashSet<String> =
-        crate::registry::all().into_iter().filter(|a| a.parent.is_some()).map(|a| a.id).collect();
+    let started_by_someone: std::collections::HashSet<String> = crate::registry::all().into_iter().filter(|a| a.parent.is_some()).map(|a| a.id).collect();
     for (index, s) in Session::list().into_iter().enumerate() {
         if started_by_someone.contains(&s.id) {
             continue;
@@ -71,8 +70,14 @@ fn entries(project: Option<&Path>) -> Vec<Entry> {
     }
     for (id, title, when, text) in app.unlinked {
         out.push(Entry {
-            id, title, place: "Blablador app".into(), when, branch: None, local: false,
-            preview: text.chars().take(2000).collect(), text: text.to_lowercase(),
+            id,
+            title,
+            place: "Blablador app".into(),
+            when,
+            branch: None,
+            local: false,
+            preview: text.chars().take(2000).collect(),
+            text: text.to_lowercase(),
         });
     }
     out.sort_by(|a, b| b.when.total_cmp(&a.when));
@@ -89,7 +94,9 @@ fn session_text(id: &str) -> String {
         if v["type"] == "message" && (m["role"] == "user" || m["role"] == "assistant") {
             text.push_str(crate::util::clip(m["content"].as_str().unwrap_or_default(), TEXT_LIMIT - text.len()));
             text.push('\n');
-            if text.len() >= TEXT_LIMIT - 3 { break; }
+            if text.len() >= TEXT_LIMIT - 3 {
+                break;
+            }
         }
     }
     text
@@ -134,7 +141,11 @@ pub fn spell_duration(seconds: i64) -> String {
 pub fn project_of(cwd: &Path) -> std::path::PathBuf {
     let root = crate::config::project_root(cwd);
     let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
-    if home.as_deref() == Some(root.as_path()) && !root.join(".git").exists() { cwd.to_path_buf() } else { root }
+    if home.as_deref() == Some(root.as_path()) && !root.join(".git").exists() {
+        cwd.to_path_buf()
+    } else {
+        root
+    }
 }
 
 /// One selector for the startup terminal and the existing chat's event loop.
@@ -403,10 +414,14 @@ impl Panel {
 
     /// The entries of the page being shown, in order. What the arrows move through when there are any.
     pub fn entries(&self) -> Vec<(&str, &str)> {
-        self.current().iter().flat_map(|(_, rows)| rows).filter_map(|r| match r {
-            Row::Entry { id, label, .. } => Some((id.as_str(), label.as_str())),
-            _ => None,
-        }).collect()
+        self.current()
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .filter_map(|r| match r {
+                Row::Entry { id, label, .. } => Some((id.as_str(), label.as_str())),
+                _ => None,
+            })
+            .collect()
     }
 
     /// What the arrows act on in the body: the entries if there are any, else the settings.
@@ -433,10 +448,14 @@ impl Panel {
     }
 
     fn settings(&self) -> Vec<&Setting> {
-        self.current().iter().flat_map(|(_, rows)| rows).filter_map(|r| match r {
-            Row::Set(s) => Some(s),
-            _ => None,
-        }).collect()
+        self.current()
+            .iter()
+            .flat_map(|(_, rows)| rows)
+            .filter_map(|r| match r {
+                Row::Set(s) => Some(s),
+                _ => None,
+            })
+            .collect()
     }
 
     /// Whether the date range applies here: only where more than one was worked out.
@@ -575,7 +594,12 @@ fn a_colour() -> ratatui::style::Color {
 /// anything on it. The page therefore does its own selecting, the same way the conversation does: the
 /// drag marks the cells, and the text comes from what was drawn rather than from the data behind it —
 /// what is copied is then exactly what was on screen.
-fn render_page(frame: &mut ratatui::Frame, area: ratatui::layout::Rect, lines: Vec<ratatui::text::Line<'static>>, selection: Option<(Spot, Spot)>) -> Vec<String> {
+fn render_page(
+    frame: &mut ratatui::Frame,
+    area: ratatui::layout::Rect,
+    lines: Vec<ratatui::text::Line<'static>>,
+    selection: Option<(Spot, Spot)>,
+) -> Vec<String> {
     use ratatui::layout::Position;
     use ratatui::style::{Modifier, Style};
     let drawn: Vec<String> = lines.iter().map(|l| l.spans.iter().map(|s| s.content.as_ref()).collect()).collect();
@@ -638,7 +662,12 @@ pub fn body_lines(panel: &Panel, width: usize, roomy: bool, logo: Option<(usize,
 /// The body, and where the highlighted row is in it: from its own line to the end of what it shows under itself
 /// (an entry's details, a setting's scale). For the last control the end is the end of the page, so being on it
 /// shows whatever comes after it, as far as it fits.
-fn body_and_cursor(panel: &Panel, width: usize, roomy: bool, logo: Option<(usize, usize, usize)>) -> (Vec<ratatui::text::Line<'static>>, Option<(usize, usize)>) {
+fn body_and_cursor(
+    panel: &Panel,
+    width: usize,
+    roomy: bool,
+    logo: Option<(usize, usize, usize)>,
+) -> (Vec<ratatui::text::Line<'static>>, Option<(usize, usize)>) {
     let has_settings = !panel.settings().is_empty();
     let controls = panel.in_body_count();
     // Readings line their values up in one column, as wide as their longest label needs.
@@ -718,7 +747,10 @@ fn body_and_cursor(panel: &Panel, width: usize, roomy: bool, logo: Option<(usize
                     // to lose on a page of thirty rows.
                     let mut spans = vec![Span::styled(if on { " ❯ " } else { "   " }, dim)];
                     if on {
-                        spans.push(Span::styled(format!("{:<w$}", setting.label, w = SET_LABEL), Style::default().fg(Color::Black).bg(a_colour()).add_modifier(Modifier::BOLD)));
+                        spans.push(Span::styled(
+                            format!("{:<w$}", setting.label, w = SET_LABEL),
+                            Style::default().fg(Color::Black).bg(a_colour()).add_modifier(Modifier::BOLD),
+                        ));
                     } else {
                         spans.push(Span::raw(format!("{:<w$}", setting.label, w = SET_LABEL)));
                     }
@@ -831,7 +863,13 @@ fn block_lines(blocks: &Blocks, width: usize) -> Vec<ratatui::text::Line<'static
     use ratatui::text::{Line, Span};
     let key = blocks.key();
     // Each cell is drawn two columns wide so the grid reads as squares rather than a solid bar.
-    let (columns, rows) = if width >= 92 { (25, 4) } else if width >= 56 { (20, 5) } else { (10, 10) };
+    let (columns, rows) = if width >= 92 {
+        (25, 4)
+    } else if width >= 56 {
+        (20, 5)
+    } else {
+        (10, 10)
+    };
     let beside = width >= columns * 2 + 42;
     let cells = blocks.cells(columns * rows);
     let mut lines = vec![Line::from(vec![Span::styled(format!("   {}", blocks.headline), Style::default().add_modifier(Modifier::BOLD))])];
@@ -924,22 +962,13 @@ fn heatmap_lines(per_day: &std::collections::BTreeMap<i64, u64>, width: usize) -
         lines.push(Line::from(spans));
     }
     let key: String = SHADES.iter().skip(1).collect();
-    lines.push(Line::from(vec![
-        Span::styled("      Less ", dim),
-        Span::styled(key, mark),
-        Span::styled(" More", dim),
-    ]));
+    lines.push(Line::from(vec![Span::styled("      Less ", dim), Span::styled(key, mark), Span::styled(" More", dim)]));
     lines
 }
 
 /// Colours for the model series, in the order the models are listed.
-const SERIES_COLORS: [ratatui::style::Color; 5] = [
-    ratatui::style::Color::Cyan,
-    ratatui::style::Color::Green,
-    ratatui::style::Color::Yellow,
-    ratatui::style::Color::Magenta,
-    ratatui::style::Color::Blue,
-];
+const SERIES_COLORS: [ratatui::style::Color; 5] =
+    [ratatui::style::Color::Cyan, ratatui::style::Color::Green, ratatui::style::Color::Yellow, ratatui::style::Color::Magenta, ratatui::style::Color::Blue];
 
 /// A line chart of several models over the same days: a scale down the left, one coloured line each,
 /// the dates under it and a key below that.
@@ -992,10 +1021,8 @@ fn series_lines(title: &str, series: &[(String, Vec<u64>)], ends: &[String], wid
     }
     let mut lines = vec![Line::styled(format!("   {title}"), Style::default().add_modifier(Modifier::BOLD))];
     for (row, cells) in grid.iter().enumerate() {
-        let mut spans = vec![
-            Span::styled(format!("   {:>gutter$} ", crate::util::short(at_row(row))), dim),
-            Span::styled(if row == HEIGHT { "└" } else { "┤" }, dim),
-        ];
+        let mut spans =
+            vec![Span::styled(format!("   {:>gutter$} ", crate::util::short(at_row(row))), dim), Span::styled(if row == HEIGHT { "└" } else { "┤" }, dim)];
         for cell in cells {
             match cell {
                 Some((c, i)) => spans.push(Span::styled(c.to_string(), Style::default().fg(SERIES_COLORS[i % SERIES_COLORS.len()]))),
@@ -1073,7 +1100,11 @@ pub enum Row {
     /// A year of days as a calendar of densities, like a contribution graph.
     Heatmap(std::collections::BTreeMap<i64, u64>),
     /// One line per model over the same run of days, with the ends labelled.
-    Series { title: String, series: Vec<(String, Vec<u64>)>, ends: Vec<String> },
+    Series {
+        title: String,
+        series: Vec<(String, Vec<u64>)>,
+        ends: Vec<String>,
+    },
     /// The context window drawn as a grid, one cell per hundredth, with a legend.
     Blocks(Blocks),
     /// One of a list you move through with the arrows: a job, an agent, anything there may be many of.
@@ -1304,7 +1335,8 @@ impl Dialog {
                     let listed = !panel.entries().is_empty();
                     // What Enter and k do to the row under the cursor, in its words; a key that does nothing there is
                     // not offered.
-                    let (enter, kill) = if panel.read_only { (None, None) } else { panel.picked().map(|id| entry_keys(&id, panel.picked_label())).unwrap_or((None, None)) };
+                    let (enter, kill) =
+                        if panel.read_only { (None, None) } else { panel.picked().map(|id| entry_keys(&id, panel.picked_label())).unwrap_or((None, None)) };
                     if let Some(said) = enter {
                         keys.push(("Enter", said));
                     }
@@ -1368,7 +1400,8 @@ impl Dialog {
             if show_logo {
                 // A different colour each time it is opened: the mascot has no job but to be looked at.
                 let picture: Vec<Line> = logo.iter().map(|l| Line::styled(*l, Style::default().fg(self.logo_color))).collect();
-                let place = ratatui::layout::Rect { x: area.x + (width - logo_width - 2) as u16, y: area.y, width: logo_width as u16, height: logo.len() as u16 };
+                let place =
+                    ratatui::layout::Rect { x: area.x + (width - logo_width - 2) as u16, y: area.y, width: logo_width as u16, height: logo.len() as u16 };
                 frame.render_widget(Paragraph::new(picture), place);
             }
             Some(drawn)
@@ -1383,7 +1416,13 @@ impl Dialog {
             return;
         }
         // Title, meta and a blank line per entry; tight terminals drop the blank line, then the meta.
-        let per = if height < 12 { 1 } else if height < 22 { 2 } else { 3 };
+        let per = if height < 12 {
+            1
+        } else if height < 22 {
+            2
+        } else {
+            3
+        };
         let foot = if width < 78 || height < 14 { 1 } else { 2 };
         // Header, search, rule above the list, rule above the footer.
         self.rows = (height.saturating_sub(4 + foot) / per).max(1);
@@ -1403,7 +1442,9 @@ impl Dialog {
         }
 
         // Scope as three tabs, so the state of Ctrl+A and Ctrl+B is always visible.
-        let tab = |label: String, on: bool| Span::styled(format!(" {label} "), if on { Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD) } else { dim });
+        let tab = |label: String, on: bool| {
+            Span::styled(format!(" {label} "), if on { Style::default().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD) } else { dim })
+        };
         let name = self.project.file_name().unwrap_or(self.project.as_os_str()).to_string_lossy().into_owned();
         let mut head = vec![Span::styled(" Resume ", bold), Span::raw(" "), tab(plain(&name), !self.all && !self.branch_only)];
         if let Some(b) = self.branch.as_ref().filter(|_| width >= 60) {
@@ -1461,7 +1502,10 @@ impl Dialog {
         lines.resize(height.saturating_sub(foot + 1), Line::default());
         lines.push(rule);
         if let Some((_, name)) = &self.confirm_delete {
-            lines.push(Line::styled(clip(&format!(" Delete “{}”?  Ctrl+D again to confirm, any other key cancels", plain(name)), width), Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)));
+            lines.push(Line::styled(
+                clip(&format!(" Delete “{}”?  Ctrl+D again to confirm, any other key cancels", plain(name)), width),
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+            ));
         } else if !self.notice.is_empty() {
             lines.push(Line::styled(clip(&format!(" {}", self.notice), width), Style::default().fg(Color::Yellow)));
         } else if self.editing.is_some() {
@@ -1577,9 +1621,9 @@ impl Dialog {
     fn tree_outcome(outcome: crate::tree::Outcome) -> Action {
         match outcome {
             crate::tree::Outcome::Stay => Action::Stay,
-            crate::tree::Outcome::Done(c) => Action::Open(
-                serde_json::json!({"go_to": c.go_to.map(|n| serde_json::json!({"node": n})), "draft": c.draft, "labels": c.labels}).to_string(),
-            ),
+            crate::tree::Outcome::Done(c) => {
+                Action::Open(serde_json::json!({"go_to": c.go_to.map(|n| serde_json::json!({"node": n})), "draft": c.draft, "labels": c.labels}).to_string())
+            }
         }
     }
 
@@ -1654,7 +1698,10 @@ impl Dialog {
                     }
                     return match panel.picked() {
                         // Deleting a work folder cannot be undone, so it is asked once and done on the second press.
-                        Some(id) if ["work:", "package:", "memory:", "memory-all:"].iter().any(|p| id.starts_with(p)) && panel.confirm.as_deref() != Some(id.as_str()) => {
+                        Some(id)
+                            if ["work:", "package:", "memory:", "memory-all:"].iter().any(|p| id.starts_with(p))
+                                && panel.confirm.as_deref() != Some(id.as_str()) =>
+                        {
                             let what = id.split_once(':').map(|(_, w)| w).unwrap_or_default();
                             panel.notice = if id.starts_with("memory-all:") {
                                 "k again forgets everything, in the apps too; any other key keeps it.".into()
@@ -1690,7 +1737,9 @@ impl Dialog {
             // pages: in the body Enter belongs to the setting under the cursor.
             // Only when this view actually opens something. /stats, /config and the rest have views too, and
             // swallowing Enter there took away the key that steps down into the page.
-            KeyCode::Enter if panel.focus == Focus::Views && panel.tabs.get(panel.tab).and_then(|t| t.views.get(panel.sub)).is_some_and(|v| v.opens.is_some()) => {
+            KeyCode::Enter
+                if panel.focus == Focus::Views && panel.tabs.get(panel.tab).and_then(|t| t.views.get(panel.sub)).is_some_and(|v| v.opens.is_some()) =>
+            {
                 let what = panel.tabs[panel.tab].views[panel.sub].opens.clone().unwrap_or_default();
                 return Action::Open(what);
             }
@@ -1880,7 +1929,9 @@ impl Dialog {
                 KeyCode::Char('c') if ctrl => self.editing = None,
                 KeyCode::Char('u') if ctrl => name.clear(),
                 KeyCode::Char(c) if !ctrl && !c.is_control() => name.push(c),
-                KeyCode::Backspace => { name.pop(); }
+                KeyCode::Backspace => {
+                    name.pop();
+                }
                 KeyCode::Enter => {
                     let name = self.editing.take().unwrap();
                     if self.rename_only {
@@ -1959,8 +2010,14 @@ impl Dialog {
             KeyCode::Down => self.selected += 1,
             KeyCode::PageUp => self.selected = self.selected.saturating_sub(self.rows),
             KeyCode::PageDown => self.selected += self.rows,
-            KeyCode::Backspace => { self.query.pop(); self.selected = 0; }
-            KeyCode::Char(c) if !ctrl && !c.is_control() => { self.query.push(c); self.selected = 0; }
+            KeyCode::Backspace => {
+                self.query.pop();
+                self.selected = 0;
+            }
+            KeyCode::Char(c) if !ctrl && !c.is_control() => {
+                self.query.push(c);
+                self.selected = 0;
+            }
             _ => {}
         }
         self.selected = self.selected.min(self.matches().len().saturating_sub(1));
@@ -2006,7 +2063,11 @@ fn hints(items: &[(&str, &str)]) -> ratatui::text::Line<'static> {
 
 fn pad(text: &str, width: usize) -> String {
     let n = text.chars().count();
-    if n >= width { text.into() } else { format!("{text}{}", " ".repeat(width - n)) }
+    if n >= width {
+        text.into()
+    } else {
+        format!("{text}{}", " ".repeat(width - n))
+    }
 }
 
 fn clip(text: &str, width: usize) -> String {
@@ -2032,7 +2093,9 @@ pub fn pick(cwd: &Path, query: &str, all: bool) -> Option<String> {
     let mut dialog = Dialog::new(cwd, query, all);
     let mut term = ratatui::try_init().ok()?;
     let result = loop {
-        if term.draw(|frame| dialog.draw(frame)).is_err() { break None; }
+        if term.draw(|frame| dialog.draw(frame)).is_err() {
+            break None;
+        }
         match event::read() {
             Ok(Event::Key(key)) if key.kind != KeyEventKind::Release => match dialog.key(key) {
                 Action::Open(id) => break Some(id),
@@ -2100,21 +2163,29 @@ mod tests {
                 help: String::new(),
             })
         };
-        Panel::tabbed("bla", vec![
-            Tab::new("Status", vec![("Session".into(), vec![Row::Pair("ID", "abc".into())])]),
-            Tab::new("Config", vec![("Conversation".into(), vec![setting("autoCompact", "on"), setting("other", "off")])]),
-            Tab {
-                name: "Stats".into(),
-                views: vec![
-                    View { name: "Overview".into(), periods: vec![
-                        vec![("All".into(), vec![Row::Pair("Requests", "9".into())])],
-                        vec![("Week".into(), vec![Row::Pair("Requests", "2".into())])],
-                        vec![("Month".into(), vec![Row::Pair("Requests", "5".into())])],
-                    ], opens: None, kills: None},
-                    View::plain(vec![("Models".into(), vec![Row::Note("m".into())])]),
-                ],
-            },
-        ])
+        Panel::tabbed(
+            "bla",
+            vec![
+                Tab::new("Status", vec![("Session".into(), vec![Row::Pair("ID", "abc".into())])]),
+                Tab::new("Config", vec![("Conversation".into(), vec![setting("autoCompact", "on"), setting("other", "off")])]),
+                Tab {
+                    name: "Stats".into(),
+                    views: vec![
+                        View {
+                            name: "Overview".into(),
+                            periods: vec![
+                                vec![("All".into(), vec![Row::Pair("Requests", "9".into())])],
+                                vec![("Week".into(), vec![Row::Pair("Requests", "2".into())])],
+                                vec![("Month".into(), vec![Row::Pair("Requests", "5".into())])],
+                            ],
+                            opens: None,
+                            kills: None,
+                        },
+                        View::plain(vec![("Models".into(), vec![Row::Note("m".into())])]),
+                    ],
+                },
+            ],
+        )
     }
 
     #[test]
@@ -2305,7 +2376,14 @@ mod tests {
     fn the_arrows_across_a_list_switch_its_view() {
         let entry = |id: &str| Row::Entry { id: id.into(), label: id.into(), detail: vec![] };
         let view = |name: &str, rows: Vec<Row>| View { name: name.into(), periods: vec![vec![(String::new(), rows)]], opens: None, kills: None };
-        let tab = Tab { name: "Work".into(), views: vec![view("This session", vec![entry("work:a")]), view("All", vec![entry("work:a"), entry("work:b")]), view("Empty", vec![Row::Note("nothing".into())])] };
+        let tab = Tab {
+            name: "Work".into(),
+            views: vec![
+                view("This session", vec![entry("work:a")]),
+                view("All", vec![entry("work:a"), entry("work:b")]),
+                view("Empty", vec![Row::Note("nothing".into())]),
+            ],
+        };
         let mut d = Dialog::panel(Panel::tabbed("Jobs", vec![Tab::new("All", vec![]), tab]));
         d.key(plain(KeyCode::Char('2')));
         assert_eq!((d.panel.as_ref().unwrap().sub, d.panel.as_ref().unwrap().focus), (0, Focus::Body));
@@ -2369,7 +2447,11 @@ mod tests {
                     "Drawn".into(),
                     vec![
                         Row::Heatmap((0..90).map(|i| (20_000 + i, (i as u64 * 37) % 500)).collect()),
-                        Row::Series { title: "Tokens a day".into(), series: vec![("m".into(), (0..90).map(|i| (i * 11 % 400) as u64).collect())], ends: vec!["Jan 1".into(), "Mar 31".into()] },
+                        Row::Series {
+                            title: "Tokens a day".into(),
+                            series: vec![("m".into(), (0..90).map(|i| (i * 11 % 400) as u64).collect())],
+                            ends: vec!["Jan 1".into(), "Mar 31".into()],
+                        },
                         Row::Note("x".repeat(400)),
                         Row::Pair("Long", "y".repeat(400)),
                     ],
@@ -2521,8 +2603,14 @@ mod tests {
     #[test]
     fn scopes_search_preview_and_cancel() {
         let entry = |id: &str, local: bool, branch: Option<&str>| Entry {
-            id: id.into(), local, branch: branch.map(String::from), title: "Shared title".into(),
-            place: String::new(), text: "two words".into(), when: 0.0, preview: "Two Words".into(),
+            id: id.into(),
+            local,
+            branch: branch.map(String::from),
+            title: "Shared title".into(),
+            place: String::new(),
+            text: "two words".into(),
+            when: 0.0,
+            preview: "Two Words".into(),
         };
         let mut dialog = Dialog {
             entries: vec![entry("other", false, Some("main")), entry("legacy", true, None), entry("here", true, Some("main"))],
@@ -2557,8 +2645,14 @@ mod tests {
         let mut d = Dialog {
             query: "Before".into(),
             entries: vec![Entry {
-                id: s.id.clone(), local: true, branch: None, title: s.title(),
-                place: String::new(), text: String::new(), when: 0.0, preview: String::new(),
+                id: s.id.clone(),
+                local: true,
+                branch: None,
+                title: s.title(),
+                place: String::new(),
+                text: String::new(),
+                when: 0.0,
+                preview: String::new(),
             }],
             ..Default::default()
         };
@@ -2577,8 +2671,14 @@ mod tests {
         let mut gone = Session::new(Path::new("/test"), "m");
         gone.push(crate::llm::Message::user("gone"));
         let entry = |s: &Session| Entry {
-            id: s.id.clone(), local: true, branch: None, title: s.title(),
-            place: String::new(), text: String::new(), when: 0.0, preview: String::new(),
+            id: s.id.clone(),
+            local: true,
+            branch: None,
+            title: s.title(),
+            place: String::new(),
+            text: String::new(),
+            when: 0.0,
+            preview: String::new(),
         };
         let mut d = Dialog { entries: vec![entry(&keep), entry(&gone)], all: true, ..Default::default() }.keeping(&keep.id);
         d.key(ctrl('d'));
@@ -2602,7 +2702,10 @@ mod tests {
         let saved = std::env::var_os("HOME");
         std::env::set_var("HOME", &home);
         let (loose, nested, at_home) = (project_of(&home.join("a/b")), project_of(&home.join("repo/sub")), project_of(&home));
-        match saved { Some(h) => std::env::set_var("HOME", h), None => std::env::remove_var("HOME") }
+        match saved {
+            Some(h) => std::env::set_var("HOME", h),
+            None => std::env::remove_var("HOME"),
+        }
         assert_eq!(loose, home.join("a/b"));
         assert_eq!(nested, home.join("repo"));
         assert_eq!(at_home, home);

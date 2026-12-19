@@ -174,10 +174,7 @@ pub struct Agent {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 pub fn dir() -> PathBuf {
@@ -231,7 +228,11 @@ pub fn steps_of(id: &str, most: usize) -> String {
     }
     let steps: Vec<String> = steps.into_iter().map(|s| crate::util::clip(s.trim(), 600).to_string()).filter(|s| !s.is_empty()).collect();
     let skip = steps.len().saturating_sub(most);
-    if steps.is_empty() { "Nothing recorded for it yet.".into() } else { steps[skip..].join("\n") }
+    if steps.is_empty() {
+        "Nothing recorded for it yet.".into()
+    } else {
+        steps[skip..].join("\n")
+    }
 }
 
 /// Where messages for an agent wait. Durable, because an agent is a process: a session you want to reach may
@@ -416,8 +417,7 @@ pub fn deliver(to: &str, from: &str, from_name: &str, text: &str, outside: bool)
     let mut line = serde_json::to_string(&message).map_err(|e| e.to_string())?;
     line.push('\n');
     std::fs::create_dir_all(agent_dir(to)).map_err(|e| e.to_string())?;
-    let mut file =
-        std::fs::OpenOptions::new().create(true).append(true).open(inbox_of(to)).map_err(|e| format!("could not reach it: {e}"))?;
+    let mut file = std::fs::OpenOptions::new().create(true).append(true).open(inbox_of(to)).map_err(|e| format!("could not reach it: {e}"))?;
     file.write_all(line.as_bytes()).map_err(|e| e.to_string())
 }
 
@@ -853,10 +853,7 @@ pub fn may_start(parent: Option<&str>, max_agents: usize, max_depth: usize) -> R
 fn allows(agents: &[Agent], parent: Option<&str>, max_agents: usize, max_depth: usize) -> Result<(), String> {
     let live: Vec<&Agent> = agents.iter().filter(|a| a.live()).collect();
     if live.len() >= max_agents.max(1) {
-        return Err(format!(
-            "{} agents are already running, which is the limit (maxAgents). Wait for one to finish, or raise it in settings.",
-            live.len()
-        ));
+        return Err(format!("{} agents are already running, which is the limit (maxAgents). Wait for one to finish, or raise it in settings.", live.len()));
     }
     if let Some(parent) = parent {
         let depth = depth_of(parent, agents) + 1;
@@ -937,7 +934,6 @@ impl Handle {
             write(&self.agent);
         }
     }
-
 
     pub fn session(&mut self, session: &str) {
         if self.agent.session.as_deref() != Some(session) {
@@ -1377,10 +1373,7 @@ mod tests {
     fn depth_stops_an_agent_starting_its_own() {
         // Passed in rather than read from the environment, which is process-wide and would leak between tests
         // running side by side.
-        let agents = vec![
-            Agent::new("s", Kind::Session, None, "chat", "m"),
-            Agent::new("t", Kind::Task, Some("s"), "explore", "m"),
-        ];
+        let agents = vec![Agent::new("s", Kind::Session, None, "chat", "m"), Agent::new("t", Kind::Task, Some("s"), "explore", "m")];
         assert!(allows(&agents, Some("t"), usize::MAX, 1).is_err(), "a child may not start another one deep");
         assert!(allows(&agents, Some("t"), usize::MAX, 2).is_ok(), "raising the depth allows it");
         assert!(allows(&agents, Some("s"), usize::MAX, 1).is_ok(), "the conversation itself still may");

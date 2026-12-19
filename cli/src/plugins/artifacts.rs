@@ -82,15 +82,12 @@ impl Tool for Write {
             return ToolOutput::err("Give a plain filename: letters, digits, dash, underscore and dot, no folders.");
         };
         let Some(content) = args["content"].as_str() else { return ToolOutput::err("Give the content.") };
-        let Some(dir) = my_dir() else {
-            return ToolOutput::err("There is nowhere to write artifacts: this process is not a registered agent.")
-        };
+        let Some(dir) = my_dir() else { return ToolOutput::err("There is nowhere to write artifacts: this process is not a registered agent.") };
         let id = crate::registry::self_id().unwrap_or_default();
         match std::fs::write(dir.join(&name), content) {
-            Ok(()) => ToolOutput::ok(format!(
-                "Wrote {name} ({} bytes). Others read it as {id}/{name}; say what it contains and give that path.",
-                content.len()
-            )),
+            Ok(()) => {
+                ToolOutput::ok(format!("Wrote {name} ({} bytes). Others read it as {id}/{name}; say what it contains and give that path.", content.len()))
+            }
             Err(e) => ToolOutput::err(format!("could not write {name}: {e}")),
         }
     }

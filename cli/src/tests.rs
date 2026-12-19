@@ -274,7 +274,6 @@ fn code_is_not_read_aloud() {
     assert_eq!(c.feed("That is the whole thing.\n"), vec!["That is the whole thing."]);
 }
 
-
 /// Language names Whisper gives come down to their two-letter codes.
 #[test]
 fn whisper_language_names_become_codes() {
@@ -357,10 +356,7 @@ fn fake_telegram(message: Value) -> (String, Arc<Mutex<Vec<(String, Value)>>>) {
             let payload = json!({"ok": true, "result": result}).to_string();
             // One request per connection: without this the client keeps it open for the next call,
             // which this loop never reads, and the bridge waits for an answer that cannot come.
-            let out = format!(
-                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
-                payload.len()
-            );
+            let out = format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}", payload.len());
             let _ = stream.write_all(out.as_bytes());
         }
     });
@@ -496,14 +492,19 @@ fn fake_token_generator(answers: Vec<(u16, &'static str)>) -> (String, std::sync
             loop {
                 let mut h = String::new();
                 reader.read_line(&mut h).unwrap();
-                if h.trim().is_empty() { break; }
-                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") { length = v.trim().parse().unwrap(); }
+                if h.trim().is_empty() {
+                    break;
+                }
+                if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                    length = v.trim().parse().unwrap();
+                }
             }
             let mut buf = vec![0; length];
             reader.read_exact(&mut buf).unwrap();
             log.lock().unwrap().push(format!("{path} {}", String::from_utf8_lossy(&buf)));
             let mut stream = stream;
-            let _ = write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+            let _ =
+                write!(stream, "HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
         }
     });
     (base, seen)
@@ -525,7 +526,10 @@ fn handoff_starts_polls_backs_off_and_collects_the_key() {
     crate::handoff::wait(&base, &started, &stop, std::time::Duration::from_millis(5), &tx);
     assert_eq!(rx.recv().unwrap(), Poll::Approved { token: "blablador-new".into(), name: "bla".into(), expires_at: "2027-12-01T00:00:00+00:00".into() });
     let seen = seen.lock().unwrap();
-    assert!(seen[0].starts_with("/api/v1/key-requests {") && seen[0].contains(r#""name":"bla (command line) on lab""#) && seen[0].contains(r#""days":365"#), "{seen:?}");
+    assert!(
+        seen[0].starts_with("/api/v1/key-requests {") && seen[0].contains(r#""name":"bla (command line) on lab""#) && seen[0].contains(r#""days":365"#),
+        "{seen:?}"
+    );
     assert!(!seen[0].contains("return_url"));
     assert_eq!(seen[1], r#"/api/v1/key-requests/poll {"request_id":"secret-id"}"#);
     assert_eq!(seen.len(), 4);
@@ -580,7 +584,16 @@ fn commands_get_no_pager_and_no_password_prompt() {
 #[test]
 fn sessions_are_found_by_what_was_said() {
     use crate::picker::{search, Entry};
-    let entry = |id: &str, title: &str, text: &str, when: f64| Entry { id: id.into(), branch: None, local: false, preview: text.into(), title: title.into(), place: "/tmp".into(), when, text: text.into() };
+    let entry = |id: &str, title: &str, text: &str, when: f64| Entry {
+        id: id.into(),
+        branch: None,
+        local: false,
+        preview: text.into(),
+        title: title.into(),
+        place: "/tmp".into(),
+        when,
+        text: text.into(),
+    };
     let all = vec![
         entry("a", "make a deck", "we fixed the chat history so the app and bla share it", 3.0),
         entry("b", "fixing history", "talked about something", 2.0),
@@ -703,7 +716,17 @@ fn config_and_status_show_the_agent_limits() {
     }
     assert!(config.contains("Agents at once") && config.contains("Agent depth"), "{config}");
     // Every setting is on the page, not only the ones with a control.
-    for shown in ["titleModel", "What auto means", "Lines before folding", "bash(cargo test*)", "bash(rm -rf *)", "web", "PreToolUse (1)", "BLA_NO_UPDATE_CHECK", "This project"] {
+    for shown in [
+        "titleModel",
+        "What auto means",
+        "Lines before folding",
+        "bash(cargo test*)",
+        "bash(rm -rf *)",
+        "web",
+        "PreToolUse (1)",
+        "BLA_NO_UPDATE_CHECK",
+        "This project",
+    ] {
         assert!(config.contains(shown), "{shown} missing:\n{config}");
     }
     // Paths are not offered on a page that writes the settings file they would move.
@@ -820,7 +843,8 @@ fn a_dropped_connection_is_tried_again_not_the_end_of_the_turn() {
                 let _ = stream.shutdown(std::net::Shutdown::Both);
                 continue;
             }
-            let out = format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {}\n\ndata: [DONE]\n\n", text("Whole answer."));
+            let out =
+                format!("HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {}\n\ndata: [DONE]\n\n", text("Whole answer."));
             stream.write_all(out.as_bytes()).unwrap();
         }
     });
@@ -831,7 +855,6 @@ fn a_dropped_connection_is_tried_again_not_the_end_of_the_turn() {
     assert!(ui.text.ends_with("Whole answer."), "{}", ui.text);
     assert_eq!(agent.session.messages.last().map(|m| m.content.as_str()), Some("Whole answer."), "only the whole answer is kept");
 }
-
 
 /// /plugins: every tab is there, the permission checks cannot be turned off, and turning an item off is written to
 /// the user's settings and read back as off.
@@ -927,7 +950,9 @@ fn an_alias_is_named_with_the_model_behind_it() {
                 {"id": "DeepSeek V4.1 Flash 1214 - fast", "root": "/p/scratch/models/DeepSeek-V4.1-Flash-1214/"}
             ]})
             .to_string();
-            let _ = stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            let _ = stream.write_all(
+                format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes(),
+            );
         }
     });
     let dir = temp();
@@ -984,8 +1009,17 @@ fn a_new_chat_is_named_on_the_side() {
                 let n = socket.read(&mut buf).unwrap_or(0);
                 got.extend_from_slice(&buf[..n]);
                 let text = String::from_utf8_lossy(&got).to_string();
-                let Some(end) = text.find("\r\n\r\n") else { if n == 0 { break } else { continue } };
-                let length = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                let Some(end) = text.find("\r\n\r\n") else {
+                    if n == 0 {
+                        break;
+                    } else {
+                        continue;
+                    }
+                };
+                let length = text[..end]
+                    .lines()
+                    .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                    .unwrap_or(0);
                 if got.len() >= end + 4 + length || n == 0 {
                     break;
                 }
@@ -998,7 +1032,13 @@ fn a_new_chat_is_named_on_the_side() {
     let shown = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let on_screen = shown.clone();
     let (tx, rx) = std::sync::mpsc::channel();
-    crate::name_chat(provider, "alias-fast".into(), "How do paint callbacks work in egui-wgpu?".into(), move |t| *on_screen.lock().unwrap() = t.to_string(), tx);
+    crate::name_chat(
+        provider,
+        "alias-fast".into(),
+        "How do paint callbacks work in egui-wgpu?".into(),
+        move |t| *on_screen.lock().unwrap() = t.to_string(),
+        tx,
+    );
     assert_eq!(rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap(), "Egui paint callbacks");
     assert_eq!(*shown.lock().unwrap(), "Egui paint callbacks");
     let request = asked.lock().unwrap().clone();

@@ -52,7 +52,8 @@ impl Api {
 
     fn post_json(&self, path: &str, body: &Value) -> Result<Value, String> {
         let key = self.live_key()?;
-        let r = self.agent.post(&format!("{}/{path}", self.endpoint)).header("Authorization", &format!("Bearer {key}")).header("Content-Type", "application/json");
+        let r =
+            self.agent.post(&format!("{}/{path}", self.endpoint)).header("Authorization", &format!("Bearer {key}")).header("Content-Type", "application/json");
         answer(r.send(body.to_string()))
     }
 
@@ -64,7 +65,12 @@ impl Api {
             body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").as_bytes());
         }
         let (name, filename, data) = file;
-        body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n").as_bytes());
+        body.extend(
+            format!(
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"; filename=\"{filename}\"\r\nContent-Type: application/octet-stream\r\n\r\n"
+            )
+            .as_bytes(),
+        );
         body.extend(data);
         body.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
         let r = self
@@ -96,7 +102,10 @@ impl Api {
             content.push(json!({"type": "text", "text": p}));
         }
         content.push(json!({"type": "image_url", "image_url": {"url": image}}));
-        let v = self.post_json("chat/completions", &json!({"model": model, "messages": [{"role": "user", "content": content}], "max_tokens": 4096, "temperature": 0}))?;
+        let v = self.post_json(
+            "chat/completions",
+            &json!({"model": model, "messages": [{"role": "user", "content": content}], "max_tokens": 4096, "temperature": 0}),
+        )?;
         Ok(v["choices"][0]["message"]["content"].as_str().unwrap_or_default().trim().to_string())
     }
 }
@@ -175,7 +184,13 @@ impl Tool for LookAtImage {
         let question = args["question"].as_str().filter(|q| !q.trim().is_empty()).unwrap_or("Describe this image in detail, including any text in it.");
         let result = read_input(ctx, &given).and_then(|(_, bytes)| data_url(&bytes)).and_then(|url| {
             // The chat's model when it can see; otherwise Blablador's vision default.
-            self.api.ask_image(&self.model, Some(question), &url).or_else(|e| if self.model != VISION_MODEL { self.api.ask_image(VISION_MODEL, Some(question), &url) } else { Err(e) })
+            self.api.ask_image(&self.model, Some(question), &url).or_else(|e| {
+                if self.model != VISION_MODEL {
+                    self.api.ask_image(VISION_MODEL, Some(question), &url)
+                } else {
+                    Err(e)
+                }
+            })
         });
         match result {
             Ok(text) => ToolOutput::ok(text),
@@ -303,7 +318,6 @@ impl Tool for TranscribeAudio {
     }
 }
 
-
 /// What bla knows without looking anything up.
 const KNOWN: &[(&str, &str)] = &[
     ("alias-ocr", "OCR (LightOnOCR): the text of a scanned page or document photo; use ocr_image"),
@@ -380,7 +394,14 @@ impl Catalog {
             }
             // Names served from the same weights share a description.
             let sibling = (!root.is_empty())
-                .then(|| self.entries.lock().unwrap().values().find(|e| e["root"].as_str() == Some(root.as_str())).and_then(|e| e["about"].as_str().map(String::from)))
+                .then(|| {
+                    self.entries
+                        .lock()
+                        .unwrap()
+                        .values()
+                        .find(|e| e["root"].as_str() == Some(root.as_str()))
+                        .and_then(|e| e["about"].as_str().map(String::from))
+                })
                 .flatten();
             let about = match KNOWN.iter().find(|(k, _)| k == id) {
                 Some((_, about)) => about.to_string(),
@@ -422,7 +443,11 @@ impl Catalog {
         let repo = root.trim_matches('/');
         if root.contains('/') && !root.starts_with('/') && repo.split('/').count() == 2 {
             if let Ok(info) = self.api.get_json(&format!("https://huggingface.co/api/models/{repo}"), false) {
-                notes.push_str(&format!("Hugging Face task: {}\nTags: {}\n", info["pipeline_tag"].as_str().unwrap_or("?"), info["tags"].as_array().map(|t| t.iter().take(20).filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()));
+                notes.push_str(&format!(
+                    "Hugging Face task: {}\nTags: {}\n",
+                    info["pipeline_tag"].as_str().unwrap_or("?"),
+                    info["tags"].as_array().map(|t| t.iter().take(20).filter_map(|x| x.as_str()).collect::<Vec<_>>().join(", ")).unwrap_or_default()
+                ));
             }
             if let Ok(card) = self.api.get_text(&format!("https://huggingface.co/{repo}/raw/main/README.md")) {
                 notes.push_str(&format!("Model card:\n{}\n", crate::util::clip(&card, 2500)));
@@ -433,7 +458,11 @@ impl Catalog {
             let query = format!("{} AI model", crate::util::clip(name, 80));
             if let Ok(found) = self.api.get_json(&format!("{SEARCH}?q={}&format=json", encode(&query)), false) {
                 for r in found["results"].as_array().into_iter().flatten().take(4) {
-                    notes.push_str(&format!("- {}: {}\n", r["title"].as_str().unwrap_or_default(), crate::util::clip(r["content"].as_str().unwrap_or_default(), 300)));
+                    notes.push_str(&format!(
+                        "- {}: {}\n",
+                        r["title"].as_str().unwrap_or_default(),
+                        crate::util::clip(r["content"].as_str().unwrap_or_default(), 300)
+                    ));
                 }
             }
         }
@@ -460,7 +489,8 @@ impl Catalog {
                 None => unknown.push(id.clone()),
             }
         }
-        let mut lines: Vec<String> = by_about.into_iter().map(|(k, ids)| format!("- {}: {}", ids.join(", "), k.split('\u{0}').nth(1).unwrap_or_default())).collect();
+        let mut lines: Vec<String> =
+            by_about.into_iter().map(|(k, ids)| format!("- {}: {}", ids.join(", "), k.split('\u{0}').nth(1).unwrap_or_default())).collect();
         if !unknown.is_empty() {
             lines.push(format!("- not described yet: {}", unknown.join(", ")));
         }

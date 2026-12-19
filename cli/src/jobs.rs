@@ -44,7 +44,6 @@ impl Buffer {
             self.dropped += cut;
         }
     }
-
 }
 
 /// What kind of work it is. The user sees this as the difference between a command and an agent; everything
@@ -414,7 +413,11 @@ fn complete(bytes: &[u8]) -> &[u8] {
                         _ => 1,
                     };
                     let tail = &bytes[i..];
-                    if tail.len() < need && std::str::from_utf8(tail).is_err_and(|e| e.error_len().is_none()) { &bytes[..i] } else { bytes }
+                    if tail.len() < need && std::str::from_utf8(tail).is_err_and(|e| e.error_len().is_none()) {
+                        &bytes[..i]
+                    } else {
+                        bytes
+                    }
                 }
                 None => bytes,
             }
@@ -425,7 +428,11 @@ fn complete(bytes: &[u8]) -> &[u8] {
                 [.., a, b] => Some(if matches!(e, Encoding::Utf16Be { .. }) { u16::from_be_bytes([*a, *b]) } else { u16::from_le_bytes([*a, *b]) }),
                 _ => None,
             };
-            if last.is_some_and(|u| (0xD800..0xDC00).contains(&u)) { &even[..even.len() - 2] } else { even }
+            if last.is_some_and(|u| (0xD800..0xDC00).contains(&u)) {
+                &even[..even.len() - 2]
+            } else {
+                even
+            }
         }
         None if bytes.len() < 16 => &[],
         None => bytes,
@@ -463,7 +470,23 @@ impl Jobs {
         let mut list = self.list.lock().unwrap();
         let id = list.iter().map(|j| j.id).max().unwrap_or(0) + 1;
         let name = name.filter(|n| !n.trim().is_empty()).map(String::from).unwrap_or_else(|| util::clip(what, 40).to_string());
-        list.push(Job { id, name, what: what.to_string(), sort, body, output, read: 0, read_tail: Vec::new(), started: Instant::now(), agent, tell: None, log: None, code: None, detached: false, dir: None });
+        list.push(Job {
+            id,
+            name,
+            what: what.to_string(),
+            sort,
+            body,
+            output,
+            read: 0,
+            read_tail: Vec::new(),
+            started: Instant::now(),
+            agent,
+            tell: None,
+            log: None,
+            code: None,
+            detached: false,
+            dir: None,
+        });
         id
     }
 
@@ -859,7 +882,10 @@ impl Jobs {
         // One line per job, whatever it is running. A command can be a whole script, and left as written it
         // broke the listing into pieces that read as jobs of their own — so it is flattened to one line
         // before it is cut.
-        all.iter().map(|j| format!("{}  {}  {}  {}  ({})", j.id, j.name, j.sort.label(), j.status, util::clip(&one_line(&j.what), 100))).collect::<Vec<_>>().join("\n")
+        all.iter()
+            .map(|j| format!("{}  {}  {}  {}  ({})", j.id, j.name, j.sort.label(), j.status, util::clip(&one_line(&j.what), 100)))
+            .collect::<Vec<_>>()
+            .join("\n")
     }
 }
 

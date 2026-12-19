@@ -102,9 +102,7 @@ pub fn read_key_or_answer(rx: &std::sync::mpsc::Receiver<Poll>) -> Input {
             Ok(true) => match event::read() {
                 Ok(Event::Key(k)) if k.kind != KeyEventKind::Release => match k.code {
                     KeyCode::Enter => break Input::Typed(typed),
-                    KeyCode::Char('c') | KeyCode::Char('d') if k.modifiers.contains(KeyModifiers::CONTROL) => {
-                        break Input::Typed(String::new())
-                    }
+                    KeyCode::Char('c') | KeyCode::Char('d') if k.modifiers.contains(KeyModifiers::CONTROL) => break Input::Typed(String::new()),
                     KeyCode::Char(c) => typed.push(c),
                     KeyCode::Backspace => {
                         typed.pop();

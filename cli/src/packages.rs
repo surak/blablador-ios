@@ -166,7 +166,10 @@ pub fn fetch(text: &str, cwd: &Path) -> Result<Fetched, String> {
     let name = if skill {
         crate::recipe::header(&std::fs::read_to_string(staging.join("SKILL.md")).unwrap_or_default()).0.name
     } else {
-        read_json(&staging.join(".claude-plugin").join("plugin.json"))["name"].as_str().or(read_json(&staging.join("plugin.json"))["name"].as_str()).map(String::from)
+        read_json(&staging.join(".claude-plugin").join("plugin.json"))["name"]
+            .as_str()
+            .or(read_json(&staging.join("plugin.json"))["name"].as_str())
+            .map(String::from)
     }
     .unwrap_or_else(|| default_name(text));
     if !crate::plugins::skills::valid_name(&name) {
@@ -307,11 +310,7 @@ pub fn describe(d: &Path) -> Vec<String> {
         v
     };
     let skills = names("skills", &|p| p.join("SKILL.md").is_file());
-    let recipes: Vec<String> = skills
-        .iter()
-        .filter(|s| crate::recipe::from_folder(&d.join("skills").join(s), s).is_some())
-        .cloned()
-        .collect();
+    let recipes: Vec<String> = skills.iter().filter(|s| crate::recipe::from_folder(&d.join("skills").join(s), s).is_some()).cloned().collect();
     let plain: Vec<&String> = skills.iter().filter(|s| !recipes.contains(s)).collect();
     if !plain.is_empty() {
         out.push(format!("skills: {}", plain.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ")));
@@ -347,14 +346,21 @@ pub fn describe(d: &Path) -> Vec<String> {
     for (event, groups) in hooks.as_object().into_iter().flatten() {
         for group in groups.as_array().into_iter().flatten() {
             for h in group["hooks"].as_array().into_iter().flatten() {
-                out.push(format!("hook on {event}{}: runs `{}`", group["matcher"].as_str().filter(|m| !m.is_empty()).map(|m| format!(" ({m})")).unwrap_or_default(), h["command"].as_str().unwrap_or("?")));
+                out.push(format!(
+                    "hook on {event}{}: runs `{}`",
+                    group["matcher"].as_str().filter(|m| !m.is_empty()).map(|m| format!(" ({m})")).unwrap_or_default(),
+                    h["command"].as_str().unwrap_or("?")
+                ));
             }
         }
     }
     let mcp = read_json(&d.join(".mcp.json"));
     for (name, s) in mcp["mcpServers"].as_object().into_iter().flatten() {
         let what = match (s["command"].as_str(), s["url"].as_str()) {
-            (Some(c), _) => format!("runs `{c}{}`", s["args"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!(" {x}")).collect::<String>()).unwrap_or_default()),
+            (Some(c), _) => format!(
+                "runs `{c}{}`",
+                s["args"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!(" {x}")).collect::<String>()).unwrap_or_default()
+            ),
             (None, Some(u)) => format!("connects to {u}"),
             _ => "an MCP server".into(),
         };
@@ -531,7 +537,11 @@ mod tests {
         std::fs::create_dir_all(at.join("agents")).unwrap();
         std::fs::write(at.join("agents/checker.md"), "---\nname: checker\ndescription: Checks\ntools: Read, Grep\nmodel: sonnet\n---\nCheck.").unwrap();
         std::fs::create_dir_all(at.join("hooks")).unwrap();
-        std::fs::write(at.join("hooks/hooks.json"), r#"{"hooks":{"PreToolUse":[{"matcher":"bash","hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/guard.sh"}]}]}}"#).unwrap();
+        std::fs::write(
+            at.join("hooks/hooks.json"),
+            r#"{"hooks":{"PreToolUse":[{"matcher":"bash","hooks":[{"type":"command","command":"${CLAUDE_PLUGIN_ROOT}/guard.sh"}]}]}}"#,
+        )
+        .unwrap();
         std::fs::write(at.join(".mcp.json"), r#"{"mcpServers":{"notes":{"command":"node","args":["server.js"]}}}"#).unwrap();
     }
 
@@ -539,7 +549,10 @@ mod tests {
     fn sources_are_github_names_git_urls_or_folders() {
         let here = temp("src");
         assert_eq!(source(here.to_str().unwrap(), &here).unwrap(), Source::Folder(here.clone()));
-        assert_eq!(source("anthropics/skills#v2", &here).unwrap(), Source::Git { url: "https://github.com/anthropics/skills.git".into(), reference: Some("v2".into()) });
+        assert_eq!(
+            source("anthropics/skills#v2", &here).unwrap(),
+            Source::Git { url: "https://github.com/anthropics/skills.git".into(), reference: Some("v2".into()) }
+        );
         assert_eq!(source("https://git.example.org/a/b.git", &here).unwrap(), Source::Git { url: "https://git.example.org/a/b.git".into(), reference: None });
         assert!(source("not a source at all", &here).is_err());
         assert!(source("", &here).is_err());
@@ -552,7 +565,14 @@ mod tests {
         let fetched = fetch(from.to_str().unwrap(), &from).unwrap();
         assert_eq!(fetched.name, "tidy-kit");
         let shown = fetched.contents.join("\n");
-        for expect in ["skills: tidy", "recipes: release", "agent type checker: the mode it is started in, tools read, grep", "runs `", "/guard.sh`", "MCP server notes: runs `node server.js`"] {
+        for expect in [
+            "skills: tidy",
+            "recipes: release",
+            "agent type checker: the mode it is started in, tools read, grep",
+            "runs `",
+            "/guard.sh`",
+            "MCP server notes: runs `node server.js`",
+        ] {
             assert!(shown.contains(expect), "{expect} missing from:\n{shown}");
         }
         assert!(!shown.contains("${CLAUDE_PLUGIN_ROOT}"), "the package's folder is filled in: {shown}");
@@ -578,7 +598,9 @@ mod tests {
         }
         let repo = temp("repo");
         std::fs::write(repo.join("SKILL.md"), "---\nname: one-skill\ndescription: Just one\n---\nDo it.").unwrap();
-        let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success());
+        let git = |args: &[&str]| {
+            assert!(Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success())
+        };
         git(&["init", "-q"]);
         git(&["add", "-A"]);
         git(&["commit", "-qm", "one"]);
@@ -605,7 +627,9 @@ mod tests {
         std::fs::write(repo.join(".claude-plugin/plugin.json"), format!("{{\"name\": \"kit-{tag}\"}}")).unwrap();
         std::fs::create_dir_all(repo.join("skills/tidy")).unwrap();
         std::fs::write(repo.join("skills/tidy/SKILL.md"), "---\nname: tidy\ndescription: Tidy\n---\nTidy.").unwrap();
-        let git = |args: &[&str]| assert!(Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success());
+        let git = |args: &[&str]| {
+            assert!(Command::new("git").arg("-C").arg(&repo).args(["-c", "user.name=t", "-c", "user.email=t@t"]).args(args).output().unwrap().status.success())
+        };
         git(&["init", "-q"]);
         git(&["add", "-A"]);
         git(&["commit", "-qm", "one"]);
@@ -614,7 +638,11 @@ mod tests {
         assert!(check_update(&name).unwrap().is_none(), "up to date");
         // Upstream adds a hook.
         std::fs::create_dir_all(repo.join("hooks")).unwrap();
-        std::fs::write(repo.join("hooks/hooks.json"), r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/guard.sh"}]}]}}"#).unwrap();
+        std::fs::write(
+            repo.join("hooks/hooks.json"),
+            r#"{"hooks": {"PreToolUse": [{"hooks": [{"type": "command", "command": "${CLAUDE_PLUGIN_ROOT}/guard.sh"}]}]}}"#,
+        )
+        .unwrap();
         git(&["add", "-A"]);
         git(&["commit", "-qm", "add a guard"]);
         let update = check_update(&name).unwrap().expect("there is something new");
@@ -693,7 +721,10 @@ mod tests {
         std::fs::write(one.join("team.json"), r#"{"units": [{"id": "a", "goal": "g", "check": "cargo test"}], "planner": false}"#).unwrap();
         let fetched = fetch(one.to_str().unwrap(), &one).unwrap();
         let said = fetched.contents.join("\n");
-        assert!(said.contains("recipe solo-team: a strict team, no planner: first: a") && said.contains("unit a: type worker, its check runs `cargo test`"), "{said}");
+        assert!(
+            said.contains("recipe solo-team: a strict team, no planner: first: a") && said.contains("unit a: type worker, its check runs `cargo test`"),
+            "{said}"
+        );
         discard(fetched);
         let _ = std::fs::remove_dir_all(&one);
         let _ = std::fs::remove_dir_all(&pkg);

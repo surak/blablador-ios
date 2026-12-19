@@ -108,10 +108,7 @@ mode:
 ";
 
 pub fn built_in() -> Vec<AgentType> {
-    [EXPLORE, GENERAL, WORKER, PLANNER, MEMBER]
-        .iter()
-        .map(|text| parse(text, "built-in").expect("a built-in agent type must parse"))
-        .collect()
+    [EXPLORE, GENERAL, WORKER, PLANNER, MEMBER].iter().map(|text| parse(text, "built-in").expect("a built-in agent type must parse")).collect()
 }
 
 /// Where agent types are read from, and whether each place is a package's.
@@ -157,7 +154,10 @@ pub fn for_unit(mut t: AgentType, independent: bool, from_package: bool) -> Agen
         }
     }
     if from_package && (t.mode.is_empty() || t.mode == "yolo") {
-        t.notes.push(format!("a package's recipe runs it in mode {PACKAGE_UNIT_MODE}, not {}", if t.mode.is_empty() { "the mode it is started in" } else { "yolo" }));
+        t.notes.push(format!(
+            "a package's recipe runs it in mode {PACKAGE_UNIT_MODE}, not {}",
+            if t.mode.is_empty() { "the mode it is started in" } else { "yolo" }
+        ));
         t.mode = PACKAGE_UNIT_MODE.into();
     }
     t
@@ -302,8 +302,17 @@ pub fn parse(text: &str, source: &str) -> Result<AgentType, String> {
 /// Claude Code's tool names, mapped to bla's where one exists. A name bla does not have is dropped, and said.
 fn claude_tools(names: Vec<String>, notes: &mut Vec<String>) -> Vec<String> {
     const MAP: &[(&str, &str)] = &[
-        ("Read", "read"), ("Write", "write"), ("Edit", "edit"), ("MultiEdit", "edit"), ("Bash", "bash"), ("Grep", "grep"),
-        ("Glob", "glob"), ("WebFetch", "read_page"), ("WebSearch", "web_search"), ("Task", "agent"), ("Agent", "agent"),
+        ("Read", "read"),
+        ("Write", "write"),
+        ("Edit", "edit"),
+        ("MultiEdit", "edit"),
+        ("Bash", "bash"),
+        ("Grep", "grep"),
+        ("Glob", "glob"),
+        ("WebFetch", "read_page"),
+        ("WebSearch", "web_search"),
+        ("Task", "agent"),
+        ("Agent", "agent"),
     ];
     let mut out: Vec<String> = Vec::new();
     for n in names {
@@ -448,7 +457,11 @@ mod tests {
     /// it asks. Each change is noted for the page.
     #[test]
     fn a_claude_code_agent_file_is_read_and_its_changes_noted() {
-        let t = parse("---\nname: checker\ndescription: Checks\ntools:\n  - Read\n  - Grep\n  - NotebookEdit\nmodel: sonnet\npermissionMode: acceptEdits\n---\nCheck it.", "pkg").unwrap();
+        let t = parse(
+            "---\nname: checker\ndescription: Checks\ntools:\n  - Read\n  - Grep\n  - NotebookEdit\nmodel: sonnet\npermissionMode: acceptEdits\n---\nCheck it.",
+            "pkg",
+        )
+        .unwrap();
         assert_eq!(t.tools, Some(vec!["read".to_string(), "grep".to_string()]));
         assert_eq!(t.model, None, "Claude's model is not asked of Blablador");
         assert_eq!(t.mode, "accept-edits");

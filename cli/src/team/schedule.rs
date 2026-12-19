@@ -82,7 +82,9 @@ fn dep(plan: &Plan, name: &str, held: &BTreeSet<String>) -> Dep {
 /// Whether `u` could start now as far as the plan goes: not started, everything it waits for done, and — a `last` one —
 /// every other unit ended. What a team-unit's share of the slots is counted against (`nest`).
 pub(super) fn may_start(plan: &Plan, u: &Unit) -> bool {
-    u.open() && u.after.iter().all(|d| matches!(dep(plan, d, &BTreeSet::new()), Dep::Done)) && (!u.last || plan.units.iter().filter(|x| !x.last).all(Unit::ended))
+    u.open()
+        && u.after.iter().all(|d| matches!(dep(plan, d, &BTreeSet::new()), Dep::Done))
+        && (!u.last || plan.units.iter().filter(|x| !x.last).all(Unit::ended))
 }
 
 /// Which units start now and which are dropped. A unit starts when everything it waits for is done, the planner's
@@ -211,7 +213,11 @@ impl Team {
             let p = self.plan.lock().unwrap();
             let group = p.unit(id).and_then(|u| u.group().map(String::from));
             let members: Vec<(String, String)> = match &group {
-                Some(g) => p.members(g).iter().map(|m| (m.id.clone(), if m.id == id { why.unwrap_or(m.error.as_str()).to_string() } else { m.error.clone() })).collect(),
+                Some(g) => p
+                    .members(g)
+                    .iter()
+                    .map(|m| (m.id.clone(), if m.id == id { why.unwrap_or(m.error.as_str()).to_string() } else { m.error.clone() }))
+                    .collect(),
                 None => vec![(id.to_string(), why.map(String::from).unwrap_or_else(|| p.unit(id).map(|u| u.error.clone()).unwrap_or_default()))],
             };
             (members, p.on_fail(), p.has_planner())
@@ -222,20 +228,21 @@ impl Team {
         let mut hold = (matches!(on_fail, OnFail::Planner) && planner).then(|| self.hold(&ids));
         // The mark and whether its race goes on, under one lock: two members giving up at once each saw the other still
         // running, so neither applied on_fail and the race ended with nothing done about it.
-        let (reason, others_open) = self.with_plan(|p| {
-            let group = p.unit(id).and_then(|u| u.group().map(String::from));
-            let u = p.unit_mut(id)?;
-            u.status = "gave up".into();
-            if let Some(w) = why.filter(|w| !w.is_empty()) {
-                u.error = w.to_string();
-            } else if u.error.is_empty() {
-                u.error = "every try failed its check".into();
-            }
-            let reason = u.error.clone();
-            let others_open = group.is_some() && p.members(group.as_deref().unwrap_or_default()).iter().any(|m| m.id != id && !m.ended());
-            Some((reason, others_open))
-        })
-        .map_or((None, false), |(r, o)| (Some(r), o));
+        let (reason, others_open) = self
+            .with_plan(|p| {
+                let group = p.unit(id).and_then(|u| u.group().map(String::from));
+                let u = p.unit_mut(id)?;
+                u.status = "gave up".into();
+                if let Some(w) = why.filter(|w| !w.is_empty()) {
+                    u.error = w.to_string();
+                } else if u.error.is_empty() {
+                    u.error = "every try failed its check".into();
+                }
+                let reason = u.error.clone();
+                let others_open = group.is_some() && p.members(group.as_deref().unwrap_or_default()).iter().any(|m| m.id != id && !m.ended());
+                Some((reason, others_open))
+            })
+            .map_or((None, false), |(r, o)| (Some(r), o));
         let ending = self.stop.load(Ordering::Relaxed) || self.wrapping.load(Ordering::Relaxed);
         let then = if others_open || ending {
             Then::Nothing
@@ -343,9 +350,15 @@ impl Team {
                     });
                     self.win(id);
                     self.save_handoff(id, &answer);
-                    self.post(&self.with_planner(&[]), &format!("check of {id} ({}) after its parts passed: {}", crate::util::clip(what, 80), crate::util::clip(t, 300)));
+                    self.post(
+                        &self.with_planner(&[]),
+                        &format!("check of {id} ({}) after its parts passed: {}", crate::util::clip(what, 80), crate::util::clip(t, 300)),
+                    );
                 }
-                Err(e) => self.post(&self.with_planner(&[]), &format!("check of {id} ({}) after its parts failed: {}", crate::util::clip(what, 80), crate::util::clip(e, 600))),
+                Err(e) => self.post(
+                    &self.with_planner(&[]),
+                    &format!("check of {id} ({}) after its parts failed: {}", crate::util::clip(what, 80), crate::util::clip(e, 600)),
+                ),
             }
             result.err()
         };
@@ -423,7 +436,11 @@ impl Team {
         // Any git failure keeps the folder as it is, listed: never removed, nor its branch deleted, on a failure read as
         // "nothing to keep".
         let keep = |what: &str, e: String| {
-            self.shelved.lock().unwrap().push(format!("{} ({id}: {why}; its work could not be {what}: {})", folder.display(), crate::util::clip(e.trim(), 160)));
+            self.shelved.lock().unwrap().push(format!(
+                "{} ({id}: {why}; its work could not be {what}: {})",
+                folder.display(),
+                crate::util::clip(e.trim(), 160)
+            ));
         };
         if let Err(e) = git(folder, &["add", "-A"]) {
             return keep("staged", e);
@@ -584,7 +601,8 @@ impl Exec for Team {
             return Err(engine::WITHDRAWN.into());
         }
         // It reached its cap between tries: no other try, it gives up.
-        let at_cap = self.notices.lock().unwrap().get(&unit.id).is_some_and(|n| n.1 == super::Notice::Cap) || self.capped.lock().unwrap().contains_key(&unit.id);
+        let at_cap =
+            self.notices.lock().unwrap().get(&unit.id).is_some_and(|n| n.1 == super::Notice::Cap) || self.capped.lock().unwrap().contains_key(&unit.id);
         if at_cap {
             self.capped.lock().unwrap().entry(unit.id.clone()).or_default();
             return Err(engine::WITHDRAWN.into());
@@ -633,7 +651,13 @@ impl Exec for Team {
         let prompt = self.unit_prompt(&unit, carry, &folder);
         let owner = self.plan.lock().unwrap().owner.clone();
         let id = crate::registry::new_id();
-        let handle = Arc::new(Mutex::new(crate::registry::Handle::start(&id, crate::registry::Kind::Member, Some(&owner).filter(|o| !o.is_empty()).map(|o| o.as_str()), &unit.id, model)));
+        let handle = Arc::new(Mutex::new(crate::registry::Handle::start(
+            &id,
+            crate::registry::Kind::Member,
+            Some(&owner).filter(|o| !o.is_empty()).map(|o| o.as_str()),
+            &unit.id,
+            model,
+        )));
         handle.lock().unwrap().under(&kind.name);
         handle.lock().unwrap().state(crate::registry::State::Working);
         self.with_plan(|p| {
@@ -778,7 +802,10 @@ impl Exec for Team {
             Ok(t) => ("passed", t.clone()),
             Err(e) => ("failed", e.clone()),
         };
-        self.post(&self.with_planner(&[&unit.id]), &format!("check of {} ({}) {verdict}: {}", unit.id, crate::util::clip(what, 80), crate::util::clip(detail.trim(), 600)));
+        self.post(
+            &self.with_planner(&[&unit.id]),
+            &format!("check of {} ({}) {verdict}: {}", unit.id, crate::util::clip(what, 80), crate::util::clip(detail.trim(), 600)),
+        );
         result.map(|_| ())
     }
 
@@ -864,7 +891,14 @@ mod tests {
     use std::process::Command;
 
     fn unit(id: &str, after: &[&str]) -> Unit {
-        Unit { id: id.into(), goal: format!("do {id}"), after: after.iter().map(|s| s.to_string()).collect(), kind: "worker".into(), status: "pending".into(), ..Unit::default() }
+        Unit {
+            id: id.into(),
+            goal: format!("do {id}"),
+            after: after.iter().map(|s| s.to_string()).collect(),
+            kind: "worker".into(),
+            status: "pending".into(),
+            ..Unit::default()
+        }
     }
 
     fn with(mut u: Unit, f: impl FnOnce(&mut Unit)) -> Unit {
@@ -935,7 +969,8 @@ mod tests {
     #[test]
     fn two_units_settling_at_once_queue_the_next_unit_once() {
         let root = scratch("queue");
-        let plan = Plan { units: vec![status(unit("a", &[]), "done"), status(unit("b", &[]), "done"), unit("c", &["a", "b"]), unit("d", &["a"])], ..Plan::default() };
+        let plan =
+            Plan { units: vec![status(unit("a", &[]), "done"), status(unit("b", &[]), "done"), unit("c", &["a", "b"]), unit("d", &["a"])], ..Plan::default() };
         let t = team(&root, plan);
         let handed: Vec<String> = std::thread::scope(|scope| {
             let all: Vec<_> = (0..8).map(|_| scope.spawn(|| t.take_ready().into_iter().map(|j| j.key).collect::<Vec<_>>())).collect();
@@ -1030,11 +1065,13 @@ mod tests {
     #[test]
     fn one_unit_of_a_race_wins_and_a_late_pass_counts_for_nothing() {
         let root = scratch("race");
-        let racer = |id: &str| with(status(unit(id, &[]), "running"), |u| {
-            u.race = "r".into();
-            u.check = "none".into();
-            u.kind = "explore".into();
-        });
+        let racer = |id: &str| {
+            with(status(unit(id, &[]), "running"), |u| {
+                u.race = "r".into();
+                u.check = "none".into();
+                u.kind = "explore".into();
+            })
+        };
         let plan = Plan { units: vec![racer("p1"), racer("p2"), racer("p3"), unit("w", &["r"])], ..Plan::default() };
         let t = team(&root, plan);
         let flag = Arc::new(AtomicBool::new(false));
@@ -1071,10 +1108,12 @@ mod tests {
         }
         let root = scratch("race-git");
         let repo = repo(&root);
-        let racer = |id: &str| with(status(unit(id, &[]), "running"), |u| {
-            u.race = "r".into();
-            u.check = "none".into();
-        });
+        let racer = |id: &str| {
+            with(status(unit(id, &[]), "running"), |u| {
+                u.race = "r".into();
+                u.check = "none".into();
+            })
+        };
         let t = team(&root, Plan { units: vec![racer("p1"), racer("p2")], cwd: repo.clone(), budget: 10, ..Plan::default() });
         let one = t.folder_for(&at(&t, "p1"), false).unwrap();
         let two = t.folder_for(&at(&t, "p2"), false).unwrap();
@@ -1233,10 +1272,7 @@ mod tests {
     #[test]
     fn units_in_a_race_never_widen_and_no_job_waits_in_the_engine() {
         let root = scratch("widen");
-        let plan = Plan {
-            units: vec![with(unit("r1", &[]), |u| u.race = "r".into()), unit("plain", &["r1"])],
-            ..Plan::default()
-        };
+        let plan = Plan { units: vec![with(unit("r1", &[]), |u| u.race = "r".into()), unit("plain", &["r1"])], ..Plan::default() };
         let t = team(&root, plan);
         let p = t.plan.lock().unwrap().clone();
         let job = |id: &str| t.job_for(&p, p.unit(id).unwrap());
@@ -1307,7 +1343,11 @@ mod tests {
     fn the_reserve_keeps_the_last_units_alive_through_a_wrap_up() {
         use crate::team::{reserve, wrap_up_due};
         let last = with(unit("z", &[]), |u| u.last = true);
-        let plan = Plan { budget: 100, units: vec![status(unit("a", &[]), "running"), status(unit("b", &[]), "running"), unit("c", &[]), last.clone()], ..Plan::default() };
+        let plan = Plan {
+            budget: 100,
+            units: vec![status(unit("a", &[]), "running"), status(unit("b", &[]), "running"), unit("c", &[]), last.clone()],
+            ..Plan::default()
+        };
         assert_eq!(reserve(&plan), 20, "a fifth");
         assert_eq!(reserve(&Plan { budget: 30, ..plan.clone() }), 10, "at least 10");
         assert_eq!(reserve(&Plan { budget: 100, units: vec![unit("a", &[])], ..Plan::default() }), 5, "no last units: the summary turn");
@@ -1469,10 +1509,21 @@ mod tests {
     #[test]
     fn a_unit_at_its_cap_is_checked_on_its_handoff_then_gives_up() {
         use crate::team::unit_cap;
-        let four = Plan { budget: 200, units: vec![unit("a", &[]), unit("b", &[]), unit("c", &[]), unit("d", &[])], spec: strict(OnFail::Stop), ..Plan::default() };
+        let four =
+            Plan { budget: 200, units: vec![unit("a", &[]), unit("b", &[]), unit("c", &[]), unit("d", &[])], spec: strict(OnFail::Stop), ..Plan::default() };
         assert_eq!(unit_cap(&four, &four.units[0]), 100, "half the budget when more than one unit is planned");
         assert_eq!(unit_cap(&four, &with(unit("e", &[]), |u| u.budget = Some(30))), 30, "unless the unit says");
-        let sub = Plan { units: vec![unit("a", &[]), unit("b", &[]), with(unit("s", &[]), |u| { u.recipe = "review".into(); u.budget = Some(100) })], ..four.clone() };
+        let sub = Plan {
+            units: vec![
+                unit("a", &[]),
+                unit("b", &[]),
+                with(unit("s", &[]), |u| {
+                    u.recipe = "review".into();
+                    u.budget = Some(100)
+                }),
+            ],
+            ..four.clone()
+        };
         assert_eq!(unit_cap(&sub, &sub.units[0]), 50, "a sub-team's budget is handed down first, then half of the rest");
         assert_eq!(unit_cap(&Plan { budget: 40, ..four.clone() }, &four.units[0]), 20, "at least 20");
 
@@ -1580,7 +1631,9 @@ mod tests {
         let (_, p) = end(Some(StopCause::Budget), false);
         assert!(p.summary.starts_with("The team's request budget ran out"), "{}", p.summary);
         // Stopped from outside: one line by bla.
-        for (cause, killed, says) in [(None, true, "with its conversation"), (Some(StopCause::Parent), false, "works for stopped"), (Some(StopCause::LostRace), false, "won the race")] {
+        for (cause, killed, says) in
+            [(None, true, "with its conversation"), (Some(StopCause::Parent), false, "works for stopped"), (Some(StopCause::LostRace), false, "won the race")]
+        {
             let (_, p) = end(cause, killed);
             assert!(p.summary.contains(says) && p.summary.ends_with("1 of 3 units were done.") && !p.summary.contains('\n'), "{}", p.summary);
         }
@@ -1629,7 +1682,15 @@ mod tests {
         assert_eq!(started, ["c"]);
         assert_eq!(at(&t, "d").status, "dropped", "on_fail: continue");
         // A part that ends without passing drops the original, and what waits for it.
-        let plan = Plan { units: vec![with(status(unit("x", &[]), "split"), |u| u.parts = vec!["x1".into(), "x2".into()]), status(unit("x1", &[]), "dropped"), unit("x2", &[]), unit("y", &["x"])], ..Plan::default() };
+        let plan = Plan {
+            units: vec![
+                with(status(unit("x", &[]), "split"), |u| u.parts = vec!["x1".into(), "x2".into()]),
+                status(unit("x1", &[]), "dropped"),
+                unit("x2", &[]),
+                unit("y", &["x"]),
+            ],
+            ..Plan::default()
+        };
         let r = ready(&plan, &moment());
         assert!(r.drop.iter().any(|(id, why)| id == "x" && why.contains("x1 was dropped")) && r.drop.iter().any(|(id, _)| id == "y"), "{r:?}");
         let _ = std::fs::remove_dir_all(&root);
@@ -1669,7 +1730,11 @@ mod tests {
         let p = t.plan.lock().unwrap().clone();
         assert_eq!(p.stop_cause, Some(StopCause::Finished));
         assert!(p.summary.starts_with("Every unit ended."), "{}", p.summary);
-        assert!(p.summary.contains("proved by induction") && p.summary.contains("w (done):\nIn plain words"), "the last unit's answer is always there: {}", p.summary);
+        assert!(
+            p.summary.contains("proved by induction") && p.summary.contains("w (done):\nIn plain words"),
+            "the last unit's answer is always there: {}",
+            p.summary
+        );
         let _ = std::fs::remove_dir_all(&root);
     }
 }

@@ -40,10 +40,7 @@ struct Line {
 }
 
 fn now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
 fn path() -> PathBuf {
@@ -98,11 +95,8 @@ fn tidy() {
         return;
     }
     let now = now();
-    let keep: Vec<Line> = holds()
-        .into_iter()
-        .filter(|(_, (until, _))| *until > now)
-        .map(|(model, (until, asked))| Line { model, until, asked, at: now })
-        .collect();
+    let keep: Vec<Line> =
+        holds().into_iter().filter(|(_, (until, _))| *until > now).map(|(model, (until, asked))| Line { model, until, asked, at: now }).collect();
     let mut text = String::new();
     for line in &keep {
         if let Ok(one) = serde_json::to_string(line) {
@@ -171,15 +165,11 @@ pub fn advise(model: &str) -> Advice {
     }
 }
 
-
 /// The models under a hold right now, longest first, for a page or a viewer to show.
 pub fn waiting() -> Vec<(String, Duration)> {
     let now = now();
-    let mut out: Vec<(String, Duration)> = holds()
-        .into_iter()
-        .filter(|(_, (until, _))| *until > now)
-        .map(|(model, (until, _))| (model, Duration::from_secs(until - now)))
-        .collect();
+    let mut out: Vec<(String, Duration)> =
+        holds().into_iter().filter(|(_, (until, _))| *until > now).map(|(model, (until, _))| (model, Duration::from_secs(until - now))).collect();
     out.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     out
 }
@@ -265,7 +255,6 @@ mod tests {
         refused("   ", Some(30));
         assert!(!waiting().iter().any(|(name, _)| name.trim().is_empty()));
     }
-
 
     /// A model that was never held does not get a line every time it answers: this file is for refusals.
     #[test]

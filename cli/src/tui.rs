@@ -14,8 +14,8 @@ use crate::price;
 use crate::ui::{Approval, Ui};
 use ratatui::crossterm::event::{
     self, DisableBracketedPaste, DisableFocusChange, DisableMouseCapture, EnableBracketedPaste, EnableFocusChange, EnableMouseCapture, Event, KeyCode,
-    KeyEvent, KeyEventKind, KeyModifiers,
-    KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags, PushKeyboardEnhancementFlags,
+    KeyEvent, KeyEventKind, KeyModifiers, KeyboardEnhancementFlags, MouseButton, MouseEvent, MouseEventKind, PopKeyboardEnhancementFlags,
+    PushKeyboardEnhancementFlags,
 };
 use ratatui::crossterm::terminal::{self, EnterAlternateScreen, LeaveAlternateScreen};
 use ratatui::crossterm::{cursor, execute};
@@ -192,7 +192,11 @@ const PICTURE_ROWS: u16 = 16;
 /// A picture no bigger than the screen can show: a photo is often thousands of pixels across, and was copied whole on
 /// every change of width.
 fn fit_picture(image: image::DynamicImage) -> image::DynamicImage {
-    if image.width() > 1600 || image.height() > 1600 { image.thumbnail(1600, 1600) } else { image }
+    if image.width() > 1600 || image.height() > 1600 {
+        image.thumbnail(1600, 1600)
+    } else {
+        image
+    }
 }
 
 /// A data URL's picture, decoded.
@@ -331,7 +335,18 @@ fn strip(s: &State) -> Vec<Running> {
             // Shown as a row of its own so there is always something marked as where you are.
             let known = s.tree.iter().find(|(_, _, row)| row.id == seen.id).map(|(_, _, row)| row.clone());
             let doing = if seen.past.is_some() { "read only" } else { "idle" };
-            rows.insert(0, known.unwrap_or(Running { name: seen.name.clone(), doing: doing.into(), member: seen.member, id: seen.id.clone(), job: None, seconds: 0, tokens: 0 }));
+            rows.insert(
+                0,
+                known.unwrap_or(Running {
+                    name: seen.name.clone(),
+                    doing: doing.into(),
+                    member: seen.member,
+                    id: seen.id.clone(),
+                    job: None,
+                    seconds: 0,
+                    tokens: 0,
+                }),
+            );
         }
     }
     rows
@@ -641,7 +656,18 @@ impl State {
             chord_x: false,
             toast: None,
             quit_armed: None,
-            info: Info { model: String::new(), effort: String::new(), cwd: String::new(), name: String::new(), input_tokens: 0, output_tokens: 0, congestion: None, pr: None, mode: String::new(), yolo_ok: false },
+            info: Info {
+                model: String::new(),
+                effort: String::new(),
+                cwd: String::new(),
+                name: String::new(),
+                input_tokens: 0,
+                output_tokens: 0,
+                congestion: None,
+                pr: None,
+                mode: String::new(),
+                yolo_ok: false,
+            },
             voice: None,
             hits: Hits::default(),
             stop: false,
@@ -777,7 +803,8 @@ impl Screen {
         execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange).map_err(|e| format!("terminal: {e}"))?;
         // Also before the key thread, since the terminal answers on stdin; and on the alternate screen, so a terminal
         // that prints the question instead of answering it leaves nothing behind.
-        let graphics = (std::env::var_os("BLA_NO_PICTURES").is_none()).then(|| ratatui_image::picker::Picker::from_query_stdio().unwrap_or_else(|_| ratatui_image::picker::Picker::halfblocks()));
+        let graphics = (std::env::var_os("BLA_NO_PICTURES").is_none())
+            .then(|| ratatui_image::picker::Picker::from_query_stdio().unwrap_or_else(|_| ratatui_image::picker::Picker::halfblocks()));
         let _ = execute!(out, terminal::Clear(terminal::ClearType::All));
         // Shift-Enter for a new line where the terminal can tell it apart.
         if terminal::supports_keyboard_enhancement().unwrap_or(false) {
@@ -833,7 +860,18 @@ impl Screen {
             chord_x: false,
             toast: None,
             quit_armed: None,
-            info: Info { model: String::new(), effort: String::new(), cwd: String::new(), name: String::new(), input_tokens: 0, output_tokens: 0, congestion: None, pr: None, mode: String::new(), yolo_ok: false },
+            info: Info {
+                model: String::new(),
+                effort: String::new(),
+                cwd: String::new(),
+                name: String::new(),
+                input_tokens: 0,
+                output_tokens: 0,
+                congestion: None,
+                pr: None,
+                mode: String::new(),
+                yolo_ok: false,
+            },
             voice: None,
             hits: Hits::default(),
             stop: false,
@@ -963,14 +1001,20 @@ impl Screen {
     pub fn view_agent(&self, id: &str) {
         let lines = agent_lines(id);
         let found = crate::registry::all().into_iter().find(|a| a.id == id);
-        let name = found
-            .as_ref()
-            .map(|a| if a.name.trim().is_empty() { a.kind.label().to_string() } else { a.name.clone() })
-            .unwrap_or_else(|| id.to_string());
+        let name = found.as_ref().map(|a| if a.name.trim().is_empty() { a.kind.label().to_string() } else { a.name.clone() }).unwrap_or_else(|| id.to_string());
         let member = found.as_ref().map(|a| a.kind == crate::registry::Kind::Member).unwrap_or(false);
         let retired = found.is_some_and(|a| a.state == crate::registry::State::Retired);
         self.with(|s| {
-            s.viewing = Some(Viewed { id: id.to_string(), name: crate::util::clip(&name, 18).to_string(), member, retired, lines, size: 0, looked: Some(Instant::now()), past: None });
+            s.viewing = Some(Viewed {
+                id: id.to_string(),
+                name: crate::util::clip(&name, 18).to_string(),
+                member,
+                retired,
+                lines,
+                size: 0,
+                looked: Some(Instant::now()),
+                past: None,
+            });
             // On the way back, so Enter goes back. Left where it was, it could sit on the agent you are in, and Enter
             // went into that same agent again: nothing changed, and there seemed to be no way out.
             s.agent_row = 0;
@@ -1074,15 +1118,28 @@ impl Screen {
 
     /// Starts talking: the microphone writes into the same channel the keyboard does, so a spoken
     /// question reaches the chat loop as a typed one. Returns what to tell the user.
-    pub fn start_voice(&mut self, endpoint: &str, key: String, language: Option<String>, engine: crate::voice::Engine, cancel: Arc<AtomicBool>) -> Result<String, String> {
+    pub fn start_voice(
+        &mut self,
+        endpoint: &str,
+        key: String,
+        language: Option<String>,
+        engine: crate::voice::Engine,
+        cancel: Arc<AtomicBool>,
+    ) -> Result<String, String> {
         self.stop_voice();
         let voice = crate::voice::Voice::start(endpoint, key, language.clone(), engine, None, self.send.clone(), cancel)?;
         let watch = voice.watch();
         self.with(|s| s.voice = Some(watch));
         self.voice = Some(voice);
         let language = language.map(|l| format!(" in {l}")).unwrap_or_else(|| " in the language you speak first".into());
-        let reader = if engine == crate::voice::Engine::Drama { "Drama 3 reads the answers" } else { "this computer's voice reads the answers (/voice drama for Drama 3)" };
-        Ok(format!("Talking{language}; {reader}. While an answer runs only \"stop\" is heard; Esc drops what you are saying, Ctrl-T mutes, /voice off ends it."))
+        let reader = if engine == crate::voice::Engine::Drama {
+            "Drama 3 reads the answers"
+        } else {
+            "this computer's voice reads the answers (/voice drama for Drama 3)"
+        };
+        Ok(format!(
+            "Talking{language}; {reader}. While an answer runs only \"stop\" is heard; Esc drops what you are saying, Ctrl-T mutes, /voice off ends it."
+        ))
     }
 
     /// Ends voice mode after the last answer has been said, as when the user said goodbye.
@@ -1350,7 +1407,12 @@ impl Ui for Screen {
                     item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new(), shown: None });
                     // Only a terminal that can draw it decodes it, and only a copy the size of the screen is kept.
                     item.picture = if s.graphics.is_some() {
-                        output.images.first().or(output.shown.as_ref()).and_then(|url| picture_of(url)).map(|image| Picture { image: fit_picture(image), shown: None })
+                        output
+                            .images
+                            .first()
+                            .or(output.shown.as_ref())
+                            .and_then(|url| picture_of(url))
+                            .map(|image| Picture { image: fit_picture(image), shown: None })
                     } else {
                         None
                     };
@@ -1881,7 +1943,11 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
                 // While it is working, time runs now — not to its last record. An agent waiting on a long
                 // command writes nothing, so measuring to its last line froze the clock at a second or two
                 // for exactly the jobs anyone would want to time.
-                let until = if a.state == crate::registry::State::Working { std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(a.at) } else { a.at };
+                let until = if a.state == crate::registry::State::Working {
+                    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(a.at)
+                } else {
+                    a.at
+                };
                 let row = Running {
                     name: crate::util::clip(if a.name.trim().is_empty() { a.kind.label() } else { &a.name }, 18).to_string(),
                     doing: crate::util::clip(&a.doing, 36).to_string(),
@@ -2009,7 +2075,13 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
         let mut rows: Vec<Line> = Vec::new();
         for (mine, text) in &seen.lines {
             for (i, part) in crate::picker::wrap(text, width.saturating_sub(2)).iter().enumerate() {
-                let mark = if i > 0 { "  " } else if *mine { "· " } else { "› " };
+                let mark = if i > 0 {
+                    "  "
+                } else if *mine {
+                    "· "
+                } else {
+                    "› "
+                };
                 let style = if *mine { Style::default() } else { Style::default().add_modifier(Modifier::BOLD) };
                 rows.push(Line::from(vec![Span::styled(mark, dim), Span::styled(part.to_string(), style)]));
             }
@@ -2024,171 +2096,172 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
         }
         y = transcript.height;
     } else {
-    let mut flat: Vec<(usize, usize)> = Vec::new();
-    for item in s.items.iter_mut() {
-        if let (Some(picture), Some(graphics)) = (item.picture.as_mut(), s.graphics.as_ref()) {
-            if picture.shown.as_ref().map(|p| p.0) != Some(width as u16) {
-                let size = ratatui::layout::Size::new((width as u16).saturating_sub(6).clamp(1, PICTURE_COLUMNS), PICTURE_ROWS);
-                picture.shown = graphics.new_protocol(picture.image.clone(), size, ratatui_image::Resize::Fit(None)).ok().map(|p| (width as u16, p));
-                item.cache = None;
+        let mut flat: Vec<(usize, usize)> = Vec::new();
+        for item in s.items.iter_mut() {
+            if let (Some(picture), Some(graphics)) = (item.picture.as_mut(), s.graphics.as_ref()) {
+                if picture.shown.as_ref().map(|p| p.0) != Some(width as u16) {
+                    let size = ratatui::layout::Size::new((width as u16).saturating_sub(6).clamp(1, PICTURE_COLUMNS), PICTURE_ROWS);
+                    picture.shown = graphics.new_protocol(picture.image.clone(), size, ratatui_image::Resize::Fit(None)).ok().map(|p| (width as u16, p));
+                    item.cache = None;
+                }
             }
         }
-    }
-    for (i, item) in s.items.iter_mut().enumerate() {
-        let animated = !item.done;
-        if animated || item.cache.as_ref().map(|c| c.0) != Some(width as u16) {
-            item.cache = Some((width as u16, render(item, width, tick)));
+        for (i, item) in s.items.iter_mut().enumerate() {
+            let animated = !item.done;
+            if animated || item.cache.as_ref().map(|c| c.0) != Some(width as u16) {
+                item.cache = Some((width as u16, render(item, width, tick)));
+            }
+            let n = item.cache.as_ref().map(|c| c.1.len()).unwrap_or(0);
+            flat.extend((0..n).map(|r| (i, r)));
         }
-        let n = item.cache.as_ref().map(|c| c.1.len()).unwrap_or(0);
-        flat.extend((0..n).map(|r| (i, r)));
-    }
-    let total = flat.len();
-    let height = transcript.height as usize;
-    let max_top = total.saturating_sub(height);
-    if s.top.is_some_and(|t| t >= max_top) {
-        s.top = None;
-    }
-    let top = s.top.unwrap_or(max_top);
-    let selection = s.selection.map(|(a, b)| if (a.row, a.col) <= (b.row, b.col) { (a, b) } else { (b, a) });
-    for (screen_row, &(item, r)) in flat.iter().skip(top).take(height).enumerate() {
-        let row = &s.items[item].cache.as_ref().expect("rendered").1[r];
-        let y = transcript.y + screen_row as u16;
-        frame.buffer_mut().set_line(transcript.x + 1, y, &row.line, width as u16);
-        hits.rows.push((item, top + screen_row));
-        if let Some((a, b)) = selection {
-            let abs = top + screen_row;
-            if abs >= a.row && abs <= b.row {
-                let from = if abs == a.row { a.col } else { 0 };
-                let to = if abs == b.row { b.col } else { width };
-                for x in from..to.min(width) {
-                    if let Some(cell) = frame.buffer_mut().cell_mut(Position::new(transcript.x + 1 + x as u16, y)) {
-                        cell.set_style(Style::default().add_modifier(Modifier::REVERSED));
+        let total = flat.len();
+        let height = transcript.height as usize;
+        let max_top = total.saturating_sub(height);
+        if s.top.is_some_and(|t| t >= max_top) {
+            s.top = None;
+        }
+        let top = s.top.unwrap_or(max_top);
+        let selection = s.selection.map(|(a, b)| if (a.row, a.col) <= (b.row, b.col) { (a, b) } else { (b, a) });
+        for (screen_row, &(item, r)) in flat.iter().skip(top).take(height).enumerate() {
+            let row = &s.items[item].cache.as_ref().expect("rendered").1[r];
+            let y = transcript.y + screen_row as u16;
+            frame.buffer_mut().set_line(transcript.x + 1, y, &row.line, width as u16);
+            hits.rows.push((item, top + screen_row));
+            if let Some((a, b)) = selection {
+                let abs = top + screen_row;
+                if abs >= a.row && abs <= b.row {
+                    let from = if abs == a.row { a.col } else { 0 };
+                    let to = if abs == b.row { b.col } else { width };
+                    for x in from..to.min(width) {
+                        if let Some(cell) = frame.buffer_mut().cell_mut(Position::new(transcript.x + 1 + x as u16, y)) {
+                            cell.set_style(Style::default().add_modifier(Modifier::REVERSED));
+                        }
                     }
                 }
             }
         }
-    }
-    // Pictures, over the rows kept for them, when all of a picture is on screen: one cut off at the edge would be
-    // drawn over the box or the status line.
-    let mut pictures = Vec::new();
-    let mut start = 0;
-    for item in &s.items {
-        let n = item.cache.as_ref().map(|c| c.1.len()).unwrap_or(0);
-        if let Some((_, shown)) = item.picture.as_ref().and_then(|p| p.shown.as_ref()) {
-            let h = shown.size().height as usize;
-            let at = start + n - h.min(n);
-            if at >= top && at + h <= top + height {
-                let area = Rect { x: transcript.x + 5, y: transcript.y + (at - top) as u16, width: shown.size().width, height: h as u16 };
-                frame.render_widget(ratatui_image::Image::new(shown), area);
-                // kitty keeps the picture's id in these cells' colour; half blocks are colours like any other.
-                if s.graphics.as_ref().is_some_and(|g| g.protocol_type() == ratatui_image::picker::ProtocolType::Kitty) {
-                    pictures.push(area);
+        // Pictures, over the rows kept for them, when all of a picture is on screen: one cut off at the edge would be
+        // drawn over the box or the status line.
+        let mut pictures = Vec::new();
+        let mut start = 0;
+        for item in &s.items {
+            let n = item.cache.as_ref().map(|c| c.1.len()).unwrap_or(0);
+            if let Some((_, shown)) = item.picture.as_ref().and_then(|p| p.shown.as_ref()) {
+                let h = shown.size().height as usize;
+                let at = start + n - h.min(n);
+                if at >= top && at + h <= top + height {
+                    let area = Rect { x: transcript.x + 5, y: transcript.y + (at - top) as u16, width: shown.size().width, height: h as u16 };
+                    frame.render_widget(ratatui_image::Image::new(shown), area);
+                    // kitty keeps the picture's id in these cells' colour; half blocks are colours like any other.
+                    if s.graphics.as_ref().is_some_and(|g| g.protocol_type() == ratatui_image::picker::ProtocolType::Kitty) {
+                        pictures.push(area);
+                    }
                 }
             }
+            start += n;
         }
-        start += n;
-    }
-    s.picture_areas = pictures;
-    // The scroll bar, when there is more than fits.
-    if total > height && height > 0 {
-        let bar = Rect { x: transcript.width.saturating_sub(1), y: transcript.y, width: 1, height: transcript.height };
-        let thumb = (height * height / total).max(1);
-        let pos = if max_top == 0 { 0 } else { (height - thumb) * top / max_top };
-        for i in 0..height {
-            let (symbol, style) = if i >= pos && i < pos + thumb { ("┃", Style::default().fg(ACCENT)) } else { ("│", dim) };
-            frame.buffer_mut().set_string(bar.x, bar.y + i as u16, symbol, style);
+        s.picture_areas = pictures;
+        // The scroll bar, when there is more than fits.
+        if total > height && height > 0 {
+            let bar = Rect { x: transcript.width.saturating_sub(1), y: transcript.y, width: 1, height: transcript.height };
+            let thumb = (height * height / total).max(1);
+            let pos = if max_top == 0 { 0 } else { (height - thumb) * top / max_top };
+            for i in 0..height {
+                let (symbol, style) = if i >= pos && i < pos + thumb { ("┃", Style::default().fg(ACCENT)) } else { ("│", dim) };
+                frame.buffer_mut().set_string(bar.x, bar.y + i as u16, symbol, style);
+            }
+            hits.bar = Some(bar);
+            if s.top.is_some() {
+                let below = total - (top + height);
+                let label = format!(" ↓ {below} more lines · click or End ");
+                let w = label.width() as u16;
+                let r = Rect { x: transcript.width.saturating_sub(w + 2), y: transcript.y + transcript.height - 1, width: w, height: 1 };
+                frame.render_widget(Clear, r);
+                frame.buffer_mut().set_string(r.x, r.y, &label, Style::default().fg(Color::Black).bg(ACCENT));
+                hits.jump = Some(r);
+            }
         }
-        hits.bar = Some(bar);
-        if s.top.is_some() {
-            let below = total - (top + height);
-            let label = format!(" ↓ {below} more lines · click or End ");
-            let w = label.width() as u16;
-            let r = Rect { x: transcript.width.saturating_sub(w + 2), y: transcript.y + transcript.height - 1, width: w, height: 1 };
-            frame.render_widget(Clear, r);
-            frame.buffer_mut().set_string(r.x, r.y, &label, Style::default().fg(Color::Black).bg(ACCENT));
-            hits.jump = Some(r);
-        }
-    }
-    hits.transcript = transcript;
-    hits.total = total;
-    hits.top = top;
-    // The small logo sits in the corner over the first rows, so it doesn't scroll away with the chat.
-    draw_logo(frame, transcript, tick);
+        hits.transcript = transcript;
+        hits.total = total;
+        hits.top = top;
+        // The small logo sits in the corner over the first rows, so it doesn't scroll away with the chat.
+        draw_logo(frame, transcript, tick);
 
-    // What is running, or a short message.
-    if status_h > 0 {
-        let line = if let Some((t, _)) = &s.toast {
-            Line::from(Span::styled(format!("  {t}"), Style::default().fg(ACCENT)))
-        } else {
-            Line::from(vec![
-                Span::styled(format!("  {} ", SPINNER[tick % SPINNER.len()]), Style::default().fg(ACCENT)),
-                Span::styled(format!("{}… ", s.verb), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
-                // What you can do about it, where you are already looking. The input box says this too, but
-                // only while it is empty and only in grey behind the cursor — so the one key that gets a long
-                // command out of your way was, in practice, invisible.
-                Span::styled(
-                    match crate::jobs::foreground() {
-                        Some(_) => format!("({} · Esc stops it · ", elapsed(s.since.elapsed())),
-                        None => format!("({} · Esc to stop)", elapsed(s.since.elapsed())),
-                    },
-                    dim,
-                ),
-                Span::styled(if crate::jobs::foreground().is_some() { "Ctrl-B backgrounds it" } else { "" }, Style::default().fg(ACCENT)),
-                Span::styled(if crate::jobs::foreground().is_some() { ")" } else { "" }, dim),
-            ])
-        };
-        // Where those words are, so a click on them does what they say.
-        if s.toast.is_none() && crate::jobs::foreground().is_some() {
-            let before = format!("  {} {}… ({} · Esc stops it · ", SPINNER[tick % SPINNER.len()], s.verb, elapsed(s.since.elapsed()));
-            let at = before.width() as u16;
-            hits.background = Some(Rect { x: at, y, width: "Ctrl-B backgrounds it".width() as u16, height: 1 });
+        // What is running, or a short message.
+        if status_h > 0 {
+            let line = if let Some((t, _)) = &s.toast {
+                Line::from(Span::styled(format!("  {t}"), Style::default().fg(ACCENT)))
+            } else {
+                Line::from(vec![
+                    Span::styled(format!("  {} ", SPINNER[tick % SPINNER.len()]), Style::default().fg(ACCENT)),
+                    Span::styled(format!("{}… ", s.verb), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                    // What you can do about it, where you are already looking. The input box says this too, but
+                    // only while it is empty and only in grey behind the cursor — so the one key that gets a long
+                    // command out of your way was, in practice, invisible.
+                    Span::styled(
+                        match crate::jobs::foreground() {
+                            Some(_) => format!("({} · Esc stops it · ", elapsed(s.since.elapsed())),
+                            None => format!("({} · Esc to stop)", elapsed(s.since.elapsed())),
+                        },
+                        dim,
+                    ),
+                    Span::styled(if crate::jobs::foreground().is_some() { "Ctrl-B backgrounds it" } else { "" }, Style::default().fg(ACCENT)),
+                    Span::styled(if crate::jobs::foreground().is_some() { ")" } else { "" }, dim),
+                ])
+            };
+            // Where those words are, so a click on them does what they say.
+            if s.toast.is_none() && crate::jobs::foreground().is_some() {
+                let before = format!("  {} {}… ({} · Esc stops it · ", SPINNER[tick % SPINNER.len()], s.verb, elapsed(s.since.elapsed()));
+                let at = before.width() as u16;
+                hits.background = Some(Rect { x: at, y, width: "Ctrl-B backgrounds it".width() as u16, height: 1 });
+            }
+            frame.render_widget(Paragraph::new(line), Rect { x: 0, y, width: area.width, height: 1 });
+            y += 1;
         }
-        frame.render_widget(Paragraph::new(line), Rect { x: 0, y, width: area.width, height: 1 });
-        y += 1;
-    }
 
-    // The microphone: what it is doing and how loud the room is.
-    if let Some(watch) = &s.voice {
-        let status = watch.status();
-        let symbol = match status.mode {
-            crate::voice::Mode::Speaking => "🔊",
-            crate::voice::Mode::Transcribing => "✎",
-            crate::voice::Mode::Hearing => "●",
-            crate::voice::Mode::Waiting => "⏸",
-            crate::voice::Mode::Muted => "🔇",
-            _ => "🎙",
-        };
-        // Each state says what Esc and Ctrl-T do in it, and nothing else.
-        let hint = match status.mode {
-            crate::voice::Mode::Listening => "   Esc or Ctrl-T mutes · say you're done, or /voice off",
-            // While a request runs Esc stops it first (what is heard then is mostly the room): say so.
-            crate::voice::Mode::Hearing | crate::voice::Mode::Transcribing if status.busy => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",
-            crate::voice::Mode::Hearing | crate::voice::Mode::Transcribing => "   Esc drops what you said · Ctrl-T mutes",
-            crate::voice::Mode::Speaking | crate::voice::Mode::Muted if status.muted && status.busy => "   Esc stops the answer · Ctrl-T to talk",
-            crate::voice::Mode::Speaking if status.muted => "   Esc hushes it · Ctrl-T to talk",
-            crate::voice::Mode::Speaking if status.busy => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",
-            crate::voice::Mode::Speaking => "   Esc or \"stop\" hushes it · Ctrl-T mutes",
-            crate::voice::Mode::Waiting => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",
-            crate::voice::Mode::Muted => "   Ctrl-T to talk · /voice off",
-        };
-        let meter: String = (0..12).map(|i| if status.level * 12.0 > i as f32 { '▇' } else { '▁' }).collect();
-        let colour = match status.mode {
-            crate::voice::Mode::Speaking => ACCENT,
-            crate::voice::Mode::Waiting | crate::voice::Mode::Muted => Color::DarkGray,
-            _ => Color::Green,
-        };
-        frame.render_widget(
-            Paragraph::new(Line::from(vec![
-                Span::styled(format!("  {symbol}  "), Style::default().fg(colour)),
-                Span::styled(format!("{:<14}", status.mode.label()), Style::default().fg(colour).add_modifier(Modifier::BOLD)),
-                Span::styled(meter, Style::default().fg(colour)),
-                Span::styled(hint, dim),
-            ])),
-            Rect { x: 0, y, width: area.width, height: 1 },
-        );
-        y += 1;
-    }
-
+        // The microphone: what it is doing and how loud the room is.
+        if let Some(watch) = &s.voice {
+            let status = watch.status();
+            let symbol = match status.mode {
+                crate::voice::Mode::Speaking => "🔊",
+                crate::voice::Mode::Transcribing => "✎",
+                crate::voice::Mode::Hearing => "●",
+                crate::voice::Mode::Waiting => "⏸",
+                crate::voice::Mode::Muted => "🔇",
+                _ => "🎙",
+            };
+            // Each state says what Esc and Ctrl-T do in it, and nothing else.
+            let hint = match status.mode {
+                crate::voice::Mode::Listening => "   Esc or Ctrl-T mutes · say you're done, or /voice off",
+                // While a request runs Esc stops it first (what is heard then is mostly the room): say so.
+                crate::voice::Mode::Hearing | crate::voice::Mode::Transcribing if status.busy => {
+                    "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes"
+                }
+                crate::voice::Mode::Hearing | crate::voice::Mode::Transcribing => "   Esc drops what you said · Ctrl-T mutes",
+                crate::voice::Mode::Speaking | crate::voice::Mode::Muted if status.muted && status.busy => "   Esc stops the answer · Ctrl-T to talk",
+                crate::voice::Mode::Speaking if status.muted => "   Esc hushes it · Ctrl-T to talk",
+                crate::voice::Mode::Speaking if status.busy => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",
+                crate::voice::Mode::Speaking => "   Esc or \"stop\" hushes it · Ctrl-T mutes",
+                crate::voice::Mode::Waiting => "   only \"stop\" is heard now · Esc stops the answer · Ctrl-T mutes",
+                crate::voice::Mode::Muted => "   Ctrl-T to talk · /voice off",
+            };
+            let meter: String = (0..12).map(|i| if status.level * 12.0 > i as f32 { '▇' } else { '▁' }).collect();
+            let colour = match status.mode {
+                crate::voice::Mode::Speaking => ACCENT,
+                crate::voice::Mode::Waiting | crate::voice::Mode::Muted => Color::DarkGray,
+                _ => Color::Green,
+            };
+            frame.render_widget(
+                Paragraph::new(Line::from(vec![
+                    Span::styled(format!("  {symbol}  "), Style::default().fg(colour)),
+                    Span::styled(format!("{:<14}", status.mode.label()), Style::default().fg(colour).add_modifier(Modifier::BOLD)),
+                    Span::styled(meter, Style::default().fg(colour)),
+                    Span::styled(hint, dim),
+                ])),
+                Rect { x: 0, y, width: area.width, height: 1 },
+            );
+            y += 1;
+        }
     }
 
     // A question with buttons.
@@ -2211,8 +2284,7 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
             Rect { y: inner.y + 1, height: 1, ..inner },
         );
         let mut x = inner.x;
-        for (i, (label, answer)) in q.buttons().into_iter().enumerate()
-        {
+        for (i, (label, answer)) in q.buttons().into_iter().enumerate() {
             let w = label.width() as u16;
             let style = if i == s.selected_button {
                 Style::default().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD)
@@ -2262,22 +2334,27 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
     let cursor_at = layout[s.cursor.min(s.input.len())];
     let first_row = cursor_at.0.saturating_sub(input_rows as usize - 1);
     if s.input.is_empty() {
-        let hint =
-            if let Some(seen) = &s.viewing {
-                // Whatever can be said to it, the way out is the thing to say: this is the only exit.
-                // Anything can be written to now: a member on its board, and anything else by waking it on
-                // its own conversation. Saying it "reports when it is done" was true only while it was
-                // running, and told you not to try exactly when trying would have worked.
-                if let Some(session) = &seen.past {
-                    &format!("{}: shown here to read · /resume {session} takes it up · Enter or Esc goes back", seen.name)
-                } else if seen.retired {
-                    &format!("@{} is retired: read only · Enter or Esc goes back", seen.name)
-                } else {
-                    &format!("Message @{}… · Enter on the empty box or Esc goes back", seen.name)
-                }
-            } else if s.busy && crate::jobs::foreground().is_some() {
-                "Ctrl-B (or Ctrl-X Ctrl-B) puts it in the background · Esc stops it"
-            } else if s.busy && !s.queued.is_empty() { "↑ edits the queued message · Ctrl-X Ctrl-S sends it now · Esc stops the answer" } else if s.busy { "Enter queues a message · Ctrl-X Ctrl-S sends it now · Esc stops it" } else { "Ask anything · / commands · @file · !shell · Shift-Enter new line" };
+        let hint = if let Some(seen) = &s.viewing {
+            // Whatever can be said to it, the way out is the thing to say: this is the only exit.
+            // Anything can be written to now: a member on its board, and anything else by waking it on
+            // its own conversation. Saying it "reports when it is done" was true only while it was
+            // running, and told you not to try exactly when trying would have worked.
+            if let Some(session) = &seen.past {
+                &format!("{}: shown here to read · /resume {session} takes it up · Enter or Esc goes back", seen.name)
+            } else if seen.retired {
+                &format!("@{} is retired: read only · Enter or Esc goes back", seen.name)
+            } else {
+                &format!("Message @{}… · Enter on the empty box or Esc goes back", seen.name)
+            }
+        } else if s.busy && crate::jobs::foreground().is_some() {
+            "Ctrl-B (or Ctrl-X Ctrl-B) puts it in the background · Esc stops it"
+        } else if s.busy && !s.queued.is_empty() {
+            "↑ edits the queued message · Ctrl-X Ctrl-S sends it now · Esc stops the answer"
+        } else if s.busy {
+            "Enter queues a message · Ctrl-X Ctrl-S sends it now · Esc stops it"
+        } else {
+            "Ask anything · / commands · @file · !shell · Shift-Enter new line"
+        };
         frame.buffer_mut().set_string(inner.x, inner.y, hint, dim);
     } else {
         for (i, text) in input_lines(&s.input, inner_width).iter().enumerate().skip(first_row).take(input_rows as usize) {
@@ -2326,7 +2403,10 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
             Some((_, name)) => (format!("↑ {name}"), "Enter goes back up"),
             None => ("main".to_string(), ""),
         };
-        frame.render_widget(Paragraph::new(row(viewing.is_none(), s.agent_row == 0, &up_name, back)), Rect { x: 2, y, width: area.width.saturating_sub(2), height: 1 });
+        frame.render_widget(
+            Paragraph::new(row(viewing.is_none(), s.agent_row == 0, &up_name, back)),
+            Rect { x: 2, y, width: area.width.saturating_sub(2), height: 1 },
+        );
         y += 1;
         for (i, agent) in running.iter().enumerate() {
             let line = row(viewing.as_deref() == Some(agent.id.as_str()), s.agent_row == i + 1, &agent.name, &agent.doing);
@@ -2353,16 +2433,9 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
         let inner = block.inner(r);
         frame.render_widget(block, r);
         // The question is the model's text, so it is cleaned before it is drawn: it must not redraw this box.
-        frame.render_widget(
-            Paragraph::new(Span::styled(clean(&c.text), Style::default().add_modifier(Modifier::BOLD))),
-            Rect { height: 1, ..inner },
-        );
+        frame.render_widget(Paragraph::new(Span::styled(clean(&c.text), Style::default().add_modifier(Modifier::BOLD))), Rect { height: 1, ..inner });
         for (i, option) in c.options.iter().enumerate() {
-            let style = if i == s.selected_button {
-                Style::default().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD)
-            } else {
-                Style::default()
-            };
+            let style = if i == s.selected_button { Style::default().fg(Color::Black).bg(ACCENT).add_modifier(Modifier::BOLD) } else { Style::default() };
             let row = Rect { y: inner.y + 2 + i as u16, height: 1, ..inner };
             if row.y < inner.bottom() {
                 let label = format!(" {}. {} ", i + 1, clean(option));
@@ -2389,7 +2462,13 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
         let top = r.y.saturating_sub(rows as u16);
         for (n, path) in files.iter().enumerate().skip(first).take(rows) {
             let row = Rect { x: 1, y: top + (n - first) as u16, width: area.width.saturating_sub(2), height: 1 };
-            let arrow = if n == first && first > 0 { "↑" } else if n + 1 == first + rows && first + rows < files.len() { "↓" } else { " " };
+            let arrow = if n == first && first > 0 {
+                "↑"
+            } else if n + 1 == first + rows && first + rows < files.len() {
+                "↓"
+            } else {
+                " "
+            };
             let style = if n == s.suggestion { Style::default().fg(Color::Black).bg(ACCENT) } else { Style::default() };
             frame.render_widget(Clear, row);
             frame.render_widget(Paragraph::new(Line::from(Span::styled(format!("{arrow}@{path}"), style))).style(style), row);
@@ -2409,7 +2488,13 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
         let more_below = first + rows < suggestions.len();
         for (n, &i) in suggestions.iter().enumerate().skip(first).take(rows) {
             let row = Rect { x: 1, y: top + (n - first) as u16, width: area.width.saturating_sub(2), height: 1 };
-            let arrow = if n == first && more_above { "↑" } else if n + 1 == first + rows && more_below { "↓" } else { " " };
+            let arrow = if n == first && more_above {
+                "↑"
+            } else if n + 1 == first + rows && more_below {
+                "↓"
+            } else {
+                " "
+            };
             let (name, help) = &s.commands[i];
             let selected = n == s.suggestion;
             let style = if selected { Style::default().fg(Color::Black).bg(ACCENT) } else { Style::default() };
@@ -2501,7 +2586,11 @@ enum PieceKind {
 const MODE_HINT: &str = " (shift+tab to cycle)";
 
 fn mode_text(info: &Info) -> String {
-    if info.mode.is_empty() { String::new() } else { format!("⏵⏵ {} mode", info.mode) }
+    if info.mode.is_empty() {
+        String::new()
+    } else {
+        format!("⏵⏵ {} mode", info.mode)
+    }
 }
 
 /// The line under the input box, fitted to `width`: the mode, the model and the tokens always; then whatever else fits,
@@ -2567,7 +2656,11 @@ fn status(info: &Info) -> String {
 fn short_model(model: &str) -> String {
     let head = model.split(" - ").next().unwrap_or(model).trim();
     let name = if head.chars().count() >= 8 { head } else { model };
-    if name.chars().count() <= 30 { name.to_string() } else { name.chars().take(29).chain(['…']).collect() }
+    if name.chars().count() <= 30 {
+        name.to_string()
+    } else {
+        name.chars().take(29).chain(['…']).collect()
+    }
 }
 
 /// The mode after this one, for Shift+Tab: default, careful, plan, and round again — with yolo only in a chat that
@@ -2656,7 +2749,14 @@ fn status_line(info: &Info, width: u16) -> (Vec<Span<'static>>, Option<(u16, u16
                 room -= w;
                 kept.push(span);
             } else {
-                let cut: String = span.content.chars().scan(0, |used, c| { *used += c.to_string().width(); (*used <= room).then_some(c) }).collect();
+                let cut: String = span
+                    .content
+                    .chars()
+                    .scan(0, |used, c| {
+                        *used += c.to_string().width();
+                        (*used <= room).then_some(c)
+                    })
+                    .collect();
                 kept.push(Span::styled(cut, span.style));
                 break;
             }
@@ -2926,10 +3026,7 @@ fn agent_lines(id: &str) -> Vec<(bool, String)> {
                     }
                 }
                 "tool_start" => {
-                    out.push((
-                        true,
-                        format!("· {} {}", v["name"].as_str().unwrap_or_default(), v["summary"].as_str().unwrap_or_default()),
-                    ));
+                    out.push((true, format!("· {} {}", v["name"].as_str().unwrap_or_default(), v["summary"].as_str().unwrap_or_default())));
                     writing = false;
                 }
                 _ => {}
@@ -2945,7 +3042,8 @@ fn agent_lines(id: &str) -> Vec<(bool, String)> {
                 for line in text.lines() {
                     let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
                     let message = &v["message"];
-                    let parts = message["content"].as_array().map(|p| p.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+                    let parts =
+                        message["content"].as_array().map(|p| p.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();
                     let said = message["content"].as_str().unwrap_or(&parts).trim();
                     match message["role"].as_str().unwrap_or_default() {
                         "user" if !said.is_empty() => out.push((false, said.to_string())),
@@ -3251,7 +3349,8 @@ fn key(s: &mut State, k: KeyEvent, lines: &Sender<Option<String>>, cancel: &Atom
                 return;
             }
             s.viewing = Some(Viewed {
-                lines: agent_lines(&agent.id), size: 0,
+                lines: agent_lines(&agent.id),
+                size: 0,
                 retired: is_retired(&agent.id),
                 id: agent.id,
                 name: agent.name,
@@ -3269,7 +3368,16 @@ fn key(s: &mut State, k: KeyEvent, lines: &Sender<Option<String>>, cancel: &Atom
             match above(s).filter(|(id, _)| !id.is_empty()) {
                 Some((parent, name)) => {
                     let member = s.tree.iter().find(|(_, _, row)| row.id == parent).is_some_and(|(_, _, row)| row.member);
-                    s.viewing = Some(Viewed { lines: agent_lines(&parent), size: 0, retired: is_retired(&parent), id: parent, name, member, looked: Some(Instant::now()), past: None });
+                    s.viewing = Some(Viewed {
+                        lines: agent_lines(&parent),
+                        size: 0,
+                        retired: is_retired(&parent),
+                        id: parent,
+                        name,
+                        member,
+                        looked: Some(Instant::now()),
+                        past: None,
+                    });
                 }
                 None => s.viewing = None,
             }
@@ -4409,7 +4517,11 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let press = |s: &mut State, code| key(s, KeyEvent::new(code, KeyModifiers::NONE), &tx, &cancel);
         let mut s = State::empty();
-        s.tree = vec![(String::new(), false, Running { name: "calc".into(), doing: String::new(), member: true, id: "calc".into(), job: None, seconds: 1, tokens: 2 })];
+        s.tree = vec![(
+            String::new(),
+            false,
+            Running { name: "calc".into(), doing: String::new(), member: true, id: "calc".into(), job: None, seconds: 1, tokens: 2 },
+        )];
         // Picked on the strip and gone into: the cursor was on calc's row, and Enter there used to go into calc again.
         s.viewing = None;
         s.tree[0].1 = true;
@@ -4430,10 +4542,7 @@ mod tests {
     fn the_strip_walks_down_a_tree_and_back_up_one_level() {
         let mut s = State::empty();
         let row = |name: &str, id: &str| Running { name: name.into(), doing: String::new(), member: false, id: id.into(), job: None, seconds: 1, tokens: 2 };
-        s.tree = vec![
-            (String::new(), true, row("fixer", "child")),
-            ("child".into(), true, row("reader", "grandchild")),
-        ];
+        s.tree = vec![(String::new(), true, row("fixer", "child")), ("child".into(), true, row("reader", "grandchild"))];
 
         // At the top: only the child, not the grandchild — the strip says who works for whom.
         let top: Vec<String> = strip(&s).iter().map(|r| r.name.clone()).collect();
@@ -4441,13 +4550,23 @@ mod tests {
         assert_eq!(above(&s), None, "nothing above this conversation");
 
         // Standing inside the child, its own agent is on the strip and the first row goes back to main.
-        s.viewing = Some(Viewed { id: "child".into(), name: "fixer".into(), member: false, retired: false, lines: Vec::new(), size: 0, looked: None, past: None });
+        s.viewing =
+            Some(Viewed { id: "child".into(), name: "fixer".into(), member: false, retired: false, lines: Vec::new(), size: 0, looked: None, past: None });
         let inside: Vec<String> = strip(&s).iter().map(|r| r.name.clone()).collect();
         assert!(inside.contains(&"reader".to_string()), "a grandchild is reachable by walking down: {inside:?}");
         assert_eq!(above(&s).map(|(id, name)| (id, name)), Some((String::new(), "main".into())));
 
         // Standing inside the grandchild, up is the child — not the root.
-        s.viewing = Some(Viewed { id: "grandchild".into(), name: "reader".into(), member: false, retired: false, lines: Vec::new(), size: 0, looked: None, past: None });
+        s.viewing = Some(Viewed {
+            id: "grandchild".into(),
+            name: "reader".into(),
+            member: false,
+            retired: false,
+            lines: Vec::new(),
+            size: 0,
+            looked: None,
+            past: None,
+        });
         assert_eq!(above(&s), Some(("child".to_string(), "fixer".to_string())), "up one level, not all the way home");
     }
 
@@ -4460,7 +4579,8 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let press = |s: &mut State, code| key(s, KeyEvent::new(code, KeyModifiers::NONE), &tx, &cancel);
         let mut s = screen_for_tests("are you there?");
-        s.viewing = Some(Viewed { id: "gone".into(), name: "fixer".into(), member: false, retired: true, lines: Vec::new(), size: 0, looked: None, past: None });
+        s.viewing =
+            Some(Viewed { id: "gone".into(), name: "fixer".into(), member: false, retired: true, lines: Vec::new(), size: 0, looked: None, past: None });
         press(&mut s, KeyCode::Enter);
         assert!(rx.try_recv().is_err(), "nothing is sent");
         assert_eq!(s.input_text(), "are you there?", "what was typed is kept");
@@ -4485,7 +4605,16 @@ mod tests {
         let cancel = AtomicBool::new(false);
         let press = |s: &mut State, code| key(s, KeyEvent::new(code, KeyModifiers::NONE), &tx, &cancel);
         let mut s = screen_for_tests("carry on");
-        s.viewing = Some(Viewed { id: "s-old".into(), name: "proof p1".into(), member: false, retired: false, lines: Vec::new(), size: 0, looked: None, past: Some("s-old".into()) });
+        s.viewing = Some(Viewed {
+            id: "s-old".into(),
+            name: "proof p1".into(),
+            member: false,
+            retired: false,
+            lines: Vec::new(),
+            size: 0,
+            looked: None,
+            past: Some("s-old".into()),
+        });
         press(&mut s, KeyCode::Enter);
         assert!(rx.try_recv().is_err(), "nothing is sent");
         assert!(s.toast.as_ref().is_some_and(|(t, _)| t.contains("/resume s-old")), "and it says how to take it up");

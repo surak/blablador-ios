@@ -17,10 +17,10 @@
 //! sentences; `/voice drama` uses Drama 3 instead, with the first sentence it says as the reference
 //! for the rest, so its speaker doesn't change either.
 
+pub use blablador_models::voice::{after_echo, echo_rest, is_echo, is_stop, language_of, settle_language, words, ECHO_AFTER, END_TOOL, END_TOOL_DESCRIPTION};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use serde_json::json;
 use std::collections::VecDeque;
-pub use blablador_models::voice::{after_echo, echo_rest, is_echo, is_stop, language_of, settle_language, words, END_TOOL, END_TOOL_DESCRIPTION, ECHO_AFTER};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -44,7 +44,6 @@ const SPOKEN_MEMORY: usize = 400;
 const FRAME: usize = (WHISPER_RATE as usize) / 50;
 /// Never ask Drama 3 for more than this at once.
 const MAX_SPOKEN: usize = 1000;
-
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Mode {
@@ -229,20 +228,13 @@ impl Voice {
             let shared = shared.clone();
             let api = api.clone();
             threads.push(
-                std::thread::Builder::new()
-                    .name("bla-listen".into())
-                    .spawn(move || listen(shared, api, sink, cancel))
-                    .map_err(|e| format!("voice: {e}"))?,
+                std::thread::Builder::new().name("bla-listen".into()).spawn(move || listen(shared, api, sink, cancel)).map_err(|e| format!("voice: {e}"))?,
             );
         }
         {
             let shared = shared.clone();
-            threads.push(
-                std::thread::Builder::new()
-                    .name("bla-speak".into())
-                    .spawn(move || speak(shared, api, voice, queue))
-                    .map_err(|e| format!("voice: {e}"))?,
-            );
+            threads
+                .push(std::thread::Builder::new().name("bla-speak".into()).spawn(move || speak(shared, api, voice, queue)).map_err(|e| format!("voice: {e}"))?);
         }
         Ok(Voice { shared, sentences: Some(sentences), cutter: Cutter::default(), threads })
     }
@@ -712,9 +704,13 @@ fn chime(kind: Chime) {
     #[cfg(target_os = "macos")]
     let (program, args): (&str, Vec<String>) = (
         "afplay",
-        vec!["-v".into(), "0.5".into(), match kind {
-            Chime::Stopped => "/System/Library/Sounds/Pop.aiff".into(),
-        }],
+        vec![
+            "-v".into(),
+            "0.5".into(),
+            match kind {
+                Chime::Stopped => "/System/Library/Sounds/Pop.aiff".into(),
+            },
+        ],
     );
     #[cfg(target_os = "linux")]
     let (program, args): (&str, Vec<String>) = (
@@ -726,20 +722,20 @@ fn chime(kind: Chime) {
     #[cfg(target_os = "windows")]
     let (program, args): (&str, Vec<String>) = (
         "powershell",
-        vec!["-NoProfile".into(), "-Command".into(), match kind {
-            Chime::Stopped => "[System.Media.SystemSounds]::Exclamation.Play()".into(),
-        }],
+        vec![
+            "-NoProfile".into(),
+            "-Command".into(),
+            match kind {
+                Chime::Stopped => "[System.Media.SystemSounds]::Exclamation.Play()".into(),
+            },
+        ],
     );
     #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
     let (program, args): (&str, Vec<String>) = {
         let _ = kind;
         return;
     };
-    let _ = std::process::Command::new(program)
-        .args(args)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    let _ = std::process::Command::new(program).args(args).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn();
 }
 
 /// One turn: Whisper, then the guards, then the chat.
@@ -749,8 +745,12 @@ fn turn_heard(shared: &Arc<Mutex<Shared>>, api: &Api, sink: &Sender<Option<Strin
         let quiet = Instant::now() < s.quiet_until;
         // A request running: what is said now can stop it, never become another question. A turn that overlapped
         // our own voice is the loudspeaker first, and maybe the user after it.
-        (busy_then || s.busy || s.speaking || s.pending > 0, over_speech || quiet, s.language.clone(),
-         format!("speaking_now={} busy={} over_speech={over_speech} in_quiet={quiet}", s.speaking, s.busy))
+        (
+            busy_then || s.busy || s.speaking || s.pending > 0,
+            over_speech || quiet,
+            s.language.clone(),
+            format!("speaking_now={} busy={} over_speech={over_speech} in_quiet={quiet}", s.speaking, s.busy),
+        )
     };
     let seconds = turn.len() as f32 / WHISPER_RATE as f32;
     shared.lock().unwrap_or_else(|e| e.into_inner()).set(Mode::Transcribing);
@@ -1067,8 +1067,33 @@ mod local {
     /// From `say -v ?` lines ("Luciana   pt_BR   # Olá…").
     pub fn pick_voice(listing: &str, language: &str) -> Option<String> {
         const NOVELTY: &[&str] = &[
-            "Albert", "Bad News", "Bahh", "Bells", "Boing", "Bubbles", "Cellos", "Good News", "Jester", "Organ", "Superstar", "Trinoids", "Whisper", "Wobble",
-            "Zarvox", "Junior", "Ralph", "Fred", "Kathy", "Eddy", "Flo", "Grandma", "Grandpa", "Reed", "Rocko", "Sandy", "Shelley",
+            "Albert",
+            "Bad News",
+            "Bahh",
+            "Bells",
+            "Boing",
+            "Bubbles",
+            "Cellos",
+            "Good News",
+            "Jester",
+            "Organ",
+            "Superstar",
+            "Trinoids",
+            "Whisper",
+            "Wobble",
+            "Zarvox",
+            "Junior",
+            "Ralph",
+            "Fred",
+            "Kathy",
+            "Eddy",
+            "Flo",
+            "Grandma",
+            "Grandpa",
+            "Reed",
+            "Rocko",
+            "Sandy",
+            "Shelley",
         ];
         let preferred = match language {
             "pt" => "pt_BR",
@@ -1092,7 +1117,13 @@ mod local {
             if NOVELTY.contains(&base) {
                 continue;
             }
-            let mut score = if name.contains("Premium") { 4 } else if name.contains("Enhanced") { 3 } else { 2 };
+            let mut score = if name.contains("Premium") {
+                4
+            } else if name.contains("Enhanced") {
+                3
+            } else {
+                2
+            };
             if locale == preferred {
                 score += 10;
             }
@@ -1348,16 +1379,12 @@ fn decode_mp3(bytes: &[u8]) -> Result<(Vec<f32>, u32), String> {
     let source = MediaSourceStream::new(Box::new(std::io::Cursor::new(bytes.to_vec())), Default::default());
     let mut hint = Hint::new();
     hint.with_extension("mp3");
-    let mut format = symphonia::default::get_probe()
-        .probe(&hint, source, FormatOptions::default(), MetadataOptions::default())
-        .map_err(|e| unreadable(&e))?;
+    let mut format = symphonia::default::get_probe().probe(&hint, source, FormatOptions::default(), MetadataOptions::default()).map_err(|e| unreadable(&e))?;
     let track = format.default_track(TrackType::Audio).ok_or("The speech came back empty.")?;
     let id = track.id;
     let params = track.codec_params.as_ref().and_then(|p| p.audio()).ok_or("The speech came back empty.")?;
     let mut rate = params.sample_rate.unwrap_or(24_000);
-    let mut decoder = symphonia::default::get_codecs()
-        .make_audio_decoder(params, &AudioDecoderOptions::default())
-        .map_err(|e| unreadable(&e))?;
+    let mut decoder = symphonia::default::get_codecs().make_audio_decoder(params, &AudioDecoderOptions::default()).map_err(|e| unreadable(&e))?;
     let mut out: Vec<f32> = Vec::new();
     let mut frame: Vec<f32> = Vec::new();
     while let Ok(Some(packet)) = format.next_packet() {
@@ -1420,7 +1447,8 @@ impl Api {
             field("response_format", "verbose_json", &mut body);
         }
         body.extend(
-            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n").as_bytes(),
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{filename}\"\r\nContent-Type: {content_type}\r\n\r\n")
+                .as_bytes(),
         );
         body.extend(audio);
         body.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
@@ -1499,10 +1527,29 @@ pub fn speech_mp3(endpoint: &str, key: &str, text: &str, voice: Option<&str>) ->
 pub fn iso639_1(language: &str) -> String {
     let l = language.trim().to_lowercase();
     let code = match l.as_str() {
-        "english" => "en", "portuguese" => "pt", "german" => "de", "french" => "fr", "spanish" => "es", "italian" => "it",
-        "dutch" => "nl", "hebrew" => "he", "korean" => "ko", "japanese" => "ja", "chinese" => "zh", "russian" => "ru",
-        "ukrainian" => "uk", "polish" => "pl", "turkish" => "tr", "arabic" => "ar", "swedish" => "sv", "danish" => "da",
-        "norwegian" => "no", "finnish" => "fi", "greek" => "el", "czech" => "cs", "hindi" => "hi",
+        "english" => "en",
+        "portuguese" => "pt",
+        "german" => "de",
+        "french" => "fr",
+        "spanish" => "es",
+        "italian" => "it",
+        "dutch" => "nl",
+        "hebrew" => "he",
+        "korean" => "ko",
+        "japanese" => "ja",
+        "chinese" => "zh",
+        "russian" => "ru",
+        "ukrainian" => "uk",
+        "polish" => "pl",
+        "turkish" => "tr",
+        "arabic" => "ar",
+        "swedish" => "sv",
+        "danish" => "da",
+        "norwegian" => "no",
+        "finnish" => "fi",
+        "greek" => "el",
+        "czech" => "cs",
+        "hindi" => "hi",
         other => other,
     };
     code.chars().take(3).collect()
@@ -1510,9 +1557,6 @@ pub fn iso639_1(language: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-
-
-
 
     #[test]
     fn the_microphone_waits_while_a_request_runs_and_esc_drops_only_a_turn() {

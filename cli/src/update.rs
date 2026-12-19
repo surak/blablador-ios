@@ -32,9 +32,9 @@ pub const RELEASE_KEYS: &[&str] = &["3RToPfuQjc1+/aNqURGfXUvZKffOha8gGXRRA2tDZiY
 fn signed_by(sums: &[u8], signature: &[u8], keys: &[&str]) -> bool {
     use base64::Engine as _;
     let Ok(signature) = base64::engine::general_purpose::STANDARD.decode(String::from_utf8_lossy(signature).trim()) else { return false };
-    keys.iter().filter_map(|k| base64::engine::general_purpose::STANDARD.decode(k).ok()).any(|key| {
-        ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(sums, &signature).is_ok()
-    })
+    keys.iter()
+        .filter_map(|k| base64::engine::general_purpose::STANDARD.decode(k).ok())
+        .any(|key| ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key).verify(sums, &signature).is_ok())
 }
 
 /// How long an answer, including "you are current", is trusted before asking again.
@@ -63,12 +63,8 @@ pub fn current() -> &'static str {
 pub fn latest() -> Option<String> {
     let url = format!("https://github.com/{REPO}/releases/latest");
     // The redirect is the answer: with no redirects followed, ureq hands the 3xx back as it is.
-    let agent: ureq::Agent = crate::http::config()
-        .timeout_connect(Some(Duration::from_secs(5)))
-        .timeout_per_read(Some(Duration::from_secs(5)))
-        .max_redirects(0)
-        .build()
-        .into();
+    let agent: ureq::Agent =
+        crate::http::config().timeout_connect(Some(Duration::from_secs(5))).timeout_per_read(Some(Duration::from_secs(5))).max_redirects(0).build().into();
     let response = agent.head(&url).call().ok()?;
     if !response.status().is_redirection() {
         return None;
@@ -81,16 +77,13 @@ pub fn latest() -> Option<String> {
 /// `v3.12.2` or `3.12.2` to `3.12.2`; anything else is not a version.
 pub fn parse_version(tag: &str) -> Option<String> {
     let version = tag.strip_prefix('v').unwrap_or(tag);
-    let numeric = version.split('.').count() >= 2
-        && version.split(['.', '-', '+']).take(3).all(|part| part.parse::<u32>().is_ok());
+    let numeric = version.split('.').count() >= 2 && version.split(['.', '-', '+']).take(3).all(|part| part.parse::<u32>().is_ok());
     numeric.then(|| version.trim().to_string())
 }
 
 /// Whether `a` is a later version than `b`, comparing `1.2.10` above `1.2.9` and ignoring a suffix such as `-beta`.
 pub fn is_newer(a: &str, b: &str) -> bool {
-    let parts = |v: &str| -> Vec<u32> {
-        v.split(['.', '-', '+']).map(|p| p.parse().unwrap_or(0)).collect()
-    };
+    let parts = |v: &str| -> Vec<u32> { v.split(['.', '-', '+']).map(|p| p.parse().unwrap_or(0)).collect() };
     let (x, y) = (parts(a), parts(b));
     for i in 0..x.len().max(y.len()) {
         let (l, r) = (*x.get(i).unwrap_or(&0), *y.get(i).unwrap_or(&0));
@@ -161,9 +154,7 @@ fn install_command() -> String {
 pub fn report() -> Option<String> {
     let running = current();
     let Some(latest) = latest() else {
-        return Some(format!(
-            "bla {running}. Could not reach GitHub to see if there is a newer one; try again, or read {RELEASES}/latest."
-        ));
+        return Some(format!("bla {running}. Could not reach GitHub to see if there is a newer one; try again, or read {RELEASES}/latest."));
     };
     remember(&latest);
     Some(message(running, &latest))
@@ -263,22 +254,14 @@ fn staging_path(target: &Path) -> PathBuf {
 /// is kept, so a bla in `/usr/local/bin` stays `0755`.
 fn write_program(file: &Path, bytes: &[u8], like: &Path) -> Result<(), String> {
     use std::io::Write;
-    let mut out = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(file)
-        .map_err(|e| format!("{}: {e}", file.display()))?;
+    let mut out = std::fs::OpenOptions::new().write(true).create_new(true).open(file).map_err(|e| format!("{}: {e}", file.display()))?;
     out.write_all(bytes).and_then(|()| out.flush()).map_err(|e| format!("{}: {e}", file.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
         // The mode of the binary it replaces, so a bla in /usr/local/bin stays 0755; anything without an executable
         // bit (a stray copy) is made runnable rather than trusted to be.
-        let mode = std::fs::metadata(like)
-            .map(|m| m.permissions().mode() & 0o777)
-            .ok()
-            .filter(|mode| mode & 0o111 != 0)
-            .unwrap_or(0o755);
+        let mode = std::fs::metadata(like).map(|m| m.permissions().mode() & 0o777).ok().filter(|mode| mode & 0o111 != 0).unwrap_or(0o755);
         std::fs::set_permissions(file, std::fs::Permissions::from_mode(mode)).map_err(|e| format!("{}: {e}", file.display()))?;
     }
     drop(out);
@@ -328,9 +311,7 @@ pub fn sweep_old(target: &Path) {
 /// Downloads `version` for this platform and puts it in place of the running bla. `Err` says what went wrong, in words
 /// the user can act on; nothing is touched unless the download checked out and the new bla started.
 pub fn install(version: &str) -> Result<String, String> {
-    let platform = platform().ok_or_else(|| {
-        format!("no release is built for {} {}; see {RELEASES}/latest", std::env::consts::OS, std::env::consts::ARCH)
-    })?;
+    let platform = platform().ok_or_else(|| format!("no release is built for {} {}; see {RELEASES}/latest", std::env::consts::OS, std::env::consts::ARCH))?;
     if let Some(by) = installer() {
         return Err(by);
     }

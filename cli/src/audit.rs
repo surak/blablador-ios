@@ -14,10 +14,10 @@
 //! State is saved after every job in `~/.bla/work/audit/<id>/state.json` (`~/.bla/audits/` before), so `--resume`
 //! carries an interrupted audit on.
 
+use crate::child::Outcome;
 use crate::config::Settings;
 use crate::plugin::Host;
 use crate::plugins::{self, permissions::Mode};
-use crate::child::Outcome;
 use crate::{engine, secret, util};
 use blablador_models::audit::{self as rules, Finding, Roster, Status, Track, Unit, Verdict};
 use serde::{Deserialize, Serialize};
@@ -228,10 +228,34 @@ pub fn main(argv: &[String], cwd: &Path) -> Result<(), String> {
 fn audit(o: Options, cwd: &Path) -> Result<(), String> {
     let settings = Settings::load(cwd)?;
     let Some(key) = secret::api_key() else { return Err("No key: run bla login first.".into()) };
-    let only: Vec<String> = ["core-tools", "skills", "memory", "checkpoints", "blablador", "mcp", "web", "agents", "swarm", "processes", "plan", "hooks", "lean", "context", "compaction"]
-        .map(String::from)
-        .to_vec();
-    let (loaded, _) = plugins::load(plugins::Options { settings: &settings, cwd, api_key: key, model: settings.model.clone(), source: "startup", mode: Mode::Careful, disabled: &only });
+    let only: Vec<String> = [
+        "core-tools",
+        "skills",
+        "memory",
+        "checkpoints",
+        "blablador",
+        "mcp",
+        "web",
+        "agents",
+        "swarm",
+        "processes",
+        "plan",
+        "hooks",
+        "lean",
+        "context",
+        "compaction",
+    ]
+    .map(String::from)
+    .to_vec();
+    let (loaded, _) = plugins::load(plugins::Options {
+        settings: &settings,
+        cwd,
+        api_key: key,
+        model: settings.model.clone(),
+        source: "startup",
+        mode: Mode::Careful,
+        disabled: &only,
+    });
     let host = Host::new(loaded);
     let provider = host.provider(&settings.provider).ok_or("No model provider: the openai plugin is off.")?;
     let served = provider.models()?;
@@ -452,7 +476,15 @@ fn show_output(line: &serde_json::Value) {
         emit(line.clone());
     } else if THINKING.load(Ordering::Relaxed) {
         let style = util::Style::stderr();
-        eprintln!("{}", style.dim(&format!("── {} · {}\n{}\n", line["model"].as_str().unwrap_or(""), line["label"].as_str().unwrap_or(""), line["text"].as_str().unwrap_or("").trim())));
+        eprintln!(
+            "{}",
+            style.dim(&format!(
+                "── {} · {}\n{}\n",
+                line["model"].as_str().unwrap_or(""),
+                line["label"].as_str().unwrap_or(""),
+                line["text"].as_str().unwrap_or("").trim()
+            ))
+        );
     }
 }
 
@@ -484,7 +516,10 @@ fn tell_in(dir: &Path, text: &str) {
 fn progress(s: &State, doing: &str) {
     let found = s.findings.len();
     let confirmed = s.findings.iter().filter(|f| rules::final_status(f) == Status::Confirmed).count();
-    let line = format!("audit {}: {doing} · {found} reported, {confirmed} confirmed", s.target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default());
+    let line = format!(
+        "audit {}: {doing} · {found} reported, {confirmed} confirmed",
+        s.target.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default()
+    );
     if JSON.load(Ordering::Relaxed) {
         emit(serde_json::json!({"type": "progress", "text": line, "phase": s.phase}));
     }
@@ -574,10 +609,8 @@ pub fn alive(pid: u32) -> bool {
     #[cfg(unix)]
     let probe = Command::new("kill").args(["-0", &pid.to_string()]).stdout(Stdio::null()).stderr(Stdio::null()).status().map(|s| s.success());
     #[cfg(windows)]
-    let probe = Command::new("tasklist")
-        .args(["/FI", &format!("PID eq {pid}"), "/NH"])
-        .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()));
+    let probe =
+        Command::new("tasklist").args(["/FI", &format!("PID eq {pid}"), "/NH"]).output().map(|o| String::from_utf8_lossy(&o.stdout).contains(&pid.to_string()));
     probe.unwrap_or(false)
 }
 
@@ -604,7 +637,6 @@ impl Drop for Lock {
         let _ = std::fs::remove_file(&self.0);
     }
 }
-
 
 /// The jobs running now and what each has done so far, from `working/`: sends a `working` line for each one that
 /// changed and `working_done` for each that ended. `seen` keeps what was last sent.
@@ -782,7 +814,10 @@ fn scanners(root: &Path, cancel: &AtomicBool) -> BTreeMap<String, Vec<String>> {
         if let Ok(text) = std::fs::read_to_string(&report) {
             if let Ok(v) = serde_json::from_str::<serde_json::Value>(&text) {
                 for r in v.as_array().into_iter().flatten() {
-                    add(r["File"].as_str().unwrap_or_default(), format!("gitleaks line {}: possible secret ({})", r["StartLine"], r["RuleID"].as_str().unwrap_or("?")));
+                    add(
+                        r["File"].as_str().unwrap_or_default(),
+                        format!("gitleaks line {}: possible secret ({})", r["StartLine"], r["RuleID"].as_str().unwrap_or("?")),
+                    );
                 }
             }
         }
@@ -796,7 +831,15 @@ fn scanners(root: &Path, cancel: &AtomicBool) -> BTreeMap<String, Vec<String>> {
                     let rel = Path::new(file).strip_prefix(root).map(|p| p.to_string_lossy().to_string()).unwrap_or(file.to_string());
                     for p in r["packages"].as_array().into_iter().flatten() {
                         let ids: Vec<&str> = p["vulnerabilities"].as_array().into_iter().flatten().filter_map(|x| x["id"].as_str()).collect();
-                        add(&rel, format!("osv-scanner: {} {} has {}", p["package"]["name"].as_str().unwrap_or("?"), p["package"]["version"].as_str().unwrap_or("?"), ids.join(", ")));
+                        add(
+                            &rel,
+                            format!(
+                                "osv-scanner: {} {} has {}",
+                                p["package"]["name"].as_str().unwrap_or("?"),
+                                p["package"]["version"].as_str().unwrap_or("?"),
+                                ids.join(", ")
+                            ),
+                        );
                     }
                 }
             }
@@ -1014,7 +1057,15 @@ impl Runner {
         }
         let skipped = jobs.len().saturating_sub(s.budget.saturating_sub(s.hunted.len()));
         jobs.truncate(s.budget.saturating_sub(s.hunted.len()));
-        tell(&s, &format!("Audit 2/5: {} hunting jobs over {} units{}", jobs.len(), s.units.len(), if skipped > 0 { format!(" ({skipped} over the budget left out)") } else { String::new() }));
+        tell(
+            &s,
+            &format!(
+                "Audit 2/5: {} hunting jobs over {} units{}",
+                jobs.len(),
+                s.units.len(),
+                if skipped > 0 { format!(" ({skipped} over the budget left out)") } else { String::new() }
+            ),
+        );
         self.run(jobs, |job, done| {
             let mut s = self.state.lock().unwrap();
             if let Some((model, answer)) = done {
@@ -1067,7 +1118,12 @@ impl Runner {
                 if let Some(first) = models.first() {
                     *load.entry(first.clone()).or_default() += 1;
                 }
-                jobs.push(Job { key: format!("verify-{}-{slot}", f.id), label: format!("check {} {}", f.id, util::clip(&f.title, 60)), prompt: rules::verify_prompt(f), models });
+                jobs.push(Job {
+                    key: format!("verify-{}-{slot}", f.id),
+                    label: format!("check {} {}", f.id, util::clip(&f.title, 60)),
+                    prompt: rules::verify_prompt(f),
+                    models,
+                });
             }
         }
         tell(&s, &format!("Audit 3/5: checking {} findings with {} reviews by other model families", s.findings.len(), jobs.len()));
@@ -1078,14 +1134,21 @@ impl Runner {
                 if let Some((model, answer)) = done {
                     // A model can't check the same finding twice, nor one its own family reported.
                     if !f.votes.iter().any(|v| v.model == model) && f.finders.first().is_none_or(|m| rules::family(m) != rules::family(&model)) {
-                        let vote = rules::parse_vote(&answer, &model).unwrap_or(rules::Vote { model: model.clone(), verdict: Verdict::Unsure, reason: "gave no verdict".into(), severity: None });
+                        let vote = rules::parse_vote(&answer, &model).unwrap_or(rules::Vote {
+                            model: model.clone(),
+                            verdict: Verdict::Unsure,
+                            reason: "gave no verdict".into(),
+                            severity: None,
+                        });
                         f.votes.push(vote);
                     }
                 }
                 if f.votes.len() >= 2 {
                     f.status = rules::decide(&f.votes);
                     let line = match f.status {
-                        Status::Confirmed => format!("  {} confirmed by {}: {}", f.id, f.votes.iter().map(|v| v.model.as_str()).collect::<Vec<_>>().join(" and "), f.title),
+                        Status::Confirmed => {
+                            format!("  {} confirmed by {}: {}", f.id, f.votes.iter().map(|v| v.model.as_str()).collect::<Vec<_>>().join(" and "), f.title)
+                        }
                         Status::Rejected => format!("  {} rejected as a false positive: {}", f.id, f.title),
                         _ => format!("  {} disputed, goes to a judge: {}", f.id, f.title),
                     };
@@ -1117,7 +1180,10 @@ impl Runner {
             let kimi = models.remove(i);
             models.insert(0, kimi);
         }
-        tell(&s, &format!("Audit 5/5: writing one fix plan for {} findings with {}", confirmed.len() + undecided.len(), models.first().cloned().unwrap_or_default()));
+        tell(
+            &s,
+            &format!("Audit 5/5: writing one fix plan for {} findings with {}", confirmed.len() + undecided.len(), models.first().cloned().unwrap_or_default()),
+        );
         let job = Job { key: "plan".into(), label: "fix plan".into(), prompt: rules::plan_prompt(&confirmed, &undecided), models };
         let answer = Mutex::new(None);
         self.run(vec![job], |_, done| *answer.lock().unwrap() = done.map(|d| d.1));
@@ -1165,7 +1231,16 @@ fn lenses_for(u: &Unit, focus: &[String]) -> Vec<&'static str> {
     let ext = |e: &[&str]| u.files.iter().any(|f| e.iter().any(|x| f.to_ascii_lowercase().ends_with(x)));
     let manifests = u.files.iter().any(|f| {
         let l = f.to_ascii_lowercase();
-        l.starts_with(".github/") || l.ends_with("cargo.toml") || l.ends_with("package.json") || l.ends_with(".gradle") || l.ends_with(".kts") || l.ends_with("requirements.txt") || l.ends_with("pyproject.toml") || l.ends_with("dockerfile") || l.ends_with("go.mod") || l.ends_with("package.swift")
+        l.starts_with(".github/")
+            || l.ends_with("cargo.toml")
+            || l.ends_with("package.json")
+            || l.ends_with(".gradle")
+            || l.ends_with(".kts")
+            || l.ends_with("requirements.txt")
+            || l.ends_with("pyproject.toml")
+            || l.ends_with("dockerfile")
+            || l.ends_with("go.mod")
+            || l.ends_with("package.swift")
     });
     let mut out: Vec<&'static str> = Vec::new();
     for (name, _) in rules::LENSES {
@@ -1192,7 +1267,20 @@ fn manifests(root: &Path, files: &[(String, u64)]) -> String {
     let wanted = |f: &str| {
         let name = f.rsplit('/').next().unwrap_or(f).to_ascii_lowercase();
         f.matches('/').count() <= 2
-            && (name.starts_with("readme") || ["cargo.toml", "package.json", "build.gradle.kts", "package.swift", "pyproject.toml", "go.mod", "dockerfile", "info.plist", "androidmanifest.xml"].contains(&name.as_str()) || name.ends_with(".entitlements"))
+            && (name.starts_with("readme")
+                || [
+                    "cargo.toml",
+                    "package.json",
+                    "build.gradle.kts",
+                    "package.swift",
+                    "pyproject.toml",
+                    "go.mod",
+                    "dockerfile",
+                    "info.plist",
+                    "androidmanifest.xml",
+                ]
+                .contains(&name.as_str())
+                || name.ends_with(".entitlements"))
     };
     let mut names: Vec<String> = files.iter().map(|(f, _)| f.clone()).filter(|f| wanted(f)).collect();
     if let Ok(rd) = std::fs::read_dir(root) {
@@ -1215,7 +1303,8 @@ fn manifests(root: &Path, files: &[(String, u64)]) -> String {
 }
 
 fn threat_text(map: &serde_json::Value) -> String {
-    let list = |k: &str| map[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n")).unwrap_or_default();
+    let list =
+        |k: &str| map[k].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| format!("- {x}")).collect::<Vec<_>>().join("\n")).unwrap_or_default();
     let text = format!(
         "{}\n\nEntry points:\n{}\n\nTrust boundaries:\n{}\n\nAssets:\n{}",
         map["summary"].as_str().unwrap_or_default(),
@@ -1230,7 +1319,16 @@ fn threat_text(map: &serde_json::Value) -> String {
 /// which is how a model that is down or out of quota shows.
 /// While a job runs, what its model has done so far — the files it opened and what it wrote — goes to `live`
 /// (about once a second), so the chats can show it working instead of an empty trace until it ends.
-fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Option<Duration>, cancel: &AtomicBool, beaten: &AtomicBool, live: Option<(PathBuf, serde_json::Value)>) -> Result<(String, u64, u64), String> {
+fn ask(
+    model: &str,
+    prompt: &str,
+    cwd: &Path,
+    log: &Path,
+    limit: Option<Duration>,
+    cancel: &AtomicBool,
+    beaten: &AtomicBool,
+    live: Option<(PathBuf, serde_json::Value)>,
+) -> Result<(String, u64, u64), String> {
     let me = util::own_exe().ok_or("Can't find bla's own program (moved or deleted by an upgrade?).")?;
     let mut cmd = Command::new(me);
     cmd.args(["--json", "--quiet", "--mode", "careful", "-m", model]);
@@ -1338,7 +1436,16 @@ fn ask(model: &str, prompt: &str, cwd: &Path, log: &Path, limit: Option<Duration
 
 fn write_report(s: &State, out: Option<&Path>) -> Result<(), String> {
     let target = s.target.display().to_string();
-    let summary = rules::Summary { target: &target, date: &s.started, threat_model: &s.threat_model, roster: &s.roster, units: s.units.len(), jobs: s.jobs, tokens: s.tokens, fix_plan: &s.fix_plan };
+    let summary = rules::Summary {
+        target: &target,
+        date: &s.started,
+        threat_model: &s.threat_model,
+        roster: &s.roster,
+        units: s.units.len(),
+        jobs: s.jobs,
+        tokens: s.tokens,
+        fix_plan: &s.fix_plan,
+    };
     let md = rules::report_markdown(&summary, &s.findings);
     let sarif = serde_json::to_string_pretty(&rules::report_sarif(&s.findings, crate::update::current())).unwrap_or_default();
     let dir = s.dir();
@@ -1356,7 +1463,9 @@ fn write_report(s: &State, out: Option<&Path>) -> Result<(), String> {
     let disputed = s.findings.iter().filter(|f| rules::final_status(f) == Status::Disputed).count();
     let style = util::Style::stdout();
     let terminal = !JSON.load(Ordering::Relaxed);
-    if terminal { println!("\n{}", style.bold(&format!("{} confirmed, {disputed} undecided, out of {} reported", confirmed.len(), s.findings.len()))); }
+    if terminal {
+        println!("\n{}", style.bold(&format!("{} confirmed, {disputed} undecided, out of {} reported", confirmed.len(), s.findings.len())));
+    }
     let confirmed_list: Vec<(String, &str, String, u32, String)> =
         confirmed.iter().map(|f| (f.id.clone(), rules::settled_severity(f).name(), f.file.clone(), f.line, f.title.clone())).collect();
     for f in confirmed.iter().filter(|_| terminal) {
@@ -1365,7 +1474,9 @@ fn write_report(s: &State, out: Option<&Path>) -> Result<(), String> {
     progress(s, "done, report in ~/.bla/work/audit");
     let report = out.map(Path::to_path_buf).unwrap_or(dir.join("report.md"));
     if JSON.load(Ordering::Relaxed) {
-        emit(serde_json::json!({"type": "done", "id": s.id, "report": report, "sarif": dir.join("report.sarif"), "confirmed": confirmed_list.len(), "undecided": disputed, "reported": s.findings.len(), "markdown": md, "fix_prompt": fix}));
+        emit(
+            serde_json::json!({"type": "done", "id": s.id, "report": report, "sarif": dir.join("report.sarif"), "confirmed": confirmed_list.len(), "undecided": disputed, "reported": s.findings.len(), "markdown": md, "fix_prompt": fix}),
+        );
     }
     if terminal {
         println!("\nReport: {}\nFix prompt (paste into bla): {}", report.display(), dir.join("fix-prompt.md").display());
@@ -1374,7 +1485,14 @@ fn write_report(s: &State, out: Option<&Path>) -> Result<(), String> {
         use std::io::Write;
         if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("events")) {
             let list: Vec<String> = confirmed_list.iter().map(|f| format!("{} {} {}:{} {}", f.0, f.1, f.2, f.3, f.4)).collect();
-            let _ = writeln!(f, "Audit 5/5 done: {} confirmed, {disputed} undecided. {} Report: {} · Fix prompt to paste into bla: {}", confirmed_list.len(), list.join("; "), report.display(), dir.join("fix-prompt.md").display());
+            let _ = writeln!(
+                f,
+                "Audit 5/5 done: {} confirmed, {disputed} undecided. {} Report: {} · Fix prompt to paste into bla: {}",
+                confirmed_list.len(),
+                list.join("; "),
+                report.display(),
+                dir.join("fix-prompt.md").display()
+            );
         }
     }
     Ok(())
@@ -1546,4 +1664,3 @@ mod tests {
         assert!(child.wait().unwrap().success());
     }
 }
-

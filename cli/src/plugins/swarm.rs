@@ -22,8 +22,8 @@
 //! A program now schedules, a check now decides, delivery goes through mailboxes, and typing in an agent's view
 //! reaches it like any other message.
 
-use crate::plugin::{CommandResult, CommandSpec, Ctx, Kind, Plugin, Session, Tool, ToolCtx, ToolOutput};
 use crate::llm::Message;
+use crate::plugin::{CommandResult, CommandSpec, Ctx, Kind, Plugin, Session, Tool, ToolCtx, ToolOutput};
 use crate::plugins::permissions::{Mode, Permissions};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -109,7 +109,11 @@ artifact_write, and the post carries the path.";
 
 /// What an agent of a team is told about its board.
 fn member_guide(has_planner: bool) -> &'static str {
-    if has_planner { MEMBER_GUIDE } else { MEMBER_GUIDE_NO_PLANNER }
+    if has_planner {
+        MEMBER_GUIDE
+    } else {
+        MEMBER_GUIDE_NO_PLANNER
+    }
 }
 
 /// Whether the team whose board is in `dir` has a planner: every team but a recipe's with `"planner": false`.
@@ -176,7 +180,6 @@ pub fn group(name: &str) -> Option<&str> {
     (!base.is_empty() && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit())).then_some(base)
 }
 
-
 impl Post {
     /// Whether the team's secret `key` signed it: bla or the planner wrote it, not someone using their name.
     pub fn signed(&self, key: &str) -> bool {
@@ -214,7 +217,6 @@ impl Board {
         self.dir.join("board.jsonl")
     }
 
-
     fn next_seq(&self, from: &str) -> u64 {
         let path = self.dir.join("seq");
         let _ = std::fs::create_dir_all(&path);
@@ -244,7 +246,16 @@ impl Board {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn write(&self, from: &str, to: &[String], text: &str, private: bool, about: Option<String>, verdict: Option<String>, key: Option<&str>) -> Result<usize, String> {
+    fn write(
+        &self,
+        from: &str,
+        to: &[String],
+        text: &str,
+        private: bool,
+        about: Option<String>,
+        verdict: Option<String>,
+        key: Option<&str>,
+    ) -> Result<usize, String> {
         let to: Vec<String> = to.iter().map(|t| t.trim().trim_start_matches('@').to_string()).filter(|t| !t.is_empty()).collect();
         if to.is_empty() {
             return Err("Say who it is for: @name, @group or @all.".into());
@@ -310,7 +321,6 @@ impl Board {
         self.dir.join("logs").join(format!("{name}.jsonl"))
     }
 
-
     pub fn title(&self) -> String {
         std::fs::read_to_string(self.dir.join("title")).unwrap_or_default().trim().to_string()
     }
@@ -357,8 +367,7 @@ fn agent_types_page(cwd: &Path, project_trusted: bool) -> String {
 /// round the read-only mode.
 fn type_for(args: &Value, cwd: &Path, project_trusted: bool, parent: Option<Mode>) -> Result<crate::agent_type::AgentType, String> {
     let kind = args["kind"].as_str().filter(|k| !k.trim().is_empty()).unwrap_or("explore");
-    let mut found = crate::agent_type::find(kind, cwd, project_trusted)
-        .ok_or_else(|| format!("There is no agent type {kind}. /agents lists them."))?;
+    let mut found = crate::agent_type::find(kind, cwd, project_trusted).ok_or_else(|| format!("There is no agent type {kind}. /agents lists them."))?;
     if parent == Some(Mode::Plan) {
         found.mode = "plan".into();
     }
@@ -429,13 +438,8 @@ impl Tool for AgentTool {
         let id = crate::registry::new_id();
         let kind = args["kind"].as_str().unwrap_or("explore");
         let described = args["description"].as_str().unwrap_or(kind);
-        let handle = Arc::new(Mutex::new(crate::registry::Handle::start(
-            &id,
-            crate::registry::Kind::Task,
-            crate::registry::self_id().as_deref(),
-            described,
-            &model,
-        )));
+        let handle =
+            Arc::new(Mutex::new(crate::registry::Handle::start(&id, crate::registry::Kind::Task, crate::registry::self_id().as_deref(), described, &model)));
         // Recorded with its mode when that is plan, so starting it again later to read a message keeps it read-only.
         handle.lock().unwrap().under(&if profile.mode == "plan" { format!("{}@plan", profile.name) } else { profile.name.clone() });
         handle.lock().unwrap().state(crate::registry::State::Working);
@@ -532,14 +536,12 @@ impl Tool for AgentTool {
     }
 }
 
-
 // ---------- A team's tools ----------
 
 /// A post to `@planner` in a team that has none: refused, since nothing would ever read it.
 fn to_absent_planner(to: &[String], has_planner: bool) -> Option<String> {
-    (!has_planner && to.iter().any(|t| t.trim_start_matches('@') == crate::team::PLANNER)).then(|| {
-        "This team has no planner, so nobody reads @planner. Post facts for the units that need them, or put it in your handoff.".to_string()
-    })
+    (!has_planner && to.iter().any(|t| t.trim_start_matches('@') == crate::team::PLANNER))
+        .then(|| "This team has no planner, so nobody reads @planner. Post facts for the units that need them, or put it in your handoff.".to_string())
 }
 
 /// What a post must carry to go on the board. Facts with evidence a program can check, a handoff, or a question to the
@@ -731,7 +733,10 @@ impl Tool for MemberAsk {
             seen = next;
             // Its answer: a post about the question, or one the planner addressed to this agent by name — not a post to
             // @all or a group that happens to come in while it waits.
-            if let Some(reply) = posts.iter().find(|p| p.from == to && (p.about.as_deref() == Some(mine.as_str()) || p.to.iter().any(|t| t.trim_start_matches('@') == self.name))) {
+            if let Some(reply) = posts
+                .iter()
+                .find(|p| p.from == to && (p.about.as_deref() == Some(mine.as_str()) || p.to.iter().any(|t| t.trim_start_matches('@') == self.name)))
+            {
                 return ToolOutput::ok(format!("@{to} replied: {}", reply.text.trim()));
             }
             std::thread::sleep(Duration::from_millis(500));
@@ -819,7 +824,11 @@ impl Tool for TeamStart {
         "team_start"
     }
     fn description(&self) -> &str {
-        if self.auto { TEAM_START_AUTO } else { TEAM_START_USER }
+        if self.auto {
+            TEAM_START_AUTO
+        } else {
+            TEAM_START_USER
+        }
     }
     fn parameters(&self) -> Value {
         json!({"type": "object", "properties": {
@@ -869,7 +878,11 @@ impl Tool for TeamStart {
         };
         let models = list_arg(args, "models");
         let picks: std::collections::BTreeMap<String, String> = match &args["picks"] {
-            Value::Object(o) => o.iter().filter_map(|(k, v)| Some((k.trim().to_string(), v.as_str()?.trim().to_string()))).filter(|(k, v)| !k.is_empty() && !v.is_empty()).collect(),
+            Value::Object(o) => o
+                .iter()
+                .filter_map(|(k, v)| Some((k.trim().to_string(), v.as_str()?.trim().to_string())))
+                .filter(|(k, v)| !k.is_empty() && !v.is_empty())
+                .collect(),
             Value::Null => Default::default(),
             _ => return ToolOutput::err("Give picks as an object: a unit's id, or planner, to a model."),
         };
@@ -883,7 +896,6 @@ impl Tool for TeamStart {
         }
     }
 }
-
 
 impl Plugin for Swarm {
     fn name(&self) -> &str {
@@ -1048,15 +1060,32 @@ mod tests {
         assert!(said(&auto).contains("one team for each message from the user, when a team pays"), "{}", said(&auto));
         let team_start = auto.tools().into_iter().find(|t| t.name() == "team_start").unwrap();
         let ask = Permissions::new(Mode::Default, &[], &[], &[], false).decide(team_start.as_ref(), &json!({"task": "x"}), &cwd);
-        assert_eq!(ask, crate::plugin::Decision::Ask("it starts a team of agents, which spends requests until its work is done, up to its budget if it has one".into()));
-        assert!(matches!(Permissions::new(Mode::Plan, &[], &[], &[], false).decide(team_start.as_ref(), &json!({"task": "x"}), &cwd), crate::plugin::Decision::Deny(_)));
+        assert_eq!(
+            ask,
+            crate::plugin::Decision::Ask("it starts a team of agents, which spends requests until its work is done, up to its budget if it has one".into())
+        );
+        assert!(matches!(
+            Permissions::new(Mode::Plan, &[], &[], &[], false).decide(team_start.as_ref(), &json!({"task": "x"}), &cwd),
+            crate::plugin::Decision::Deny(_)
+        ));
     }
 
     #[test]
     fn mentions_reach_names_groups_and_all() {
         // RFC 4231, test case 2: what signs a team's posts is HMAC-SHA256 as written.
         assert_eq!(hmac_sha256_hex(b"Jefe", b"what do ya want for nothing?"), "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843");
-        let p = |from: &str, to: &[&str]| Post { n: 1, seq: 1, about: None, verdict: None, from: from.into(), to: to.iter().map(|s| s.to_string()).collect(), text: String::new(), time: 0, private: false, sig: None };
+        let p = |from: &str, to: &[&str]| Post {
+            n: 1,
+            seq: 1,
+            about: None,
+            verdict: None,
+            from: from.into(),
+            to: to.iter().map(|s| s.to_string()).collect(),
+            text: String::new(),
+            time: 0,
+            private: false,
+            sig: None,
+        };
         assert!(p("planner", &["parser"]).for_member("parser"));
         assert!(p("planner", &["@fix"]).for_member("fix-2"));
         assert!(!p("planner", &["fix"]).for_member("fixer"));
@@ -1104,7 +1133,6 @@ mod tests {
         assert!(board.post("planner", &["parser".to_string()], &long_brief, false).is_ok(), "a brief is not capped");
         let _ = std::fs::remove_dir_all(dir);
     }
-
 
     /// A reply names the question it answers, so an asker can tell its answer from anything else being said.
     #[test]
@@ -1195,11 +1223,6 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-
-
-
-
-
     /// "Facts only" is enforced, not asked for: a post must carry evidence a program can check, be a handoff, or be a
     /// question to the planner.
     #[test]
@@ -1231,7 +1254,11 @@ mod tests {
         std::fs::write(dir.join("src/a.rs"), "fn a() {}\n").unwrap();
         let board = Board { dir: dir.clone() };
         assert!(has_planner(&dir), "no plan, or a plan without a team shape: a planner");
-        let strict = crate::team::Plan { task: "t".into(), spec: Some(serde_json::from_str(r#"{"planner": false, "units": [{"id": "a", "goal": "g"}]}"#).unwrap()), ..Default::default() };
+        let strict = crate::team::Plan {
+            task: "t".into(),
+            spec: Some(serde_json::from_str(r#"{"planner": false, "units": [{"id": "a", "goal": "g"}]}"#).unwrap()),
+            ..Default::default()
+        };
         crate::team::save(&dir, &strict).unwrap();
         assert!(!has_planner(&dir));
         let names = |tools: Vec<Arc<dyn Tool>>| tools.iter().map(|t| t.name().to_string()).collect::<Vec<_>>();
@@ -1261,8 +1288,16 @@ mod tests {
     fn no_post_reaches_an_independent_unit_by_mailbox() {
         let dir = std::env::temp_dir().join(format!("bla-indep-{}", crate::util::random_hex(6)));
         std::fs::create_dir_all(&dir).unwrap();
-        let running = |id: &str, agent: &str, independent: bool| crate::team::Unit { id: id.into(), goal: "g".into(), status: "running".into(), agent: agent.into(), independent, ..Default::default() };
-        let plan = crate::team::Plan { task: "t".into(), units: vec![running("reader", "agent-r", false), running("merge", "agent-m", true)], ..Default::default() };
+        let running = |id: &str, agent: &str, independent: bool| crate::team::Unit {
+            id: id.into(),
+            goal: "g".into(),
+            status: "running".into(),
+            agent: agent.into(),
+            independent,
+            ..Default::default()
+        };
+        let plan =
+            crate::team::Plan { task: "t".into(), units: vec![running("reader", "agent-r", false), running("merge", "agent-m", true)], ..Default::default() };
         crate::team::save(&dir, &plan).unwrap();
         let board = Board { dir: dir.clone() };
         assert_eq!(recipients(&board, &["all".into()], "x"), ["agent-r"]);

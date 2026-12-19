@@ -623,7 +623,9 @@ impl Agent {
             let mut args: Value = match parse_arguments(&call.arguments) {
                 Ok(v) => v,
                 Err(e) => {
-                    outputs[index] = Some(ToolOutput::err(format!("The arguments are not valid JSON ({e}). Send them again as one JSON object, with quotes and newlines inside strings escaped.")));
+                    outputs[index] = Some(ToolOutput::err(format!(
+                        "The arguments are not valid JSON ({e}). Send them again as one JSON object, with quotes and newlines inside strings escaped."
+                    )));
                     continue;
                 }
             };
@@ -767,11 +769,53 @@ fn repeat_note(times: u32) -> String {
 
 /// Programs whose "always" stays with the exact command: they delete, escalate, reach the network or rewrite history.
 const EXACT_ONLY: &[&str] = &[
-    "rm", "rmdir", "sudo", "doas", "su", "dd", "mkfs", "chmod", "chown", "kill", "pkill", "killall", "curl", "wget", "ssh", "scp", "rsync",
-    "nc", "eval", "exec", "sh", "bash", "zsh", "shutdown", "reboot", "launchctl", "systemctl", "docker", "kubectl", "mv", "truncate", "shred",
-    "python", "python3", "node", "ruby", "perl", "php", "deno", "bun", "npx", "uvx", "pipx", "osascript",
+    "rm",
+    "rmdir",
+    "sudo",
+    "doas",
+    "su",
+    "dd",
+    "mkfs",
+    "chmod",
+    "chown",
+    "kill",
+    "pkill",
+    "killall",
+    "curl",
+    "wget",
+    "ssh",
+    "scp",
+    "rsync",
+    "nc",
+    "eval",
+    "exec",
+    "sh",
+    "bash",
+    "zsh",
+    "shutdown",
+    "reboot",
+    "launchctl",
+    "systemctl",
+    "docker",
+    "kubectl",
+    "mv",
+    "truncate",
+    "shred",
+    "python",
+    "python3",
+    "node",
+    "ruby",
+    "perl",
+    "php",
+    "deno",
+    "bun",
+    "npx",
+    "uvx",
+    "pipx",
+    "osascript",
 ];
-const GIT_EXACT_ONLY: &[&str] = &["push", "reset", "clean", "rebase", "checkout", "restore", "branch", "tag", "filter-branch", "gc", "update-ref", "config", "remote"];
+const GIT_EXACT_ONLY: &[&str] =
+    &["push", "reset", "clean", "rebase", "checkout", "restore", "branch", "tag", "filter-branch", "gc", "update-ref", "config", "remote"];
 
 /// A simple command without the redirections that only silence it or merge its errors (`2>&1`, `2>/dev/null`),
 /// which change nothing about what it does.
@@ -828,7 +872,9 @@ pub fn command_prefix(command: &str) -> String {
         return command.trim().to_string();
     }
     match second {
-        Some(sub) if !sub.starts_with('-') && !sub.contains(['/', '.', '=']) && sub.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == ':') => {
+        Some(sub)
+            if !sub.starts_with('-') && !sub.contains(['/', '.', '=']) && sub.chars().all(|c| c.is_alphanumeric() || c == '-' || c == '_' || c == ':') =>
+        {
             format!("{first} {sub}")
         }
         _ => first.to_string(),

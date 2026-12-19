@@ -18,9 +18,17 @@ pub struct Probe {
 /// the same list and none of them answers a question, so counting them would promise more than the key delivers.
 fn is_chat(id: &str) -> bool {
     let id = id.to_lowercase();
-    !(id.contains("embed") || id.contains("rerank") || id.contains("whisper") || id.contains("flux")
-        || id.contains("image") || id.contains("esmfold") || id.contains("rfdiffusion") || id.contains("bindcraft")
-        || id.contains("bioemu") || id.contains("proteina") || id.contains("vggt"))
+    !(id.contains("embed")
+        || id.contains("rerank")
+        || id.contains("whisper")
+        || id.contains("flux")
+        || id.contains("image")
+        || id.contains("esmfold")
+        || id.contains("rfdiffusion")
+        || id.contains("bindcraft")
+        || id.contains("bioemu")
+        || id.contains("proteina")
+        || id.contains("vggt"))
 }
 
 fn normalize(endpoint: &str) -> String {
@@ -135,7 +143,9 @@ fn hermes_keys(text: &str) -> Vec<Found> {
         let indent = raw.len() - raw.trim_start().len();
         if indent == 0 {
             flush(&name, &api, &key, &mut found);
-            name = None; api = None; key = None;
+            name = None;
+            api = None;
+            key = None;
             in_providers = raw.trim_end().starts_with("providers:");
             continue;
         }
@@ -145,7 +155,8 @@ fn hermes_keys(text: &str) -> Vec<Found> {
         // A provider name is two spaces in; its settings are four.
         if indent == 2 {
             flush(&name, &api, &key, &mut found);
-            api = None; key = None;
+            api = None;
+            key = None;
             name = raw.trim().trim_end_matches(':').trim().to_string().into();
         } else if indent >= 4 {
             let t = raw.trim();

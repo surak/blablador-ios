@@ -61,7 +61,11 @@ fn is_ours(home: &Path) -> bool {
 
 /// Where an install into `dir` goes: `dir` itself when it is a folder bla made, else `bla-proof` inside it.
 fn install_target(dir: &Path) -> PathBuf {
-    if is_ours(dir) { dir.to_path_buf() } else { dir.join("bla-proof") }
+    if is_ours(dir) {
+        dir.to_path_buf()
+    } else {
+        dir.join("bla-proof")
+    }
 }
 
 /// The folder bla installs into when the user names one: `bla-proof` inside it, never the folder itself. Setup writes
@@ -406,19 +410,36 @@ fn sandboxed_lean(file: &Path, dir: &Path, cancel: &AtomicBool) -> Result<Comman
     let (lean_path, lean) = lean_env(cancel)?;
     // Real paths throughout: a link on the way to one is not there in the Linux sandbox.
     let lean = util::real_path(&lean);
-    let lean_path = std::env::join_paths(std::env::split_paths(&lean_path).map(|p| util::real_path(&p))).map_err(|e| e.to_string())?.to_string_lossy().to_string();
+    let lean_path =
+        std::env::join_paths(std::env::split_paths(&lean_path).map(|p| util::real_path(&p))).map_err(|e| e.to_string())?.to_string_lossy().to_string();
     let toolchain = lean.parent().and_then(Path::parent).map(Path::to_path_buf).unwrap_or_default();
     let base = util::real_path(&base_dir());
-    let readable: Vec<PathBuf> = [dir.to_path_buf(), base, util::real_path(&toolchain)]
-        .into_iter()
-        .chain(std::env::split_paths(&lean_path).map(|p| util::real_path(&p)))
-        .collect();
+    let readable: Vec<PathBuf> =
+        [dir.to_path_buf(), base, util::real_path(&toolchain)].into_iter().chain(std::env::split_paths(&lean_path).map(|p| util::real_path(&p))).collect();
     let mut cmd = if cfg!(target_os = "macos") {
         // No network, no writes outside the scratch folder, and nothing read from home, keys, chats, /etc or other
         // programs' folders but what Lean needs: what `#eval` in a proof could otherwise reach.
         let deny: String = [
-            "/Users", "/home", "/root", "/private/var/root", "/Volumes", "/tmp", "/private/tmp", "/var", "/private/var",
-            "/Applications", "/etc", "/private/etc", "/opt", "/usr/local", "/Library", "/mnt", "/media", "/srv", "/net", "/cores",
+            "/Users",
+            "/home",
+            "/root",
+            "/private/var/root",
+            "/Volumes",
+            "/tmp",
+            "/private/tmp",
+            "/var",
+            "/private/var",
+            "/Applications",
+            "/etc",
+            "/private/etc",
+            "/opt",
+            "/usr/local",
+            "/Library",
+            "/mnt",
+            "/media",
+            "/srv",
+            "/net",
+            "/cores",
         ]
         .iter()
         .map(|p| format!(" (subpath \"{p}\")"))
@@ -568,7 +589,11 @@ fn read_file(args: &Value, ctx: &ToolCtx) -> Result<(PathBuf, String), String> {
 // so compiling only reads; without one it is a command, which careful mode asks about and plan mode refuses.
 
 fn compile_kind() -> Kind {
-    if sandboxed() { Kind::Read } else { Kind::Exec }
+    if sandboxed() {
+        Kind::Read
+    } else {
+        Kind::Exec
+    }
 }
 
 struct RunCode;
@@ -898,7 +923,10 @@ impl Tool for Setup {
     fn summary(&self, args: &Value) -> String {
         let folder = args["folder"].as_str().unwrap_or_default();
         match Self::action(args) {
-            "install" => format!("install Mathlib (about 5 GB to download, 7.6 GB on disk) into {}, and Lean into ~/.elan", install_target(&util::resolve(&std::env::current_dir().unwrap_or_default(), folder)).display()),
+            "install" => format!(
+                "install Mathlib (about 5 GB to download, 7.6 GB on disk) into {}, and Lean into ~/.elan",
+                install_target(&util::resolve(&std::env::current_dir().unwrap_or_default(), folder)).display()
+            ),
             "use" => format!("use the Mathlib project in {folder}, read only"),
             _ => "what is installed for Lean".into(),
         }
@@ -971,7 +999,10 @@ fn start_setup_in(setup: &Arc<Mutex<SetupState>>) -> String {
     for s in &steps {
         text.push_str(&format!("  • {}: {}\n", s.what, s.how));
     }
-    text.push_str(&format!("Mathlib's cache is several gigabytes, so this takes a while. lean_setup with no action shows progress; the log is {}.", setup_log().display()));
+    text.push_str(&format!(
+        "Mathlib's cache is several gigabytes, so this takes a while. lean_setup with no action shows progress; the log is {}.",
+        setup_log().display()
+    ));
     text
 }
 
@@ -1026,7 +1057,14 @@ impl Plugin for Lean {
         "Lean 4 tools: lean_run_code, lean_diagnostic_messages, lean_multi_attempt, lean_local_search, lean_verify, lean_setup; /lean setup installs Lean and Mathlib"
     }
     fn tools(&self) -> Vec<Arc<dyn Tool>> {
-        vec![Arc::new(RunCode), Arc::new(Diagnostics), Arc::new(MultiAttempt), Arc::new(LocalSearch), Arc::new(Verify), Arc::new(Setup { setup: self.setup.clone() })]
+        vec![
+            Arc::new(RunCode),
+            Arc::new(Diagnostics),
+            Arc::new(MultiAttempt),
+            Arc::new(LocalSearch),
+            Arc::new(Verify),
+            Arc::new(Setup { setup: self.setup.clone() }),
+        ]
     }
     fn commands(&self) -> Vec<CommandSpec> {
         vec![CommandSpec { name: "lean".into(), help: "what is installed for Lean; /lean setup FOLDER installs Lean and Mathlib there".into() }]
@@ -1040,7 +1078,11 @@ impl Plugin for Lean {
         let args = args.trim();
         let out = |t: String| Some(Ok(CommandResult::Output(t)));
         let Some(rest) = args.strip_prefix("setup").filter(|r| r.is_empty() || r.starts_with(' ')).map(str::trim) else {
-            return if args.is_empty() { out(status_in(&self.setup)) } else { Some(Err("/lean reports; /lean setup FOLDER installs Lean and Mathlib there.".into())) };
+            return if args.is_empty() {
+                out(status_in(&self.setup))
+            } else {
+                Some(Err("/lean reports; /lean setup FOLDER installs Lean and Mathlib there.".into()))
+            };
         };
         let folder = (!rest.is_empty()).then(|| util::resolve(ctx.session.cwd, rest));
         if util::json() && !ctx.session.interactive {
@@ -1054,7 +1096,9 @@ impl Plugin for Lean {
         }
         match folder {
             Some(dir) => Some(install_into(&dir, &self.setup).map(CommandResult::Output)),
-            None if std::env::var_os("BLA_PROOF_HOME").is_some() || chosen("home").is_some_and(|h| h.join(OWN_MARK).is_file()) => out(start_setup_in(&self.setup)),
+            None if std::env::var_os("BLA_PROOF_HOME").is_some() || chosen("home").is_some_and(|h| h.join(OWN_MARK).is_file()) => {
+                out(start_setup_in(&self.setup))
+            }
             None => Some(Err("Say where: /lean setup FOLDER installs Mathlib into a bla-proof folder there (about 5 GB to download).".into())),
         }
     }
@@ -1131,7 +1175,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("bla-env-{}", util::random_hex(6)));
         let (base, chains) = (dir.join("project"), dir.join("toolchains"));
         let bin = chains.join("leanprover--lean4---v4.20.0/bin");
-        for d in [&bin, &base.join(".lake/build/lib/lean"), &base.join(".lake/packages/mathlib/.lake/build/lib/lean"), &base.join(".lake/packages/old/.lake/build/lib")] {
+        for d in [
+            &bin,
+            &base.join(".lake/build/lib/lean"),
+            &base.join(".lake/packages/mathlib/.lake/build/lib/lean"),
+            &base.join(".lake/packages/old/.lake/build/lib"),
+        ] {
             std::fs::create_dir_all(d).unwrap();
         }
         std::fs::write(bin.join(exe("lean")), "").unwrap();
@@ -1140,7 +1189,10 @@ mod tests {
         let (path, lean) = lean_env_of(&base, &chains).unwrap();
         assert_eq!(lean, bin.join(exe("lean")));
         let libs: Vec<PathBuf> = std::env::split_paths(&path).collect();
-        assert_eq!(libs, [base.join(".lake/build/lib/lean"), base.join(".lake/packages/mathlib/.lake/build/lib/lean"), base.join(".lake/packages/old/.lake/build/lib")]);
+        assert_eq!(
+            libs,
+            [base.join(".lake/build/lib/lean"), base.join(".lake/packages/mathlib/.lake/build/lib/lean"), base.join(".lake/packages/old/.lake/build/lib")]
+        );
         name("v4.20.0");
         assert!(lean_env_of(&base, &chains).is_ok());
         for bad in ["", "../../evil", "evil/lean:v1", "a\\b"] {
@@ -1162,12 +1214,20 @@ mod tests {
         std::fs::write(given.join("a"), "x").unwrap();
         let run = |script: &str| {
             let bwrap = which("bwrap")?;
-            Command::new(bwrap).args(linux_sandbox(&[given.clone()], &scratch)).args(["/bin/sh", "-c", script]).current_dir(&scratch).output().ok().map(|o| o.status.success())
+            Command::new(bwrap)
+                .args(linux_sandbox(&[given.clone()], &scratch))
+                .args(["/bin/sh", "-c", script])
+                .current_dir(&scratch)
+                .output()
+                .ok()
+                .map(|o| o.status.success())
         };
         // No bwrap, or a container that may not make namespaces: nothing to test with.
         if run("true") == Some(true) {
             assert_eq!(run(&format!("cat {}/a && echo x > {}/b", given.display(), scratch.display())), Some(true));
-            for hidden in ["cat /etc/hosts", "cat /etc/passwd", "ls /var", "ls /home", "ls /root", "ls /run", "ls /opt", &format!("echo x > {}/b", given.display())] {
+            for hidden in
+                ["cat /etc/hosts", "cat /etc/passwd", "ls /var", "ls /home", "ls /root", "ls /run", "ls /opt", &format!("echo x > {}/b", given.display())]
+            {
                 assert_eq!(run(hidden), Some(false), "{hidden}");
             }
         }

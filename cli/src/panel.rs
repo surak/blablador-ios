@@ -56,15 +56,8 @@ pub fn context_sections(agent: &Agent, settings: &Settings) -> Sections {
         window,
         slices,
     };
-    let compaction = if settings.auto_compact {
-        format!("Compacts at {} · /autocompact", short(limit))
-    } else {
-        "Auto-compact off · /compact".to_string()
-    };
-    vec![("Context".into(), vec![
-        Row::Blocks(blocks),
-        Row::Note(format!("Window {source} · {} · {compaction}", used.how())),
-    ])]
+    let compaction = if settings.auto_compact { format!("Compacts at {} · /autocompact", short(limit)) } else { "Auto-compact off · /compact".to_string() };
+    vec![("Context".into(), vec![Row::Blocks(blocks), Row::Note(format!("Window {source} · {} · {compaction}", used.how()))])]
 }
 
 /// The registry id this conversation answers to, if it has a record: what `/jobs` lists and `send_message`
@@ -113,11 +106,14 @@ fn session_sections(agent: &Agent, settings: &Settings, output: u64, permissions
     rows.extend([
         Row::Pair("Project", format!("{project_name}{branch}")),
         Row::Pair("Folder", crate::util::display_path(&crate::util::home(), &agent.session.cwd)),
-        Row::Pair("Model", match (agent.effort.as_deref(), agent.provider.ignores_effort(&agent.model)) {
-            (Some(e), true) => format!("{} · effort {e}, which this model ignores", agent.model),
-            (Some(e), false) => format!("{} · effort {e}", agent.model),
-            (None, _) => format!("{} · effort default", agent.model),
-        }),
+        Row::Pair(
+            "Model",
+            match (agent.effort.as_deref(), agent.provider.ignores_effort(&agent.model)) {
+                (Some(e), true) => format!("{} · effort {e}, which this model ignores", agent.model),
+                (Some(e), false) => format!("{} · effort {e}", agent.model),
+                (None, _) => format!("{} · effort default", agent.model),
+            },
+        ),
         Row::Pair("Permissions", permissions.to_string()),
         Row::Pair("Messages", format!("{} · {} output tokens this session", agent.session.messages.len(), group(output))),
         Row::Pair("Agents", agents_line(settings)),
@@ -143,10 +139,7 @@ fn window_options(model_window: u64) -> Vec<(String, Value)> {
         return out;
     }
     let rough = model_window / 10;
-    let step = [1_000u64, 5_000, 10_000, 25_000, 50_000, 100_000, 200_000, 250_000, 500_000]
-        .into_iter()
-        .min_by_key(|s| rough.abs_diff(*s))
-        .unwrap_or(100_000);
+    let step = [1_000u64, 5_000, 10_000, 25_000, 50_000, 100_000, 200_000, 250_000, 500_000].into_iter().min_by_key(|s| rough.abs_diff(*s)).unwrap_or(100_000);
     let mut at = step;
     while at < model_window {
         out.push((short(at), json!(at)));
@@ -165,13 +158,21 @@ pub fn autocompact_page(agent: &Agent, settings: &Settings) -> Panel {
         .filter(|r| matches!(r, Row::Set(s) if s.key == "autoCompactWindow" || s.key == "autoCompact"))
         .collect();
     let limit = settings.compact_limit(window);
-    Panel::simple("Auto-compact window", vec![
-        ("".into(), vec![Row::Note(format!(
-            "The conversation is summarised as it nears this size, or {}'s own window ({}) if that is smaller. Currently {}.",
-            agent.model, short(window), short(limit)
-        ))]),
-        ("".into(), rows),
-    ])
+    Panel::simple(
+        "Auto-compact window",
+        vec![
+            (
+                "".into(),
+                vec![Row::Note(format!(
+                    "The conversation is summarised as it nears this size, or {}'s own window ({}) if that is smaller. Currently {}.",
+                    agent.model,
+                    short(window),
+                    short(limit)
+                ))],
+            ),
+            ("".into(), rows),
+        ],
+    )
     .editing("autoCompactWindow")
 }
 
@@ -191,9 +192,8 @@ fn config_tab(agent: &Agent, settings: &Settings) -> Tab {
 /// Every setting the Config tab can change, and nothing else.
 fn config_sections(agent: &Agent, settings: &Settings) -> Sections {
     let (window, _) = window_of(agent);
-    let shown = settings.compact_window().map(|n| {
-        window_options(window).into_iter().find(|(_, v)| v.as_u64() == Some(n)).map(|(t, _)| t).unwrap_or_else(|| short(n))
-    });
+    let shown =
+        settings.compact_window().map(|n| window_options(window).into_iter().find(|(_, v)| v.as_u64() == Some(n)).map(|(t, _)| t).unwrap_or_else(|| short(n)));
     vec![
         ("Conversation".into(), vec![
             Row::Set(Setting {
@@ -339,7 +339,11 @@ fn config_sections(agent: &Agent, settings: &Settings) -> Sections {
 
 /// The `teamModels` setting in words: `auto` for none, else the list in its order.
 fn team_models_words(list: &[String]) -> String {
-    if list.is_empty() { "auto".into() } else { list.join(", ") }
+    if list.is_empty() {
+        "auto".into()
+    } else {
+        list.join(", ")
+    }
 }
 
 /// What the Team models row offers: auto, this chat's model alone, and the list set now when it is neither.
@@ -364,11 +368,24 @@ fn elsewhere_sections(agent: &Agent, settings: &Settings) -> Sections {
     }
     where_from.push(Row::Note("What Change here sets is written to your settings and applies to new chats.".into()));
     vec![
-        ("Model".into(), vec![
-            Row::Pair("Model", format!("{} · /model changes it", agent.model)),
-            Row::Pair("Endpoint", format!("{} · {}", settings.endpoint, settings.provider)),
-            Row::Pair("Titles", format!("{} · titleModel", if settings.title_model.trim().is_empty() { blablador_models::helper_model(&settings.endpoint, &agent.model).to_string() } else { settings.title_model.trim().to_string() })),
-        ]),
+        (
+            "Model".into(),
+            vec![
+                Row::Pair("Model", format!("{} · /model changes it", agent.model)),
+                Row::Pair("Endpoint", format!("{} · {}", settings.endpoint, settings.provider)),
+                Row::Pair(
+                    "Titles",
+                    format!(
+                        "{} · titleModel",
+                        if settings.title_model.trim().is_empty() {
+                            blablador_models::helper_model(&settings.endpoint, &agent.model).to_string()
+                        } else {
+                            settings.title_model.trim().to_string()
+                        }
+                    ),
+                ),
+            ],
+        ),
         ("Rules".into(), rule_rows(settings)),
         ("Plugins and hooks".into(), plugin_rows(settings)),
         ("Projects".into(), project_rows(agent, settings)),
@@ -428,10 +445,8 @@ fn plugin_rows(settings: &Settings) -> Vec<Row> {
 /// Whether this project's own settings are read, and every project trusted so far.
 fn project_rows(agent: &Agent, settings: &Settings) -> Vec<Row> {
     let root = crate::config::project_root(&agent.session.cwd);
-    let mut rows = vec![Row::Pair(
-        "This project",
-        format!("{} · {}", root.display(), if settings.project_trusted { "trusted" } else { "not trusted (bla trust)" }),
-    )];
+    let mut rows =
+        vec![Row::Pair("This project", format!("{} · {}", root.display(), if settings.project_trusted { "trusted" } else { "not trusted (bla trust)" }))];
     if settings.trusted_projects.is_empty() {
         rows.push(Row::Pair("Trusted", "none".into()));
     }
@@ -543,7 +558,9 @@ fn limit_rows(stats: &crate::stats::Stats, days: Option<i64>, now: i64) -> Vec<R
     if limited.is_empty() && !by_model.is_empty() {
         limits.push(Row::Note("No rate limit hit in this period.".into()));
     }
-    limits.push(Row::Note("Counted per request, per key, per exact model name. No quota headers, so what is left cannot be shown — /skills blablador-limits.".into()));
+    limits.push(Row::Note(
+        "Counted per request, per key, per exact model name. No quota headers, so what is left cannot be shown — /skills blablador-limits.".into(),
+    ));
     limits
 }
 
@@ -565,10 +582,7 @@ fn usage_sections(stats: &crate::stats::Stats, days: Option<i64>, agent: &Agent,
 
     // The period, so the page is not only about the last sixty seconds.
     let (requests, input, out) = stats.totals(days);
-    let mut period = vec![
-        Row::Pair("Requests", group(requests)),
-        Row::Pair("Tokens", format!("{} in · {} out", short(input), short(out))),
-    ];
+    let mut period = vec![Row::Pair("Requests", group(requests)), Row::Pair("Tokens", format!("{} in · {} out", short(input), short(out)))];
     period.extend(share_rows(&by_model));
     vec![("Rate limits".into(), limits), ("This session".into(), session), ("This period".into(), period)]
 }
@@ -611,10 +625,13 @@ fn overview_sections(stats: &crate::stats::Stats, days: Option<i64>) -> Sections
     vec![
         ("".into(), vec![Row::Heatmap(s.per_day)]),
         ("".into(), vec![Row::Grid(facts)]),
-        ("".into(), vec![Row::Note(format!(
-            "\"Worth elsewhere\" is these tokens at {} — a comparison, not a bill. Kept on this machine only, in stats.jsonl.",
-            crate::price::REFERENCE.name
-        ))]),
+        (
+            "".into(),
+            vec![Row::Note(format!(
+                "\"Worth elsewhere\" is these tokens at {} — a comparison, not a bill. Kept on this machine only, in stats.jsonl.",
+                crate::price::REFERENCE.name
+            ))],
+        ),
     ]
 }
 
@@ -634,14 +651,17 @@ fn models_sections(stats: &crate::stats::Stats, days: Option<i64>) -> Sections {
             // share is not something to lose with it.
             (
                 m.model.clone(),
-                format!("{share:.0}% · in {} · out {} · {} req · {} elsewhere{limited}", short(m.input), short(m.output), group(m.requests), crate::price::money(crate::price::usd(m.input, m.output))),
+                format!(
+                    "{share:.0}% · in {} · out {} · {} req · {} elsewhere{limited}",
+                    short(m.input),
+                    short(m.output),
+                    group(m.requests),
+                    crate::price::money(crate::price::usd(m.input, m.output))
+                ),
             )
         })
         .collect();
-    vec![
-        ("".into(), vec![Row::Series { title: "Tokens a day".into(), series, ends }]),
-        ("".into(), vec![Row::Grid(facts)]),
-    ]
+    vec![("".into(), vec![Row::Series { title: "Tokens a day".into(), series, ends }]), ("".into(), vec![Row::Grid(facts)])]
 }
 
 /// Every page, with the date ranges worked out in advance so `r` is instant.
@@ -675,10 +695,7 @@ pub fn agent_sections(jobs: Option<&str>) -> Sections {
     // A hold lasts seconds, so a page that showed only live ones was blank almost always and told you nothing
     // about whether you have been hitting the limit at all. Recent refusals answer that.
     let waiting = crate::pace::waiting();
-    let mut limits: Vec<Row> = waiting
-        .iter()
-        .map(|(model, left)| Row::Pair("Held now", format!("{model} · {}s left", left.as_secs())))
-        .collect();
+    let mut limits: Vec<Row> = waiting.iter().map(|(model, left)| Row::Pair("Held now", format!("{model} · {}s left", left.as_secs()))).collect();
     let recent = crate::stats::load();
     let mut lately: Vec<&crate::stats::Limit> = recent.limits_in(Some(1));
     lately.sort_by_key(|l| std::cmp::Reverse(l.at));
@@ -700,10 +717,7 @@ pub fn agent_sections(jobs: Option<&str>) -> Sections {
     // below under Agents, where its state, its model and what it spent can be said properly. Listing it in
     // both places counted one agent twice and made a conversation look busier than it was.
     if let Some(text) = jobs {
-        let commands: Vec<&str> = text
-            .lines()
-            .filter(|l| l.split("  ").nth(2).map(str::trim) != Some(crate::jobs::Sort::Agent.label()))
-            .collect();
+        let commands: Vec<&str> = text.lines().filter(|l| l.split("  ").nth(2).map(str::trim) != Some(crate::jobs::Sort::Agent.label())).collect();
         // Which job, what it is called, how it is. Not the command itself: this is a list to find something
         // in, and a hundred lines of shell in it is not a title, it is the page.
         let rows: Vec<Row> = match commands.as_slice() {
@@ -779,11 +793,7 @@ pub fn agent_events(id: &str, most: usize) -> Sections {
             "tool_start" => Some(format!("· {} {}", v["name"].as_str().unwrap_or_default(), crate::util::clip(v["summary"].as_str().unwrap_or_default(), 120))),
             "text" => v["text"].as_str().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()).map(|t| crate::util::clip(&t, 200).to_string()),
             "error" => Some(format!("error: {}", crate::util::clip(v["text"].as_str().unwrap_or_default(), 160))),
-            "usage" => Some(format!(
-                "spent {} in, {} out",
-                group(v["input"].as_u64().unwrap_or(0)),
-                group(v["output"].as_u64().unwrap_or(0))
-            )),
+            "usage" => Some(format!("spent {} in, {} out", group(v["input"].as_u64().unwrap_or(0)), group(v["output"].as_u64().unwrap_or(0)))),
             _ => None,
         };
         if let Some(row) = row {
@@ -869,10 +879,7 @@ pub fn job_tabs(jobs: Option<&str>, output: &dyn Fn(usize) -> Option<String>, he
             views: vec![
                 crate::picker::View {
                     name: "Current".into(),
-                    periods: vec![vec![
-                        ("Working".into(), agent_entries(Shown::Working)),
-                        ("Idle".into(), agent_entries(Shown::Idle)),
-                    ]],
+                    periods: vec![vec![("Working".into(), agent_entries(Shown::Working)), ("Idle".into(), agent_entries(Shown::Idle))]],
                     opens: None,
                     kills: None,
                 },
@@ -941,11 +948,14 @@ fn work_entries(scope: Scope, (session, cwd): (&str, &std::path::Path)) -> Vec<R
         })
         .collect();
     if items.is_empty() {
-        return vec![Row::Note(match scope {
-            Scope::Session => "Nothing kept by this session. → shows this project's, and every project's after it.",
-            Scope::Project => "Nothing kept in this project. → shows every project's.",
-            Scope::All => "Nothing kept yet. Teams, audits and recipes that keep files, such as /proof, put them here.",
-        }.into())];
+        return vec![Row::Note(
+            match scope {
+                Scope::Session => "Nothing kept by this session. → shows this project's, and every project's after it.",
+                Scope::Project => "Nothing kept in this project. → shows every project's.",
+                Scope::All => "Nothing kept yet. Teams, audits and recipes that keep files, such as /proof, put them here.",
+            }
+            .into(),
+        )];
     }
     items
         .into_iter()
@@ -1001,7 +1011,8 @@ fn ledger_row(scope: Scope, i: crate::work::Item, detail: Vec<String>) -> Row {
 /// Teams and audits, running or finished: each one's task, and what it has done so far.
 fn team_entries(jobs: Option<&str>, output: &dyn Fn(usize) -> Option<String>, running: bool) -> Vec<Row> {
     let sorts = [crate::jobs::Sort::Team.label(), crate::jobs::Sort::Audit.label()];
-    let empty = if running { "No team or audit running. Type /swarm with a task to ask for a team, or /audit for an audit." } else { "Nothing has finished yet." };
+    let empty =
+        if running { "No team or audit running. Type /swarm with a task to ask for a team, or /audit for an audit." } else { "Nothing has finished yet." };
     job_entries(jobs, output, running, &sorts, "Task", empty)
 }
 
@@ -1126,33 +1137,34 @@ fn agent_entries(shown: Shown) -> Vec<Row> {
                 }
             }
             Row::Entry {
-                id: format!("agent:{}", agent.id),
-                label: format!("{}  ·  {}", crate::util::clip(&describe(&agent), 40), agent.state.label()),
-                detail,
+                id: format!("agent:{}", agent.id), label: format!("{}  ·  {}", crate::util::clip(&describe(&agent), 40), agent.state.label()), detail
             }
         })
         .collect()
 }
 
-
-
 pub fn build(agent: &Agent, settings: &Settings, output: u64, permissions: &str) -> Panel {
     let stats = crate::stats::load();
     let periods = |make: &dyn Fn(Option<i64>) -> Sections| crate::stats::PERIODS.iter().map(|(_, days)| make(*days)).collect::<Vec<_>>();
-    Panel::tabbed("bla", vec![
-        Tab::new("Status", session_sections(agent, settings, output, permissions)),
-        config_tab(agent, settings),
-        Tab { name: "Usage".into(), views: vec![View { name: String::new(), periods: periods(&|d| usage_sections(&stats, d, agent, output)), opens: None, kills: None }] },
-        Tab {
-            name: "Stats".into(),
-            views: vec![
-                View { name: "Overview".into(), periods: periods(&|d| overview_sections(&stats, d)), opens: None, kills: None },
-                View { name: "Models".into(), periods: periods(&|d| models_sections(&stats, d)), opens: None, kills: None },
-            ],
-        },
-    ])
+    Panel::tabbed(
+        "bla",
+        vec![
+            Tab::new("Status", session_sections(agent, settings, output, permissions)),
+            config_tab(agent, settings),
+            Tab {
+                name: "Usage".into(),
+                views: vec![View { name: String::new(), periods: periods(&|d| usage_sections(&stats, d, agent, output)), opens: None, kills: None }],
+            },
+            Tab {
+                name: "Stats".into(),
+                views: vec![
+                    View { name: "Overview".into(), periods: periods(&|d| overview_sections(&stats, d)), opens: None, kills: None },
+                    View { name: "Models".into(), periods: periods(&|d| models_sections(&stats, d)), opens: None, kills: None },
+                ],
+            },
+        ],
+    )
 }
-
 
 /// `/memory`: what the apps and bla remember about the user, one entry each. `k` forgets one, asked twice; the last
 /// entry forgets everything, in the apps too, asked twice as well.
@@ -1172,7 +1184,10 @@ pub fn memory_page(store: &crate::plugins::memory::Store) -> crate::picker::Pane
             rows.push(Row::Entry {
                 id: "memory-all:".into(),
                 label: "Forget everything".into(),
-                detail: vec!["Every memory, in the apps too. The chats themselves are deleted in the apps, in Settings.".into(), "k forgets them all (asked twice).".into()],
+                detail: vec![
+                    "Every memory, in the apps too. The chats themselves are deleted in the apps, in Settings.".into(),
+                    "k forgets them all (asked twice).".into(),
+                ],
             });
         }
         Err(e) => rows.push(Row::Note(format!("The memory could not be read: {e}"))),
@@ -1382,21 +1397,14 @@ pub fn agent_types_page(cwd: &std::path::Path, project_trusted: bool) -> crate::
     let shown: Vec<&crate::agent_type::AgentType> = types.iter().filter(|t| t.name != "member").collect();
     let built: Vec<Row> = shown.iter().filter(|t| t.source == "built-in").map(|t| entry(t)).collect();
     let yours: Vec<Row> = shown.iter().filter(|t| std::path::Path::new(&t.source).starts_with(&home)).map(|t| entry(t)).collect();
-    let project: Vec<Row> =
-        shown.iter().filter(|t| t.source != "built-in" && !std::path::Path::new(&t.source).starts_with(&home)).map(|t| entry(t)).collect();
+    let project: Vec<Row> = shown.iter().filter(|t| t.source != "built-in" && !std::path::Path::new(&t.source).starts_with(&home)).map(|t| entry(t)).collect();
     let mut sections = vec![("Built in".to_string(), built)];
-    sections.push((
-        format!("Yours · {}", with_tilde(&home)),
-        if yours.is_empty() { vec![Row::Note("none yet".into())] } else { yours },
-    ));
+    sections.push((format!("Yours · {}", with_tilde(&home)), if yours.is_empty() { vec![Row::Note("none yet".into())] } else { yours }));
     let in_project = crate::config::config_root(cwd).join(".bla").join("agent-types");
     if !project.is_empty() {
         sections.push(("This project · .bla/agent-types".into(), project));
     } else if !project_trusted && in_project.is_dir() {
-        sections.push((
-            "This project · .bla/agent-types".into(),
-            vec![Row::Note("not loaded: this project is not trusted (/permissions trust)".into())],
-        ));
+        sections.push(("This project · .bla/agent-types".into(), vec![Row::Note("not loaded: this project is not trusted (/permissions trust)".into())]));
     }
     if !problems.is_empty() {
         sections.push(("Not loaded".into(), problems.into_iter().map(Row::Note).collect()));
@@ -1549,7 +1557,11 @@ mod tests {
         std::fs::write(recipe.join("conversation.json"), format!("{{\"session\":\"{before}\"}}")).unwrap();
         let ledger = crate::team::ledger::path_for(&here);
         std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
-        let record = crate::team::ledger::Record { unit: "parser".into(), project: crate::config::project_root(&here).to_string_lossy().into_owned(), ..Default::default() };
+        let record = crate::team::ledger::Record {
+            unit: "parser".into(),
+            project: crate::config::project_root(&here).to_string_lossy().into_owned(),
+            ..Default::default()
+        };
         std::fs::write(&ledger, serde_json::to_string(&record).unwrap() + "\n").unwrap();
 
         let shown = |scope, session: &str| -> Vec<String> {
@@ -1699,8 +1711,10 @@ mod tests {
             r#"{"type":"usage","input":1200,"output":80}"#,
             "not json at all",
         ]
-        .join("
-");
+        .join(
+            "
+",
+        );
         std::fs::write(crate::registry::log_of(&id), log).unwrap();
 
         let sections = agent_events(&id, 60);
@@ -1767,10 +1781,14 @@ mod tests {
     #[test]
     fn a_background_command_is_listed_with_what_it_wrote() {
         let listing = "3  build  command  running for 12 s  (cargo build --release)";
-        let rows = command_entries(Some(listing), &|id| match id {
-            3 => Some("Compiling bla v3.23.0\nFinished in 8.2s".into()),
-            _ => Some(String::new()),
-        }, true);
+        let rows = command_entries(
+            Some(listing),
+            &|id| match id {
+                3 => Some("Compiling bla v3.23.0\nFinished in 8.2s".into()),
+                _ => Some(String::new()),
+            },
+            true,
+        );
         let (id, label, detail) = rows
             .iter()
             .find_map(|r| match r {
@@ -1816,8 +1834,14 @@ mod tests {
         let id = format!("task-long-{}", crate::util::random_hex(6));
         std::fs::create_dir_all(crate::registry::agent_dir(&id)).unwrap();
         let lines: Vec<String> = (1..=40).map(|i| format!(r#"{{"type":"text","text":"step {i}"}}"#)).collect();
-        std::fs::write(crate::registry::log_of(&id), lines.join("
-")).unwrap();
+        std::fs::write(
+            crate::registry::log_of(&id),
+            lines.join(
+                "
+",
+            ),
+        )
+        .unwrap();
         let shown: Vec<String> = agent_events(&id, 5)
             .into_iter()
             .flat_map(|(_, rows)| rows.into_iter())
@@ -1990,9 +2014,7 @@ mod tests {
     /// Blablador is free, so the figure is a comparison and has to read as one wherever it appears.
     #[test]
     fn stats_say_what_the_tokens_would_have_cost_elsewhere() {
-        let stats = crate::stats::parse(
-            "{\"t\":1000,\"type\":\"request\",\"model\":\"a\",\"in\":1000000,\"out\":1000000,\"s\":\"s\"}\n",
-        );
+        let stats = crate::stats::parse("{\"t\":1000,\"type\":\"request\",\"model\":\"a\",\"in\":1000000,\"out\":1000000,\"s\":\"s\"}\n");
         let overview = crate::picker::Panel::simple("S", overview_sections(&stats, None)).text();
         // A million in and a million out at the reference rates.
         assert!(overview.contains("$60"), "the comparison is shown: {overview}");

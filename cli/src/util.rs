@@ -279,7 +279,11 @@ pub fn group(n: u64) -> String {
 /// number keeps no decimal point, because "100.0k" reads as a measurement rather than a choice.
 pub fn short(n: u64) -> String {
     let scaled = |value: f64, suffix: &str| {
-        if (value - value.round()).abs() < 0.05 { format!("{}{suffix}", value.round()) } else { format!("{value:.1}{suffix}") }
+        if (value - value.round()).abs() < 0.05 {
+            format!("{}{suffix}", value.round())
+        } else {
+            format!("{value:.1}{suffix}")
+        }
     };
     match n {
         0..=999 => n.to_string(),

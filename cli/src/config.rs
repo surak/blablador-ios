@@ -158,7 +158,7 @@ impl Default for Settings {
             auto_compact: true,
             model_in_prompt: true,
             auto_compact_window: Value::Null,
-            auto_compact_ratio: 0.85,
+            auto_compact_ratio: 0.75,
             on_model_switch: "trunc".into(),
             compact_at: None,
             permissions: Permissions::default(),
@@ -478,8 +478,8 @@ mod tests {
         let s = Settings::default();
         assert_eq!(s.compact_window(), None, "nothing set means follow the model");
         // 85% of whatever the model holds, so the same settings work on a 32K model and a 1M one.
-        assert_eq!(s.compact_limit(1_000_000), 850_000);
-        assert_eq!(s.compact_limit(32_000), 27_200);
+        assert_eq!(s.compact_limit(1_000_000), 750_000);
+        assert_eq!(s.compact_limit(32_000), 24_000);
     }
 
     #[test]
@@ -489,7 +489,7 @@ mod tests {
         let s: Settings = serde_json::from_value(json!({"autoCompactWindow": 500_000})).unwrap();
         assert_eq!(s.compact_window(), Some(500_000));
         assert_eq!(s.compact_limit(1_000_000), 500_000, "under the ceiling, so it is used as asked");
-        assert_eq!(s.compact_limit(128_000), 108_800, "over the ceiling, so the model wins");
+        assert_eq!(s.compact_limit(128_000), 96_000, "over the ceiling, so the model wins");
     }
 
     #[test]

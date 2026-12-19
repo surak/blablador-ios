@@ -425,7 +425,8 @@ impl Md {
             b.push(&format!("{l}{}{r}", mid.join(m)), DIM);
             b
         };
-        let cells: Vec<Vec<Vec<Runs>>> = t.rows.iter().map(|row| (0..n).map(|i| wrap_cell(row.get(i).map(|c| c.as_slice()).unwrap_or(&[]), widths[i])).collect()).collect();
+        let cells: Vec<Vec<Vec<Runs>>> =
+            t.rows.iter().map(|row| (0..n).map(|i| wrap_cell(row.get(i).map(|c| c.as_slice()).unwrap_or(&[]), widths[i])).collect()).collect();
         let tall = cells.iter().skip(1).any(|r| r.iter().any(|c| c.len() > 1));
         let top = border("╭", "┬", "╮");
         self.row(top, true);
@@ -573,13 +574,112 @@ impl RowBuf {
 }
 
 const KEYWORDS: &[&str] = &[
-    "fn", "let", "mut", "pub", "use", "mod", "impl", "struct", "enum", "trait", "match", "if", "else", "for", "while", "loop", "return",
-    "break", "continue", "in", "as", "where", "const", "static", "async", "await", "def", "class", "import", "from", "with", "try",
-    "except", "finally", "raise", "lambda", "yield", "pass", "not", "and", "or", "is", "None", "True", "False", "true", "false", "null",
-    "nil", "var", "function", "new", "this", "self", "Self", "func", "package", "interface", "type", "switch", "case", "default", "do",
-    "then", "fi", "done", "elif", "esac", "echo", "export", "local", "public", "private", "protected", "void", "int", "string", "bool",
-    "extends", "implements", "throw", "catch", "SELECT", "FROM", "WHERE", "INSERT", "UPDATE", "DELETE", "JOIN", "ON", "AND", "OR",
-    "guard", "struct", "extension", "protocol", "override", "init", "deinit", "val", "fun", "object", "when", "unsafe", "dyn", "ref",
+    "fn",
+    "let",
+    "mut",
+    "pub",
+    "use",
+    "mod",
+    "impl",
+    "struct",
+    "enum",
+    "trait",
+    "match",
+    "if",
+    "else",
+    "for",
+    "while",
+    "loop",
+    "return",
+    "break",
+    "continue",
+    "in",
+    "as",
+    "where",
+    "const",
+    "static",
+    "async",
+    "await",
+    "def",
+    "class",
+    "import",
+    "from",
+    "with",
+    "try",
+    "except",
+    "finally",
+    "raise",
+    "lambda",
+    "yield",
+    "pass",
+    "not",
+    "and",
+    "or",
+    "is",
+    "None",
+    "True",
+    "False",
+    "true",
+    "false",
+    "null",
+    "nil",
+    "var",
+    "function",
+    "new",
+    "this",
+    "self",
+    "Self",
+    "func",
+    "package",
+    "interface",
+    "type",
+    "switch",
+    "case",
+    "default",
+    "do",
+    "then",
+    "fi",
+    "done",
+    "elif",
+    "esac",
+    "echo",
+    "export",
+    "local",
+    "public",
+    "private",
+    "protected",
+    "void",
+    "int",
+    "string",
+    "bool",
+    "extends",
+    "implements",
+    "throw",
+    "catch",
+    "SELECT",
+    "FROM",
+    "WHERE",
+    "INSERT",
+    "UPDATE",
+    "DELETE",
+    "JOIN",
+    "ON",
+    "AND",
+    "OR",
+    "guard",
+    "struct",
+    "extension",
+    "protocol",
+    "override",
+    "init",
+    "deinit",
+    "val",
+    "fun",
+    "object",
+    "when",
+    "unsafe",
+    "dyn",
+    "ref",
 ];
 
 /// A small highlighter that suits most languages: comments, strings, numbers and keywords.
@@ -594,7 +694,10 @@ fn highlight(lang: &str, line: &str) -> Runs {
     if matches!(lang.as_str(), "" | "text" | "txt" | "plain" | "output" | "console" | "log") {
         return vec![(line.to_string(), plain)];
     }
-    let hash = matches!(lang.as_str(), "python" | "py" | "sh" | "bash" | "zsh" | "shell" | "ruby" | "rb" | "yaml" | "yml" | "toml" | "r" | "perl" | "makefile" | "dockerfile" | "ini" | "conf");
+    let hash = matches!(
+        lang.as_str(),
+        "python" | "py" | "sh" | "bash" | "zsh" | "shell" | "ruby" | "rb" | "yaml" | "yml" | "toml" | "r" | "perl" | "makefile" | "dockerfile" | "ini" | "conf"
+    );
     let dash = matches!(lang.as_str(), "sql" | "lua" | "haskell" | "hs");
     if lang == "diff" || lang == "patch" {
         let s = if line.starts_with('+') {

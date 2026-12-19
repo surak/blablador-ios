@@ -280,7 +280,9 @@ pub fn result_text(result: &Value) -> String {
             Some("text") => c["text"].as_str().unwrap_or_default().to_string(),
             Some("image") => "[image]".to_string(),
             Some("audio") => "[audio]".to_string(),
-            Some("resource") => c["resource"]["text"].as_str().map(String::from).unwrap_or_else(|| format!("[resource {}]", c["resource"]["uri"].as_str().unwrap_or_default())),
+            Some("resource") => {
+                c["resource"]["text"].as_str().map(String::from).unwrap_or_else(|| format!("[resource {}]", c["resource"]["uri"].as_str().unwrap_or_default()))
+            }
             Some("resource_link") => format!("[resource {}]", c["uri"].as_str().unwrap_or_default()),
             other => format!("[{}]", other.unwrap_or("content")),
         })
@@ -611,7 +613,14 @@ for line in sys.stdin:
         for ok in ["http://localhost:8080/mcp", "http://LOCALHOST/x", "http://127.0.0.1/mcp", "http://[::1]:9000/"] {
             assert!(plain_http_is_local(ok), "{ok}");
         }
-        for bad in ["http://localhost.example.org/mcp", "http://localhost.evil/", "http://127.0.0.10/", "http://192.168.1.1/", "https://localhost/", "http://evil@localhost/"] {
+        for bad in [
+            "http://localhost.example.org/mcp",
+            "http://localhost.evil/",
+            "http://127.0.0.10/",
+            "http://192.168.1.1/",
+            "https://localhost/",
+            "http://evil@localhost/",
+        ] {
             assert!(!plain_http_is_local(bad), "{bad}");
         }
     }
@@ -634,7 +643,8 @@ for line in sys.stdin:
         if Path::new("/usr/bin/safaridriver").exists() {
             add_preset(&file, "Safari").unwrap();
             let list = read_config(&file).unwrap();
-            assert!(list.iter().any(|c| c.name == "safari" && matches!(&c.transport, Transport::Stdio { command, args, .. } if command == "/usr/bin/safaridriver" && args == &["--mcp"])));
+            assert!(list.iter().any(|c| c.name == "safari"
+                && matches!(&c.transport, Transport::Stdio { command, args, .. } if command == "/usr/bin/safaridriver" && args == &["--mcp"])));
             remove_server(&file, "safari").unwrap();
         }
         assert_eq!(read_config(&file).unwrap().len(), 1);

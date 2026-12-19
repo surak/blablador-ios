@@ -207,16 +207,10 @@ pub fn listen_for_events(hooks: std::sync::Arc<Hooks>) {
         // there is no session to name yet, the process says what it knows about itself instead.
         let (id, cwd) = match hooks.current.lock().unwrap().clone() {
             Some(known) => known,
-            None => (
-                crate::registry::self_id().unwrap_or_default(),
-                std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from(".")),
-            ),
+            None => (crate::registry::self_id().unwrap_or_default(), std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."))),
         };
         let outcome = hooks.fire(event, None, &id, &cwd, payload.clone());
-        crate::events::Outcome {
-            blocked: outcome.blocked,
-            context: (!outcome.context.trim().is_empty()).then(|| outcome.context.trim().to_string()),
-        }
+        crate::events::Outcome { blocked: outcome.blocked, context: (!outcome.context.trim().is_empty()).then(|| outcome.context.trim().to_string()) }
     }));
 }
 
@@ -266,7 +260,8 @@ impl Plugin for Hooks {
     }
     fn post_tool(&self, session: &Session, tool: &dyn Tool, args: &Value, output: &mut ToolOutput) {
         let response = json!({"content": output.content, "is_error": output.is_error});
-        let outcome = self.run("PostToolUse", Some(tool.name()), session, json!({"tool_name": claude_name(tool.name()), "tool_input": args, "tool_response": response}));
+        let outcome =
+            self.run("PostToolUse", Some(tool.name()), session, json!({"tool_name": claude_name(tool.name()), "tool_input": args, "tool_response": response}));
         if let Some(reason) = outcome.blocked {
             output.content.push_str(&format!("\n\n[Hook feedback: {reason}]"));
         } else if !outcome.context.trim().is_empty() {
@@ -317,13 +312,16 @@ mod tests {
         }
         let cwd = std::env::temp_dir();
         let session = Session { id: "s", cwd: &cwd, interactive: false, measured: None, measured_at: 0 };
-        let hooks = Hooks::with_source(&json!({
-            "PreToolUse": [
-                {"matcher": "Bash", "hooks": [{"type": "command", "command": "grep -q 'rm -rf' && { echo 'no rm -rf' >&2; exit 2; } || exit 0"}]},
-                {"matcher": "Write|Edit", "hooks": [{"type": "command", "command": "echo '{\"hookSpecificOutput\": {\"permissionDecision\": \"ask\", \"permissionDecisionReason\": \"check\"}}'"}]}
-            ],
-            "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo extra"}]}]
-        }), "startup");
+        let hooks = Hooks::with_source(
+            &json!({
+                "PreToolUse": [
+                    {"matcher": "Bash", "hooks": [{"type": "command", "command": "grep -q 'rm -rf' && { echo 'no rm -rf' >&2; exit 2; } || exit 0"}]},
+                    {"matcher": "Write|Edit", "hooks": [{"type": "command", "command": "echo '{\"hookSpecificOutput\": {\"permissionDecision\": \"ask\", \"permissionDecisionReason\": \"check\"}}'"}]}
+                ],
+                "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "echo extra"}]}]
+            }),
+            "startup",
+        );
         let tools = CoreTools::new().tools();
         let bash = tools.iter().find(|t| t.name() == "bash").unwrap();
         let write = tools.iter().find(|t| t.name() == "write").unwrap();

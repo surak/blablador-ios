@@ -63,9 +63,7 @@ pub fn run(argv: &[String]) -> Result<(), String> {
             let _ = std::fs::remove_file(service_file());
             give_back_to_hermes()
         }
-        Some(other) => Err(format!(
-            "bla telegram {other}? It knows: setup (the default), --from-hermes, status, start, stop, off, give-back."
-        )),
+        Some(other) => Err(format!("bla telegram {other}? It knows: setup (the default), --from-hermes, status, start, stop, off, give-back.")),
     }
 }
 
@@ -113,8 +111,11 @@ fn setup(from_hermes: bool) -> Result<(), String> {
 
     let hermes = std::fs::read_to_string(hermes_env()).ok().and_then(|e| hermes_telegram(&e));
     if let Some((hermes_token, hermes_allowed)) = hermes {
-        let name = Bot::new(&hermes_token, TELEGRAM).call("getMe", &json!({})).ok()
-            .and_then(|m| m.get("username").and_then(|u| u.as_str()).map(String::from)).unwrap_or_else(|| "its bot".into());
+        let name = Bot::new(&hermes_token, TELEGRAM)
+            .call("getMe", &json!({}))
+            .ok()
+            .and_then(|m| m.get("username").and_then(|u| u.as_str()).map(String::from))
+            .unwrap_or_else(|| "its bot".into());
         if from_hermes || yes(&format!("Hermes is on Telegram as @{name}. Take it over for bla?")) {
             token = Some(hermes_token);
             allowed.extend(hermes_allowed);
@@ -175,9 +176,8 @@ fn setup(from_hermes: bool) -> Result<(), String> {
 /// What the apps need to draw their Telegram section: Hermes's bot if there is one to take over, ours, and
 /// whether the service runs.
 fn detect() -> Result<Value, String> {
-    let name_of = |token: &str| {
-        Bot::new(token, TELEGRAM).call("getMe", &json!({})).ok().and_then(|m| m.get("username").and_then(|u| u.as_str()).map(String::from))
-    };
+    let name_of =
+        |token: &str| Bot::new(token, TELEGRAM).call("getMe", &json!({})).ok().and_then(|m| m.get("username").and_then(|u| u.as_str()).map(String::from));
     let hermes = std::fs::read_to_string(hermes_env()).ok().and_then(|e| hermes_telegram(&e)).map(|(t, _)| name_of(&t).unwrap_or_else(|| "bot".into()));
     let saved: Value = std::fs::read_to_string(config_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let bot = saved.get("token").and_then(|t| t.as_str()).map(|t| name_of(t).unwrap_or_else(|| "bot".into()));
@@ -192,8 +192,7 @@ fn setup_json(from_hermes: bool) -> Result<(), String> {
     let saved: Value = std::fs::read_to_string(config_path()).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
     let mut allowed: Vec<i64> = Vec::new();
     let token = if from_hermes {
-        let (t, a) = std::fs::read_to_string(hermes_env()).ok().and_then(|e| hermes_telegram(&e))
-            .ok_or("Hermes has no Telegram bot to take over.")?;
+        let (t, a) = std::fs::read_to_string(hermes_env()).ok().and_then(|e| hermes_telegram(&e)).ok_or("Hermes has no Telegram bot to take over.")?;
         allowed = a;
         t
     } else if let Some(t) = std::env::var("BLA_TELEGRAM_NEW_TOKEN").ok().map(|t| t.trim().to_string()).filter(|t| !t.is_empty()) {
@@ -237,7 +236,9 @@ fn pair_with(token: &str, name: &str, json_lines: bool) -> Result<i64, String> {
     }
     let bot = Bot::new(token, TELEGRAM);
     // Old messages are not the owner pressing Start now.
-    let mut offset = bot.call("getUpdates", &json!({"offset": -1, "timeout": 0})).ok()
+    let mut offset = bot
+        .call("getUpdates", &json!({"offset": -1, "timeout": 0}))
+        .ok()
         .and_then(|u| u.as_array().and_then(|l| l.last()).and_then(|u| u.get("update_id")).and_then(|i| i.as_i64()))
         .map_or(0, |i| i + 1);
     let started = Instant::now();
@@ -269,9 +270,7 @@ fn pair_with(token: &str, name: &str, json_lines: bool) -> Result<i64, String> {
 fn qr(text: &str) -> String {
     let Ok(code) = qrcode::QrCode::new(text.as_bytes()) else { return String::new() };
     let width = code.width();
-    let dark = |x: isize, y: isize| {
-        x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < width && code[(x as usize, y as usize)] == qrcode::Color::Dark
-    };
+    let dark = |x: isize, y: isize| x >= 0 && y >= 0 && (x as usize) < width && (y as usize) < width && code[(x as usize, y as usize)] == qrcode::Color::Dark;
     let mut out = String::new();
     let q = 2isize;
     let mut y = -q;
@@ -301,11 +300,7 @@ fn write_private(path: &PathBuf, text: &str) -> Result<(), String> {
 
 /// Comments out Hermes's TELEGRAM_* lines and restarts its gateway, so its other platforms keep running.
 pub(crate) fn comment_out(env: &str) -> String {
-    env.lines()
-        .map(|l| if l.trim_start().starts_with("TELEGRAM_") { format!("{MARK}{l}") } else { l.to_string() })
-        .collect::<Vec<_>>()
-        .join("\n")
-        + "\n"
+    env.lines().map(|l| if l.trim_start().starts_with("TELEGRAM_") { format!("{MARK}{l}") } else { l.to_string() }).collect::<Vec<_>>().join("\n") + "\n"
 }
 
 pub(crate) fn uncomment(env: &str) -> String {
@@ -401,7 +396,10 @@ fn install_service_saying(say: bool) -> Result<(), String> {
   <key>StandardErrorPath</key><string>{}</string>
 </dict></plist>
 "#,
-            bla.display(), home.display(), log.display(), log.display()
+            bla.display(),
+            home.display(),
+            log.display(),
+            log.display()
         )
     } else if cfg!(unix) {
         format!(
@@ -481,13 +479,25 @@ fn status() -> Result<(), String> {
     let allowed: Vec<i64> = saved.get("allow").and_then(|a| a.as_array()).map(|l| l.iter().filter_map(|c| c.as_i64()).collect()).unwrap_or_default();
     println!("Allowed chats: {}", list(&allowed));
     let running = running();
-    println!("Service: {}", if running { "running" } else if service_file().exists() { "installed, not running" } else { "not installed" });
+    println!(
+        "Service: {}",
+        if running {
+            "running"
+        } else if service_file().exists() {
+            "installed, not running"
+        } else {
+            "not installed"
+        }
+    );
     Ok(())
 }
 
 fn running() -> bool {
     if cfg!(target_os = "macos") {
-        Command::new("launchctl").args(["print", &format!("gui/{}/{LABEL}", uid())]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("state = running"))
+        Command::new("launchctl")
+            .args(["print", &format!("gui/{}/{LABEL}", uid())])
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("state = running"))
     } else if cfg!(windows) {
         Command::new("tasklist").args(["/FI", "IMAGENAME eq bla.exe"]).output().is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("bla.exe"))
     } else {

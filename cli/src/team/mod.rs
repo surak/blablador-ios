@@ -43,9 +43,9 @@ pub use models::{list_problems, list_words};
 pub use nest::{closed_to_posts, never_inherited, tree_lines};
 pub use plan::{is_command, is_proof, load, plan_text, problems, save, OnFail, Plan, PlannerLimits, PlannerTools, Spec, SpecUnit, StopCause, Unit, PROOF_GONE};
 
-use checks::run_command;
 use crate::engine::{self, Limits};
 use crate::plugins::swarm::Board;
+use checks::run_command;
 use plan::apply_requests;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
@@ -883,8 +883,12 @@ impl Team {
                 let _ = save(&self.dir, &p);
             }
             p.spent = p.spent.max(spent);
-            let running: Vec<(String, String, bool, u64)> =
-                p.units.iter().filter(|u| u.status == "running" && u.recipe.is_empty()).map(|u| (u.id.clone(), u.agent.clone(), u.last, unit_cap(&p, u))).collect();
+            let running: Vec<(String, String, bool, u64)> = p
+                .units
+                .iter()
+                .filter(|u| u.status == "running" && u.recipe.is_empty())
+                .map(|u| (u.id.clone(), u.agent.clone(), u.last, unit_cap(&p, u)))
+                .collect();
             (p.budget, wrap_up_due(&p, spent), running)
         };
         // Each live agent may have a request on its way, counted only when it returns: the stop allows for one each, so
@@ -986,13 +990,29 @@ impl Team {
         let (owner, session, brief, task, planner_id, status, voters, nested, parent) = {
             let p = self.plan.lock().unwrap();
             let parent = (!p.reply_to.is_empty()).then(|| (p.reply_to.clone(), p.parent_unit.clone()));
-            (p.owner.clone(), p.planner_session.clone(), p.brief.clone(), p.task.clone(), p.planner.clone(), plan_text(&p), checks::voters_needed("", &p), nest::planner_words(&p), parent)
+            (
+                p.owner.clone(),
+                p.planner_session.clone(),
+                p.brief.clone(),
+                p.task.clone(),
+                p.planner.clone(),
+                plan_text(&p),
+                checks::voters_needed("", &p),
+                nest::planner_words(&p),
+                parent,
+            )
         };
         let Some(kind) = self.agent_type(PLANNER) else { return Vec::new() };
         let model = models::planner_model(&self.plan.lock().unwrap(), kind.model.as_deref(), &self.votes.aside());
         self.with_plan(|p| models::record(&mut p.planner_used, &model));
         let id = if planner_id.is_empty() { crate::registry::new_id() } else { planner_id };
-        let handle = Arc::new(Mutex::new(crate::registry::Handle::start(&id, crate::registry::Kind::Member, Some(&owner).filter(|o| !o.is_empty()).map(|o| o.as_str()), PLANNER, &model)));
+        let handle = Arc::new(Mutex::new(crate::registry::Handle::start(
+            &id,
+            crate::registry::Kind::Member,
+            Some(&owner).filter(|o| !o.is_empty()).map(|o| o.as_str()),
+            PLANNER,
+            &model,
+        )));
         handle.lock().unwrap().under(&kind.name);
         handle.lock().unwrap().state(crate::registry::State::Working);
         let guide = PLANNER_GUIDE.replace("{voters}", &voters.to_string());
@@ -1203,7 +1223,13 @@ impl Team {
         let others: Vec<String> = to_me
             .iter()
             .filter(|p| !(p.from == PLANNER && self.genuine(p)))
-            .map(|p| if matches!(p.from.as_str(), "bla" | PLANNER) && !self.genuine(p) { format!("(not signed by the team, so not from @{}: someone else wrote it under that name) {}", p.from, p.line()) } else { p.line() })
+            .map(|p| {
+                if matches!(p.from.as_str(), "bla" | PLANNER) && !self.genuine(p) {
+                    format!("(not signed by the team, so not from @{}: someone else wrote it under that name) {}", p.from, p.line())
+                } else {
+                    p.line()
+                }
+            })
             .collect();
         if !directions.is_empty() {
             out.push_str(&format!("\nThe planner told you:\n{}\n", directions.join("\n")));
@@ -1239,7 +1265,11 @@ impl Team {
                 "\nWhat the other units handed off (clipped here; each is whole in its file):\n"
             });
             for u in handed {
-                let how = if u.status == "partial" { "partial: it handed off unfinished when the budget ran out; its work was not checked or merged" } else { "done" };
+                let how = if u.status == "partial" {
+                    "partial: it handed off unfinished when the budget ran out; its work was not checked or merged"
+                } else {
+                    "done"
+                };
                 let text = crate::util::clip(u.handoff.trim(), 1500);
                 let text = if unit.independent { quoted(text) } else { text.to_string() };
                 out.push_str(&format!("\n{} ({how}), {}:\n{text}\n", u.id, self.handoff_path(&u.id).display()));
@@ -1317,7 +1347,13 @@ impl Team {
         let id = crate::registry::new_id();
         let owner = self.plan.lock().unwrap().owner.clone();
         let model = models::team_model(&self.plan.lock().unwrap());
-        let handle = Arc::new(Mutex::new(crate::registry::Handle::start(&id, crate::registry::Kind::Task, Some(&owner).filter(|o| !o.is_empty()).map(|o| o.as_str()), "resolver", &model)));
+        let handle = Arc::new(Mutex::new(crate::registry::Handle::start(
+            &id,
+            crate::registry::Kind::Task,
+            Some(&owner).filter(|o| !o.is_empty()).map(|o| o.as_str()),
+            "resolver",
+            &model,
+        )));
         let spec = crate::child::Spec {
             prompt: &prompt,
             model: &model,
@@ -1403,7 +1439,12 @@ fn bla_summary(plan: &Plan, why: &str) -> String {
 pub(super) fn summary_extras(plan: &Plan, prechecks: &BTreeMap<String, Result<String, String>>, late: Option<&(String, Result<String, String>)>) -> String {
     let mut out = String::new();
     for u in plan.units.iter().filter(|u| u.last && !u.handoff.trim().is_empty() && !plan.summary.contains(u.handoff.trim())) {
-        out.push_str(&format!("\n\n{} ({}):\n{}", u.id, if u.status == "partial" { "unfinished" } else { &u.status }, crate::util::clip(u.handoff.trim(), 6000)));
+        out.push_str(&format!(
+            "\n\n{} ({}):\n{}",
+            u.id,
+            if u.status == "partial" { "unfinished" } else { &u.status },
+            crate::util::clip(u.handoff.trim(), 6000)
+        ));
     }
     let passing: Vec<String> = prechecks
         .iter()
@@ -1421,7 +1462,9 @@ pub(super) fn summary_extras(plan: &Plan, prechecks: &BTreeMap<String, Result<St
             Ok(_) => "it passed".to_string(),
             Err(e) => format!("it failed:\n{}", crate::util::clip(e, 1500)),
         };
-        out.push_str(&format!("\n\nThe team check `{cmd}` failed before any work, so it was not run after each merge. Run once at the end on the merged work, {said}"));
+        out.push_str(&format!(
+            "\n\nThe team check `{cmd}` failed before any work, so it was not run after each merge. Run once at the end on the merged work, {said}"
+        ));
     }
     if let Some(line) = models::used_line(plan) {
         out.push_str(&format!("\n\n{line}"));
@@ -1642,7 +1685,11 @@ fn finish(team: &Team) {
     team.finishing.store(true, Ordering::Relaxed);
     let cause = if team.killed.load(Ordering::Relaxed) {
         let c = team.cause();
-        if quiet(c) { c } else { StopCause::ConversationEnded }
+        if quiet(c) {
+            c
+        } else {
+            StopCause::ConversationEnded
+        }
     } else {
         team.cause()
     };
@@ -1682,7 +1729,10 @@ fn finish(team: &Team) {
                 late = team.late_team_check();
             }
             if team.has_planner() && !no_plan && team.plan.lock().unwrap().summary.is_empty() {
-                let late_said = late.as_ref().map(|(cmd, r)| format!(" The team check `{cmd}`, run once now on the merged work, {}.", if r.is_ok() { "passed" } else { "failed" })).unwrap_or_default();
+                let late_said = late
+                    .as_ref()
+                    .map(|(cmd, r)| format!(" The team check `{cmd}`, run once now on the merged work, {}.", if r.is_ok() { "passed" } else { "failed" }))
+                    .unwrap_or_default();
                 team.wake_planner(&format!("{why}{late_said} Write the summary now with team_finish."));
             }
             working.store(false, Ordering::Relaxed);
@@ -1947,7 +1997,12 @@ mod tests {
         let picks = BTreeMap::new();
         let with = |planner: &str| {
             let spec: Spec = serde_json::from_str(&format!(r#"{{"planner": {planner}}}"#)).unwrap();
-            new_plan(&Start { task: "t", recipe: Some(&recipe(Some(spec))), cwd: Path::new("."), model: "m", models: &[], picks: &picks }, "t", "me".into(), &[])
+            new_plan(
+                &Start { task: "t", recipe: Some(&recipe(Some(spec))), cwd: Path::new("."), model: "m", models: &[], picks: &picks },
+                "t",
+                "me".into(),
+                &[],
+            )
         };
         let open = first_turn(&with(r#"{"unit_models": ["alias-code", "alias-large"], "unit_choose": true}"#));
         assert!(open.contains("from these alone") && open.contains("- alias-large: careful reasoning and review"), "{open}");

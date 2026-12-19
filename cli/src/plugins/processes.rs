@@ -60,11 +60,15 @@ impl Plugin for Processes {
             "audit" => Some((|| {
                 // One at a time. This chat's own is a job: /jobs shows it and k stops it.
                 if jobs::table().is_running("audit") {
-                    return Ok(CommandResult::Output("This chat's audit is running: /jobs shows it, and k there stops it (it saves after the jobs in flight, so it can be resumed).".into()));
+                    return Ok(CommandResult::Output(
+                        "This chat's audit is running: /jobs shows it, and k there stops it (it saves after the jobs in flight, so it can be resumed).".into(),
+                    ));
                 }
                 // Another bla's audit is that bla's: not shown here, nor stopped from here.
                 if let Some((id, target)) = crate::audit::running() {
-                    return Ok(CommandResult::Output(format!("Another audit is running ({id}, of {target}), started by another bla. Let it finish, or stop it there.")));
+                    return Ok(CommandResult::Output(format!(
+                        "Another audit is running ({id}, of {target}), started by another bla. Let it finish, or stop it there."
+                    )));
                 }
                 let me = crate::util::own_exe().ok_or("Can't find bla's own program to start the audit from.")?;
                 let quoted = format!("'{}'", me.to_string_lossy().replace('\'', "'\\''"));

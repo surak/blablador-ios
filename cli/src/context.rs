@@ -9,8 +9,18 @@ pub const FALLBACK: u64 = 256_000;
 
 /// Hermes' `_CONTEXT_LENGTH_KEYS`: where OpenAI-compatible servers put the window (vLLM: `max_model_len`).
 const KEYS: [&str; 12] = [
-    "context_length", "context_window", "context_size", "max_context_length", "max_position_embeddings",
-    "max_model_len", "max_input_tokens", "max_sequence_length", "max_seq_len", "n_ctx_train", "n_ctx", "ctx_size",
+    "context_length",
+    "context_window",
+    "context_size",
+    "max_context_length",
+    "max_position_embeddings",
+    "max_model_len",
+    "max_input_tokens",
+    "max_sequence_length",
+    "max_seq_len",
+    "n_ctx_train",
+    "n_ctx",
+    "ctx_size",
 ];
 
 /// Hermes' `DEFAULT_CONTEXT_LENGTHS`, copied as it is.
@@ -183,9 +193,7 @@ fn matches(key: &str, model: &str) -> bool {
             let last = model.rsplit('/').next().unwrap_or(model);
             return last.strip_prefix(key).is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()));
         }
-        return model.match_indices(key).any(|(i, _)| {
-            model[i + key.len()..].chars().next().map_or(true, |c| "-:.@".contains(c))
-        });
+        return model.match_indices(key).any(|(i, _)| model[i + key.len()..].chars().next().map_or(true, |c| "-:.@".contains(c)));
     }
     model.contains(key) || model.replace('.', "-").contains(&key.replace('.', "-"))
 }

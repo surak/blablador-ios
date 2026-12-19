@@ -113,7 +113,11 @@ pub struct Context {
 impl Context {
     /// How full the window is, 0.0 to 1.0.
     pub fn fraction(&self, window: u64) -> f64 {
-        if window == 0 { 0.0 } else { (self.total as f64 / window as f64).min(1.0) }
+        if window == 0 {
+            0.0
+        } else {
+            (self.total as f64 / window as f64).min(1.0)
+        }
     }
 
     /// How the figure was arrived at, for the reader.
@@ -161,25 +165,11 @@ impl Prompt {
                     let scale = total as f64 / guessed as f64;
                     ((system as f64 * scale) as u64, (tools as f64 * scale) as u64)
                 };
-                Context {
-                    total,
-                    system,
-                    tools,
-                    messages: total.saturating_sub(system + tools),
-                    measured: self.new_bytes == 0,
-                    stale_model: None,
-                }
+                Context { total, system, tools, messages: total.saturating_sub(system + tools), measured: self.new_bytes == 0, stale_model: None }
             }
             None => {
                 let messages = estimate_at(self.ratio, self.message_bytes);
-                Context {
-                    total: system + tools + messages,
-                    system,
-                    tools,
-                    messages,
-                    measured: false,
-                    stale_model: self.stale_model.clone(),
-                }
+                Context { total: system + tools + messages, system, tools, messages, measured: false, stale_model: self.stale_model.clone() }
             }
         }
     }
@@ -190,15 +180,7 @@ mod tests {
     use super::*;
 
     fn prompt(anchor: Option<u64>, new_bytes: u64) -> Prompt {
-        Prompt {
-            ratio: 4.0,
-            system_bytes: 4_000,
-            tool_bytes: 8_000,
-            message_bytes: 40_000,
-            new_bytes,
-            anchor,
-            stale_model: None,
-        }
+        Prompt { ratio: 4.0, system_bytes: 4_000, tool_bytes: 8_000, message_bytes: 40_000, new_bytes, anchor, stale_model: None }
     }
 
     #[test]

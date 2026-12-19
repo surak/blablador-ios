@@ -13,36 +13,36 @@ mod http;
 
 /// The reasoning efforts bla offers, as in the apps.
 const EFFORTS: [&str; 5] = ["off", "low", "medium", "high", "max"];
+mod agent_type;
+mod app_chats;
+mod child;
+mod events;
+mod jobs;
 mod llm;
 mod onboard;
+mod pace;
+mod packages;
+mod panel;
+mod picker;
 mod plugin;
 mod plugins;
 mod price;
+mod recipe;
+mod registry;
 mod secret;
 mod session;
-mod tree;
 mod speed;
+mod stats;
+mod team;
 mod telegram;
 mod telegram_setup;
+mod tokens;
+mod tree;
 mod tui;
 mod ui;
 mod update;
 mod util;
 mod voice;
-mod app_chats;
-mod picker;
-mod tokens;
-mod stats;
-mod panel;
-mod registry;
-mod pace;
-mod agent_type;
-mod team;
-mod events;
-mod recipe;
-mod child;
-mod jobs;
-mod packages;
 mod work;
 
 use agent::Agent;
@@ -163,22 +163,26 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             "-h" | "--help" => return Err(USAGE.into()),
             // Asking about the version is a question about updates, so it answers both. A slow or missing GitHub must
             // not hold up `bla -v`, which is used in scripts: once the cached tag says the answer, don't ask again.
-            "-v" | "--version" => return Err(match update::latest_if_stale() {
-                Some(latest) if update::is_newer(&latest, update::current()) => format!(
-                    "bla {} ({} is out{})",
-                    update::current(),
-                    latest,
-                    if update::can_install() { "; `bla update` installs it" } else { "; `bla update` for how to get it" }
-                ),
-                _ => format!("bla {}", update::current()),
-            }),
+            "-v" | "--version" => {
+                return Err(match update::latest_if_stale() {
+                    Some(latest) if update::is_newer(&latest, update::current()) => format!(
+                        "bla {} ({} is out{})",
+                        update::current(),
+                        latest,
+                        if update::can_install() { "; `bla update` installs it" } else { "; `bla update` for how to get it" }
+                    ),
+                    _ => format!("bla {}", update::current()),
+                })
+            }
             "--update" => return Err(update::update()),
             "--" => a.words.extend(it.by_ref()),
             _ if arg.starts_with('-') && arg.len() > 1 => return Err(format!("Unknown option {arg}.\n\n{USAGE}")),
             _ => a.words.push(arg),
         }
     }
-    if a.all && a.resume.is_none() { return Err("--all requires --resume".into()); }
+    if a.all && a.resume.is_none() {
+        return Err("--all requires --resume".into());
+    }
     Ok(a)
 }
 
@@ -199,9 +203,7 @@ fn main() {
     util::secure_home();
 
     // `bla update` and its `--check`, with a word after it for the one that only looks.
-    if argv.first().is_some_and(|a| a == "update")
-        && (argv.len() == 1 || (argv.len() == 2 && matches!(argv[1].as_str(), "--check" | "--dry-run" | "-n")))
-    {
+    if argv.first().is_some_and(|a| a == "update") && (argv.len() == 1 || (argv.len() == 2 && matches!(argv[1].as_str(), "--check" | "--dry-run" | "-n"))) {
         if argv.len() == 1 {
             println!("{}", update::update());
         } else {
@@ -401,17 +403,35 @@ fn main() {
         // `--no-tools` handing the model five tools after it was told to have none.
         disabled.extend(
             [
-                "core-tools", "skills", "memory", "checkpoints", "blablador", "mcp", "web", "swarm", "processes", "messages", "timer", "artifacts",
-                "ask", "plan", "lean",
+                "core-tools",
+                "skills",
+                "memory",
+                "checkpoints",
+                "blablador",
+                "mcp",
+                "web",
+                "swarm",
+                "processes",
+                "messages",
+                "timer",
+                "artifacts",
+                "ask",
+                "plan",
+                "lean",
             ]
             .map(String::from),
         );
     }
-    let (plugins, warnings) =
-        plugins::load(plugins::Options { settings: &settings, cwd: &cwd, api_key: secret::api_key().unwrap_or_default(),
-        model: args.model.clone().unwrap_or_else(|| settings.model.clone()), mode, disabled: &disabled,
+    let (plugins, warnings) = plugins::load(plugins::Options {
+        settings: &settings,
+        cwd: &cwd,
+        api_key: secret::api_key().unwrap_or_default(),
+        model: args.model.clone().unwrap_or_else(|| settings.model.clone()),
+        mode,
+        disabled: &disabled,
         // A hook could never tell a fresh start from a conversation picked up again: this was always "startup".
-        source: if resumed.is_some() { "resume" } else { "startup" } });
+        source: if resumed.is_some() { "resume" } else { "startup" },
+    });
     let host = Host::new(plugins);
     let style = Style::stderr();
     for w in warnings.iter().chain(&host.warnings) {
@@ -474,8 +494,7 @@ fn main() {
         std::env::set_var(registry::ENV_ROOT, &id);
         // No name yet: a fresh session has no title until the first prompt, and its id would say nothing a
         // viewer cannot already see. `name_from` fills it in once there is something to call it.
-        let mut handle =
-            registry::Handle::start(&id, registry::Kind::Session, None, "", args.model.as_deref().unwrap_or(&settings.model));
+        let mut handle = registry::Handle::start(&id, registry::Kind::Session, None, "", args.model.as_deref().unwrap_or(&settings.model));
         handle.session(&session.id);
         handle.state(registry::State::Waiting);
         std::env::set_var(registry::ENV_ID, &id);
@@ -651,9 +670,8 @@ fn login() -> bool {
     // Without a terminal this is a script or a pipe, where a browser would be wrong and a prompt invisible.
     let interactive = std::io::stdin().is_terminal();
     // The endpoint as configured, so a key is tried against the server it will actually be used with.
-    let endpoint = config::Settings::load(&std::env::current_dir().unwrap_or_default())
-        .map(|s| s.endpoint)
-        .unwrap_or_else(|_| config::DEFAULT_ENDPOINT.to_string());
+    let endpoint =
+        config::Settings::load(&std::env::current_dir().unwrap_or_default()).map(|s| s.endpoint).unwrap_or_else(|_| config::DEFAULT_ENDPOINT.to_string());
 
     // Keys other programs on this machine already have, offered before asking for a new one: the point of onboarding
     // is that most people do have a key somewhere, and hunting for it is what stops them.
@@ -679,7 +697,11 @@ fn login() -> bool {
         let (tx, rx) = std::sync::mpsc::channel();
         if let Some(started) = started {
             let opened = util::open_url(&started.approve_url);
-            eprintln!("{} and approve the request. Code: {}", if opened { "Opened your browser: sign in" } else { "Open this link (on any device), sign in" }, started.user_code);
+            eprintln!(
+                "{} and approve the request. Code: {}",
+                if opened { "Opened your browser: sign in" } else { "Open this link (on any device), sign in" },
+                started.user_code
+            );
             eprintln!("  {}\n", started.approve_url);
             eprintln!("Waiting for the approval… the key is saved by itself. Or paste a key yourself.\n");
             handoff::spawn(base, started, stop.clone(), tx);
@@ -689,7 +711,9 @@ fn login() -> bool {
             if util::open_url(&url) {
                 eprintln!("Opened your browser to make one. Sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.\n");
             } else {
-                eprintln!("Make one here: sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.\n  {url}\n");
+                eprintln!(
+                    "Make one here: sign in with your institution (JSC Login), check the prefilled form, press Create Token and paste the key here.\n  {url}\n"
+                );
             }
         }
         let prompt = if found.is_empty() {
@@ -870,10 +894,8 @@ fn serve(agent: &mut Agent, settings: &Settings, args: &Args) -> Result<(), Stri
     if !args.telegram {
         return Err("bla serve needs to know where to serve: --telegram is the one there is.".into());
     }
-    let saved: serde_json::Value = std::fs::read_to_string(util::bla_home().join("telegram.json"))
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or(serde_json::Value::Null);
+    let saved: serde_json::Value =
+        std::fs::read_to_string(util::bla_home().join("telegram.json")).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(serde_json::Value::Null);
     let token = std::env::var("BLA_TELEGRAM_TOKEN")
         .ok()
         .filter(|t| !t.is_empty())
@@ -1035,7 +1057,13 @@ fn keep_title(agent: &mut Agent, screen: &tui::Screen, pending: &mut Option<Pend
 
 /// Asks `model` for a short title for a chat that starts with `first`, on its own thread; shows it with `show` and
 /// hands it back. Nothing comes back if the model fails or says nothing usable.
-fn name_chat(provider: std::sync::Arc<dyn crate::llm::Provider>, model: String, first: String, show: impl Fn(&str) + Send + 'static, tx: std::sync::mpsc::Sender<String>) {
+fn name_chat(
+    provider: std::sync::Arc<dyn crate::llm::Provider>,
+    model: String,
+    first: String,
+    show: impl Fn(&str) + Send + 'static,
+    tx: std::sync::mpsc::Sender<String>,
+) {
     std::thread::spawn(move || {
         let system = "Write a title of at most six words for a chat that starts with this message. Answer with the title only, without quotes.";
         let first: String = first.chars().take(2000).collect();
@@ -1052,13 +1080,18 @@ fn name_chat(provider: std::sync::Arc<dyn crate::llm::Provider>, model: String, 
 fn clean_title(answer: &str) -> Option<String> {
     let answer = answer.rsplit("</think>").next().unwrap_or(answer);
     let line = answer.lines().map(str::trim).find(|l| !l.is_empty())?;
-    let title: String = line.trim_matches(|c: char| c == '"' || c == '\'' || c == '*' || c == '#' || c.is_whitespace()).chars().filter(|c| !c.is_control()).take(60).collect();
+    let title: String =
+        line.trim_matches(|c: char| c == '"' || c == '\'' || c == '*' || c == '#' || c.is_whitespace()).chars().filter(|c| !c.is_control()).take(60).collect();
     (!title.trim().is_empty()).then(|| title.trim().to_string())
 }
 
 fn shown_title(agent: &Agent) -> String {
     let title = agent.session.title();
-    if title == agent.session.id { String::new() } else { title }
+    if title == agent.session.id {
+        String::new()
+    } else {
+        title
+    }
 }
 
 /// Takes up another conversation in this window: `/resume`.
@@ -1443,7 +1476,9 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                                     let session = i.session.clone().unwrap_or_default();
                                     screen.view_conversation(&session, &format!("{} {}", i.kind, i.id));
                                 }
-                                Some(i) => screen.notice(&format!("No conversation was recorded for the {} {}. Its files are in {}.", i.kind, i.id, i.dir.display())),
+                                Some(i) => {
+                                    screen.notice(&format!("No conversation was recorded for the {} {}. Its files are in {}.", i.kind, i.id, i.dir.display()))
+                                }
                                 None => {}
                             }
                         }
@@ -1463,7 +1498,8 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                     let id = if args.starts_with("app:") || Session::exists(args) {
                         args.to_string()
                     } else {
-                        let dialog = picker::Dialog::new(&agent.session.cwd, if args == "--all" { "" } else { args }, args == "--all").keeping(&agent.session.id);
+                        let dialog =
+                            picker::Dialog::new(&agent.session.cwd, if args == "--all" { "" } else { args }, args == "--all").keeping(&agent.session.id);
                         let Some(id) = screen.session_dialog(dialog) else { continue };
                         id
                     };
@@ -1502,11 +1538,9 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                     wizard = Some(w);
                     screen.say(&format!("{} is a decision model, not a chat model; the chat stays on {}.\n\n{first}", decide::MODEL, agent.model));
                 }
-                "model" if !blablador_models::is_chat_capable(args) => screen.error(&format!(
-                    "{} is for {}, not for chatting.",
-                    args,
-                    blablador_models::kind(args).name()
-                )),
+                "model" if !blablador_models::is_chat_capable(args) => {
+                    screen.error(&format!("{} is for {}, not for chatting.", args, blablador_models::kind(args).name()))
+                }
                 "model" => {
                     let carried = panel::measure(agent).total;
                     agent.model = args.to_string();
@@ -1515,7 +1549,8 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                     let _ = Settings::save_user("model", serde_json::Value::from(args));
                     screen.set_info(&agent.model, agent.effort.as_deref(), &cwd);
                     let window = context::resolve(args, agent.provider.context_length(args));
-                    screen.notice(&format!("Model: {args}, context {} tokens effort {} (saved as the default; /effort {} changes it)",
+                    screen.notice(&format!(
+                        "Model: {args}, context {} tokens effort {} (saved as the default; /effort {} changes it)",
                         context::human(window),
                         agent.effort.as_deref().unwrap_or("default"),
                         EFFORTS.join("|")
@@ -1527,7 +1562,9 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                     if carried > limit {
                         screen.error(&format!(
                             "This conversation is about {} tokens and {args} holds {} ({} once there is room for a reply).",
-                            util::group(carried), context::human(window), util::group(limit)
+                            util::group(carried),
+                            context::human(window),
+                            util::group(limit)
                         ));
                         if settings.on_model_switch == "compact" {
                             match agent.compact_now() {
@@ -1546,7 +1583,8 @@ fn run_chat(agent: &mut Agent, settings: &Settings, busy: &AtomicBool, thinking:
                                     screen.notice(&format!(
                                         "The messages are only {} tokens — it is the system prompt and tool definitions ({}) that do not fit. \
                                          Go back to a larger model, or turn plugins off to send fewer tools.",
-                                        util::group(parts.messages), util::group(parts.system + parts.tools)
+                                        util::group(parts.messages),
+                                        util::group(parts.system + parts.tools)
                                     ));
                                 }
                                 n => screen.notice(&format!("Dropped the oldest {n} messages to make it fit. They stay in the session log.")),

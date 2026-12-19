@@ -25,12 +25,8 @@ pub fn this_chats_newest(recipe: &str) -> Option<PathBuf> {
 /// As `this_chats_newest`, for the conversation `me`.
 fn newest_of(recipe: &str, me: &str) -> Option<PathBuf> {
     let root = crate::util::bla_home().join("work").join(recipe);
-    let mut mine: Vec<PathBuf> = std::fs::read_dir(&root)
-        .ok()?
-        .flatten()
-        .map(|e| e.path())
-        .filter(|d| read_json(&d.join("conversation.json"))["agent"].as_str() == Some(me))
-        .collect();
+    let mut mine: Vec<PathBuf> =
+        std::fs::read_dir(&root).ok()?.flatten().map(|e| e.path()).filter(|d| read_json(&d.join("conversation.json"))["agent"].as_str() == Some(me)).collect();
     // Ids start with the date and time: the last is the newest.
     mine.sort();
     mine.pop().map(|d| crate::util::real_path(&d))
@@ -94,13 +90,23 @@ fn roots() -> Vec<(String, PathBuf)> {
 
 fn item(kind: &str, dir: &Path) -> Item {
     let id = dir.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-    let mut it = Item { kind: kind.into(), id: id.clone(), dir: dir.to_path_buf(), title: String::new(), state: String::new(), running: false, session: None, project: None };
+    let mut it = Item {
+        kind: kind.into(),
+        id: id.clone(),
+        dir: dir.to_path_buf(),
+        title: String::new(),
+        state: String::new(),
+        running: false,
+        session: None,
+        project: None,
+    };
     match kind {
         LEDGER => {
             let records = crate::team::ledger::read(dir);
             let project = records.iter().rev().map(|r| r.project.as_str()).find(|p| !p.is_empty()).map(PathBuf::from);
             it.id = id.trim_end_matches(".jsonl").to_string();
-            it.title = format!("team ledger of {}", project.as_ref().map(|p| crate::util::display_path(&crate::util::home(), p)).unwrap_or_else(|| it.id.clone()));
+            it.title =
+                format!("team ledger of {}", project.as_ref().map(|p| crate::util::display_path(&crate::util::home(), p)).unwrap_or_else(|| it.id.clone()));
             it.state = format!("{} unit{}", records.len(), if records.len() == 1 { "" } else { "s" });
             it.project = project;
         }

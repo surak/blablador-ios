@@ -127,7 +127,14 @@ impl View {
                     };
                     Item { parent: n.parent, role, text, tools_only, full: m.content.clone(), full_line }
                 }
-                NodeKind::Replace(list) => Item { parent: n.parent, role: "compacted", text: format!("{} messages", list.len()), tools_only: false, full: String::new(), full_line: String::new() },
+                NodeKind::Replace(list) => Item {
+                    parent: n.parent,
+                    role: "compacted",
+                    text: format!("{} messages", list.len()),
+                    tools_only: false,
+                    full: String::new(),
+                    full_line: String::new(),
+                },
             })
             .collect();
         let mut view = View {
@@ -264,7 +271,16 @@ impl View {
                 }
             );
             if !searching || self.matches(node) {
-                rows.push(Row { node, prefix: shown_prefix, on_path: path.contains(&node), folded, branch_point: mark.is_some() || roots.contains(&node), foldable: !kids.is_empty() && (mark.is_some() || roots.contains(&node)), turn: self.items[node].role == "user", has_children: !kids.is_empty() });
+                rows.push(Row {
+                    node,
+                    prefix: shown_prefix,
+                    on_path: path.contains(&node),
+                    folded,
+                    branch_point: mark.is_some() || roots.contains(&node),
+                    foldable: !kids.is_empty() && (mark.is_some() || roots.contains(&node)),
+                    turn: self.items[node].role == "user",
+                    has_children: !kids.is_empty(),
+                });
             }
             // Folding is for browsing: a search looks inside folded branches too.
             if folded && !searching {
@@ -432,7 +448,11 @@ impl View {
 
     fn full_text(&self, n: usize) -> String {
         let item = &self.items[n];
-        if item.full.is_empty() { item.text.clone() } else { item.full.clone() }
+        if item.full.is_empty() {
+            item.text.clone()
+        } else {
+            item.full.clone()
+        }
     }
 
     pub fn paste(&mut self, text: &str) {
@@ -457,14 +477,8 @@ impl View {
         let mut lines = vec![
             Line::styled("─".repeat(width), dim),
             Line::styled(" Session Tree", bold),
-            Line::styled(
-                " ↑/↓ move · ←/→ page · ctrl+←/→ or alt+←/→ your messages and branches · ctrl+x copy · shift+l label · shift+t label time",
-                dim,
-            ),
-            Line::from(vec![
-                Span::styled(" enter", bold),
-                Span::styled(" on your message: edit it and send again · elsewhere: go on from there", dim),
-            ]),
+            Line::styled(" ↑/↓ move · ←/→ page · ctrl+←/→ or alt+←/→ your messages and branches · ctrl+x copy · shift+l label · shift+t label time", dim),
+            Line::from(vec![Span::styled(" enter", bold), Span::styled(" on your message: edit it and send again · elsewhere: go on from there", dim)]),
             Line::styled(" filters ctrl+d default · ctrl+t no tools · ctrl+u user · ctrl+l labeled · ctrl+a all · ctrl+o cycle · esc close", dim),
             Line::from(match &self.editing {
                 Some(label) => vec![Span::styled(" Label: ", bold), Span::raw(label.clone()), Span::styled("▏", dim)],
@@ -546,8 +560,8 @@ impl View {
 mod tests {
     use super::*;
     use crate::llm::Message;
-    use ratatui::crossterm::event::KeyEventState;
     use ratatui::crossterm::event::KeyEventKind;
+    use ratatui::crossterm::event::KeyEventState;
 
     fn press(code: KeyCode, modifiers: KeyModifiers) -> KeyEvent {
         KeyEvent { code, modifiers, kind: KeyEventKind::Press, state: KeyEventState::NONE }
@@ -580,10 +594,7 @@ mod tests {
         let view = View::new(&s);
         let rows = view.rows();
         let shown: Vec<(usize, &str, bool)> = rows.iter().map(|r| (r.node, r.prefix.as_str(), r.on_path)).collect();
-        assert_eq!(
-            shown,
-            vec![(0, "", true), (1, "", true), (4, "├─ ", true), (5, "│  ", true), (2, "└─ ", false), (3, "   ", false)]
-        );
+        assert_eq!(shown, vec![(0, "", true), (1, "", true), (4, "├─ ", true), (5, "│  ", true), (2, "└─ ", false), (3, "   ", false)]);
         // The view opens on the current point.
         assert_eq!(rows[view.selected].node, 5);
     }

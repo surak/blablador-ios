@@ -152,8 +152,7 @@ pub fn listing(retired: bool) -> String {
     let idle: Vec<&crate::registry::Agent> = others.iter().copied().filter(|a| is_mine(a) && !a.live() && a.wakeable()).rev().collect();
     group(&mut out, "Yours, not running", "write to one and it starts again on its own conversation", &idle, &agents);
     if retired {
-        let gone: Vec<&crate::registry::Agent> =
-            others.iter().copied().filter(|a| a.state == crate::registry::State::Retired).rev().collect();
+        let gone: Vec<&crate::registry::Agent> = others.iter().copied().filter(|a| a.state == crate::registry::State::Retired).rev().collect();
         group(&mut out, "Retired", "over, and nothing can be sent to them; their record and log are still on disk", &gone, &agents);
     }
     if mine.is_empty() && live.is_empty() && idle.is_empty() {
@@ -207,8 +206,7 @@ impl Tool for Send {
         if to.trim().eq_ignore_ascii_case("all") || to.trim() == "*" {
             // A team's agents are included: they read their mailbox between steps like any agent. A team's own
             // broadcast is board_post to @all, which also leaves it on the record the team reads.
-            let everyone: Vec<crate::registry::Agent> =
-                crate::registry::mine().into_iter().filter(|a| a.id != me && a.state.live()).collect();
+            let everyone: Vec<crate::registry::Agent> = crate::registry::mine().into_iter().filter(|a| a.id != me && a.state.live()).collect();
             if everyone.is_empty() {
                 return ToolOutput::err("Nothing is running for this conversation, so there is nobody to tell.");
             }
@@ -289,7 +287,11 @@ impl Tool for Read {
             crate::registry::mark(&me, next);
         }
         if waiting.is_empty() {
-            return ToolOutput::ok(if everything { "Nothing has ever been sent to you." } else { "Nothing new. read_messages with all true goes back over the whole mailbox." });
+            return ToolOutput::ok(if everything {
+                "Nothing has ever been sent to you."
+            } else {
+                "Nothing new. read_messages with all true goes back over the whole mailbox."
+            });
         }
         // Wrapped and attributed, so what another session said cannot read as part of your own instructions.
         // The same framing the chat uses when it hands one straight to the model, so a message reads the same
@@ -334,17 +336,12 @@ fn wake(agent: &crate::registry::Agent, said: &str, cwd: &std::path::Path) -> Re
         Some((name, "plan")) => (name, true),
         _ => (agent.profile.as_str(), false),
     };
-    let mut profile = crate::agent_type::find_here(if type_name == "member" { "worker" } else { type_name }, cwd).ok_or("Nothing records what it was allowed to do, so it cannot be started again safely.")?;
+    let mut profile = crate::agent_type::find_here(if type_name == "member" { "worker" } else { type_name }, cwd)
+        .ok_or("Nothing records what it was allowed to do, so it cannot be started again safely.")?;
     if plan {
         profile.mode = "plan".into();
     }
-    let handle = Arc::new(std::sync::Mutex::new(crate::registry::Handle::start(
-        &agent.id,
-        agent.kind,
-        agent.parent.as_deref(),
-        &agent.name,
-        &agent.model,
-    )));
+    let handle = Arc::new(std::sync::Mutex::new(crate::registry::Handle::start(&agent.id, agent.kind, agent.parent.as_deref(), &agent.name, &agent.model)));
     handle.lock().unwrap().under(&profile.name);
     handle.lock().unwrap().state(crate::registry::State::Working);
     let (model, cwd, told) = (agent.model.clone(), cwd.to_path_buf(), said.to_string());
@@ -436,7 +433,13 @@ impl Plugin for Messages {
         }
     }
     /// The same two from the chat loop, for a path that does not go through the immediate commands.
-    fn command(&self, _: &crate::plugin::Ctx, name: &str, args: &str, _: &mut Vec<crate::llm::Message>) -> Option<Result<crate::plugin::CommandResult, String>> {
+    fn command(
+        &self,
+        _: &crate::plugin::Ctx,
+        name: &str,
+        args: &str,
+        _: &mut Vec<crate::llm::Message>,
+    ) -> Option<Result<crate::plugin::CommandResult, String>> {
         self.command_now(name, args).map(|r| r.map(crate::plugin::CommandResult::Output))
     }
     fn system_prompt(&self, _: &Session, sections: &mut Vec<String>) {
@@ -622,10 +625,7 @@ mod tests {
     fn a_worker_takes_instructions_only_from_its_own_tree() {
         use crate::registry::{may_message, Agent, Kind as K};
         let (mine, theirs) = ("chat-a".to_string(), "chat-b".to_string());
-        let mut agents = vec![
-            Agent::new(&mine, K::Session, None, "my chat", "m"),
-            Agent::new(&theirs, K::Session, None, "their chat", "m"),
-        ];
+        let mut agents = vec![Agent::new(&mine, K::Session, None, "my chat", "m"), Agent::new(&theirs, K::Session, None, "their chat", "m")];
         // Roots are their own tree; `Agent::new` reads the environment, which tests never set, so say it here.
         agents[0].root = Some(mine.clone());
         agents[1].root = Some(theirs.clone());

@@ -117,7 +117,8 @@ pub fn for_planner(records: &[Record]) -> Option<String> {
     let lines: Vec<String> = records[records.len().saturating_sub(FOR_PLANNER)..]
         .iter()
         .map(|r| {
-            let mut line = format!("{} {} ({}): {}", r.at.get(..10).unwrap_or(&r.at), r.unit, if r.recipe.is_empty() { "no recipe" } else { &r.recipe }, r.ended);
+            let mut line =
+                format!("{} {} ({}): {}", r.at.get(..10).unwrap_or(&r.at), r.unit, if r.recipe.is_empty() { "no recipe" } else { &r.recipe }, r.ended);
             if !r.check_kind.is_empty() {
                 line.push_str(&format!("; check {} {}", r.check_kind, crate::util::clip(&r.check_result, 80)));
             }
@@ -224,7 +225,11 @@ fn check_result(unit: &Unit, posts: &[crate::plugins::swarm::Post]) -> &'static 
 /// read.
 fn work_of(team_dir: &Path, cwd: &Path, branch: &str, unit: &Unit) -> (Vec<String>, Option<String>) {
     let attempts = attempts(team_dir, &unit.id);
-    let tips: Vec<(PathBuf, String)> = attempts.into_iter().filter_map(|p| Some((p.clone(), git(&p, &["rev-parse", "HEAD"]).ok()?.trim().to_string()))).filter(|(_, t)| !t.is_empty()).collect();
+    let tips: Vec<(PathBuf, String)> = attempts
+        .into_iter()
+        .filter_map(|p| Some((p.clone(), git(&p, &["rev-parse", "HEAD"]).ok()?.trim().to_string())))
+        .filter(|(_, t)| !t.is_empty())
+        .collect();
     if unit.status == "done" {
         for (_, tip) in &tips {
             if let Some(merge) = merge_of(cwd, branch, tip) {
@@ -294,7 +299,15 @@ fn lines(text: String) -> Vec<String> {
 
 /// Whether `commit` is in `of`, in the repository at `dir`. None when git cannot say (no repository, an unknown commit).
 pub fn is_ancestor(dir: &Path, commit: &str, of: &str) -> Option<bool> {
-    let status = Command::new("git").arg("-C").arg(dir).args(["merge-base", "--is-ancestor", commit, of]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status().ok()?;
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(dir)
+        .args(["merge-base", "--is-ancestor", commit, of])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .ok()?;
     match status.code() {
         Some(0) => Some(true),
         Some(1) => Some(false),
@@ -311,7 +324,11 @@ pub fn shown(file: &Path, most: usize) -> Vec<String> {
     teams.sort_unstable();
     teams.dedup();
     let count = |n: usize, one: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {one}s") };
-    let mut out = vec![format!("{} of {}, as bla recorded them when each team ended (times UTC). No agent is given this.", count(records.len(), "unit"), count(teams.len(), "team"))];
+    let mut out = vec![format!(
+        "{} of {}, as bla recorded them when each team ended (times UTC). No agent is given this.",
+        count(records.len(), "unit"),
+        count(teams.len(), "team")
+    )];
     for r in records.iter().rev().take(most) {
         let when = r.at.get(5..16).unwrap_or(&r.at).replace('T', " ");
         let recipe = if r.recipe.is_empty() { String::new() } else { format!(" ({})", crate::util::clip(&r.recipe, 20)) };
@@ -387,7 +404,14 @@ mod tests {
         docs.error = "every try failed its check".into();
         let reader = unit("reader", "evidence", "done");
         let late = unit("late", "proof:Attempt-late.lean", "running");
-        let plan = Plan { task: "t".into(), units: vec![parser.clone(), docs.clone(), reader, late], cwd: repo.clone(), budget: 10, recipe: "review".into(), ..Plan::default() };
+        let plan = Plan {
+            task: "t".into(),
+            units: vec![parser.clone(), docs.clone(), reader, late],
+            cwd: repo.clone(),
+            budget: 10,
+            recipe: "review".into(),
+            ..Plan::default()
+        };
         let team = Team::new(&dir, plan);
         // parser: an attempt that edited a file and was merged; docs: an attempt left with a commit of its own.
         let one = team.folder_for(&parser, false).unwrap();
@@ -469,7 +493,15 @@ mod tests {
         assert!(a.starts_with("my-project-") && a.len() == "my-project-".len() + 12, "{a}");
         assert_ne!(a, key(Path::new("/elsewhere/My Project")), "same name, other folder, other ledger");
         assert!(key(Path::new("/")).starts_with("project-"));
-        for (check, kind) in [("", "vote"), ("vote:3", "vote"), ("proof", "proof"), ("proof:A.lean", "proof"), ("evidence", "evidence"), ("none", "none"), ("cargo test", "command")] {
+        for (check, kind) in [
+            ("", "vote"),
+            ("vote:3", "vote"),
+            ("proof", "proof"),
+            ("proof:A.lean", "proof"),
+            ("evidence", "evidence"),
+            ("none", "none"),
+            ("cargo test", "command"),
+        ] {
             assert_eq!(check_kind(check), kind, "{check}");
         }
     }

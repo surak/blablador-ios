@@ -36,7 +36,8 @@ impl OpenAi {
         let mut kept = self.listing.lock().unwrap_or_else(|e| e.into_inner());
         if kept.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(60)) {
             let key = self.live_key().ok()?;
-            let response = crate::http::check(self.agent.get(&format!("{}/models", self.endpoint)).header("Authorization", &format!("Bearer {key}")).call()).ok()?;
+            let response =
+                crate::http::check(self.agent.get(&format!("{}/models", self.endpoint)).header("Authorization", &format!("Bearer {key}")).call()).ok()?;
             *kept = Some((std::time::Instant::now(), crate::http::json(response).ok()?));
         }
         kept.as_ref()?.1["data"].as_array()?.iter().find(|m| m["id"].as_str() == Some(model)).cloned()
@@ -256,7 +257,14 @@ impl StreamState {
             }
         }
         Reply {
-            message: Message { role: "assistant".into(), content: self.content, tool_calls: self.calls, tool_call_id: None, reasoning: self.reasoning, images: Vec::new() },
+            message: Message {
+                role: "assistant".into(),
+                content: self.content,
+                tool_calls: self.calls,
+                tool_call_id: None,
+                reasoning: self.reasoning,
+                images: Vec::new(),
+            },
             usage: self.usage,
             finish: self.finish,
         }
@@ -376,11 +384,7 @@ impl Provider for OpenAi {
 
     fn models(&self) -> Result<Vec<String>, String> {
         let key = self.live_key()?;
-        let response = self
-            .agent
-            .get(&format!("{}/models", self.endpoint))
-            .header("Authorization", &format!("Bearer {key}"))
-            .call();
+        let response = self.agent.get(&format!("{}/models", self.endpoint)).header("Authorization", &format!("Bearer {key}")).call();
         let response = crate::http::check(response).map_err(|e| e.to_string())?;
         let v: Value = crate::http::json(response)?;
         let mut ids: Vec<String> = v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(String::from)).collect();
@@ -390,19 +394,11 @@ impl Provider for OpenAi {
 
     fn models_with_context(&self) -> Result<Vec<(String, Option<u64>)>, String> {
         let key = self.live_key()?;
-        let response = self
-            .agent
-            .get(&format!("{}/models", self.endpoint))
-            .header("Authorization", &format!("Bearer {key}"))
-            .call();
+        let response = self.agent.get(&format!("{}/models", self.endpoint)).header("Authorization", &format!("Bearer {key}")).call();
         let response = crate::http::check(response).map_err(|e| e.to_string())?;
         let v: Value = crate::http::json(response)?;
-        let mut list: Vec<(String, Option<u64>)> = v["data"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|m| m["id"].as_str().map(|id| (id.to_string(), crate::context::from_entry(m))))
-            .collect();
+        let mut list: Vec<(String, Option<u64>)> =
+            v["data"].as_array().into_iter().flatten().filter_map(|m| m["id"].as_str().map(|id| (id.to_string(), crate::context::from_entry(m)))).collect();
         list.sort();
         Ok(list)
     }
@@ -449,7 +445,10 @@ mod tests {
     #[test]
     fn a_tools_picture_follows_the_tool_results_and_a_blind_model_gets_a_note() {
         let mut called = Message::assistant_text("");
-        called.tool_calls = vec![ToolCall { id: "1".into(), name: "read".into(), arguments: "{}".into() }, ToolCall { id: "2".into(), name: "read".into(), arguments: "{}".into() }];
+        called.tool_calls = vec![
+            ToolCall { id: "1".into(), name: "read".into(), arguments: "{}".into() },
+            ToolCall { id: "2".into(), name: "read".into(), arguments: "{}".into() },
+        ];
         let mut seen = Message::tool("1", "Read the picture a.png");
         seen.images = vec!["data:image/png;base64,AAAA".into()];
         let mut asked = Message::user("and this?");
@@ -504,7 +503,12 @@ mod tests {
     fn wire_form() {
         let messages = vec![
             Message::user("hi"),
-            Message { role: "assistant".into(), tool_calls: vec![ToolCall { id: "1".into(), name: "read".into(), arguments: String::new() }], reasoning: "secret".into(), ..Default::default() },
+            Message {
+                role: "assistant".into(),
+                tool_calls: vec![ToolCall { id: "1".into(), name: "read".into(), arguments: String::new() }],
+                reasoning: "secret".into(),
+                ..Default::default()
+            },
             Message::tool("1", "file"),
         ];
         let wire = wire_messages("sys", &messages);
@@ -569,8 +573,17 @@ mod tests {
                     let n = socket.read(&mut buf).unwrap_or(0);
                     got.extend_from_slice(&buf[..n]);
                     let text = String::from_utf8_lossy(&got).to_string();
-                    let Some(end) = text.find("\r\n\r\n") else { if n == 0 { break } else { continue } };
-                    let length = text[..end].lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0))).unwrap_or(0);
+                    let Some(end) = text.find("\r\n\r\n") else {
+                        if n == 0 {
+                            break;
+                        } else {
+                            continue;
+                        }
+                    };
+                    let length = text[..end]
+                        .lines()
+                        .find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length:").map(|v| v.trim().parse::<usize>().unwrap_or(0)))
+                        .unwrap_or(0);
                     if got.len() >= end + 4 + length || n == 0 {
                         break;
                     }

@@ -11,10 +11,10 @@
 
 use crate::llm::Message;
 use crate::plugin::{CommandResult, CommandSpec, Ctx, Kind, Plugin, Session, Tool, ToolCtx, ToolOutput};
+use crate::recipe::Entry;
 use crate::util;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
-use crate::recipe::Entry;
 use std::sync::{Arc, RwLock};
 
 /// `name` and `description` from YAML front matter, and the body after it.
@@ -37,10 +37,8 @@ pub fn front_matter(text: &str) -> (Option<String>, Option<String>, &str) {
 }
 
 /// Skills every app starts with: `shared/skills/<name>/SKILL.md`, the files Android packs and the Swift app copies.
-pub const BUILT_IN: &[(&str, &str)] = &[
-    ("arxiv", include_str!("../../../shared/skills/arxiv/SKILL.md")),
-    ("blablador-limits", include_str!("../../../shared/skills/blablador-limits/SKILL.md")),
-];
+pub const BUILT_IN: &[(&str, &str)] =
+    &[("arxiv", include_str!("../../../shared/skills/arxiv/SKILL.md")), ("blablador-limits", include_str!("../../../shared/skills/blablador-limits/SKILL.md"))];
 
 /// Writes each built-in skill into `own` once (`.seeded` lists them): one the user deleted or changed stays that way.
 fn seed_built_ins(own: &Path) {
@@ -327,7 +325,11 @@ impl Tool for SkillTool {
                         return ToolOutput::err(format!("{name} is built into bla and has no other files."));
                     }
                     let (_, body) = crate::recipe::header(&skill.text);
-                    return ToolOutput::ok(format!("{} {name} (built into bla):\n\n{}", if skill.recipe.is_some() { "Recipe" } else { "Skill" }, as_team(body)));
+                    return ToolOutput::ok(format!(
+                        "{} {name} (built into bla):\n\n{}",
+                        if skill.recipe.is_some() { "Recipe" } else { "Skill" },
+                        as_team(body)
+                    ));
                 };
                 if let Some(file) = args["file"].as_str().filter(|f| !f.is_empty()) {
                     let path = util::resolve(&dir, file);
@@ -392,7 +394,18 @@ impl Tool for SkillTool {
                 }
                 let mut found = self.found.write().unwrap();
                 found.retain(|s| s.name != name);
-                found.insert(0, Entry { name: name.into(), description: description.unwrap_or_default(), dir: Some(dir), text: content.to_string(), recipe, built_in: false, full: None });
+                found.insert(
+                    0,
+                    Entry {
+                        name: name.into(),
+                        description: description.unwrap_or_default(),
+                        dir: Some(dir),
+                        text: content.to_string(),
+                        recipe,
+                        built_in: false,
+                        full: None,
+                    },
+                );
                 ToolOutput::ok(format!("Saved the skill {name} in {}.", file.display()))
             }
             other => ToolOutput::err(format!("Unknown action {other}; use view, create or update.")),
@@ -580,7 +593,8 @@ mod tests {
     }
 
     fn loaded(own: &Path, other: &Path, on: &[&str]) -> Skills {
-        let skills = Skills::new(own.to_path_buf(), vec![other.to_path_buf()]).with_context(&std::env::temp_dir(), false, on.iter().map(|s| s.to_string()).collect());
+        let skills =
+            Skills::new(own.to_path_buf(), vec![other.to_path_buf()]).with_context(&std::env::temp_dir(), false, on.iter().map(|s| s.to_string()).collect());
         skills.load();
         skills
     }
@@ -706,11 +720,7 @@ mod tests {
     fn a_recipe_brings_what_it_needs() {
         let (own, other) = two_folders("needs");
         write(&own, "notes", "---\nname: notes\ndescription: How we write notes\n---\nShort sentences.");
-        write(
-            &own,
-            "paper",
-            "---\nname: paper\ndescription: Write the paper\nmetadata:\n  plugins: proof\n  uses: notes\n  work: true\n---\nWrite it.",
-        );
+        write(&own, "paper", "---\nname: paper\ndescription: Write the paper\nmetadata:\n  plugins: proof\n  uses: notes\n  work: true\n---\nWrite it.");
         let off = loaded(&own, &other, &["web"]);
         let why = off.typed("s-needs-1", "paper", "on imo").unwrap().unwrap_err();
         assert!(why.contains("needs the plugin proof"), "{why}");
@@ -720,7 +730,10 @@ mod tests {
         let on = loaded(&own, &other, &["proof"]);
         let prompt = on.typed("s-needs-2", "paper", "on imo").unwrap().unwrap();
         assert!(prompt.contains("Write it.") && prompt.contains("Short sentences."), "uses is loaded with it: {prompt}");
-        let folder = prompt.lines().find_map(|l| l.split(" keeps this work's files in ").nth(1)).map(|p| p.trim_end_matches(": write them there."))
+        let folder = prompt
+            .lines()
+            .find_map(|l| l.split(" keeps this work's files in ").nth(1))
+            .map(|p| p.trim_end_matches(": write them there."))
             .expect("the work folder is named");
         let folder = PathBuf::from(folder);
         assert!(folder.starts_with(util::bla_home().join("work").join("paper")), "{}", folder.display());
@@ -795,5 +808,4 @@ mod tests {
         assert!(description.is_some());
         let _ = std::fs::remove_dir_all(&own);
     }
-
 }

@@ -165,7 +165,7 @@ the settings below that are lists rather than choices, are edited by hand.
 | `goalMaxSteps` | model requests for one message that works on a `/goal`, which settles it with `goal_status` rather than running out (1000) |
 | `autoCompact` | summarise the conversation before it outgrows the window (`true`) |
 | `autoCompactWindow` | the budget it may fill, in **tokens**, or `"auto"` to follow whichever model is in use (`"auto"`) |
-| `autoCompactRatio` | what `auto` means: this share of the model's own window, the rest being room for the system prompt, the tools and the reply (`0.85`) |
+| `autoCompactRatio` | what `auto` means: this share of the model's own window, the rest being room for the system prompt, the tools and the reply (`0.75`). Old tool outputs are cleared first; the conversation is summarised only if that is not enough |
 | `modelInPrompt` | tell the model which model it is, in the system prompt, again after each `/model` (`true`; `false` leaves the prompt as it was before) |
 | `onModelSwitch` | when a switch leaves the conversation too big for the new model: `"trunc"` drops the oldest messages, `"compact"` summarises them into one. Both say what they did, and the session log keeps everything either way (`"trunc"`) |
 | `maxAgents` | agents alive at once, this conversation included (8). The real governor is requests a minute, which is why this is a setting: many small fast workers and a couple of strong ones draw on different models' limits |

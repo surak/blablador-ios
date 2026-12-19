@@ -99,7 +99,9 @@ impl Tool for Read {
             return ToolOutput::ok(if names.is_empty() { "(empty folder)".to_string() } else { names.join("\n") });
         }
         match std::fs::metadata(&path) {
-            Ok(m) if m.len() > MAX_FILE => return ToolOutput::err(format!("{given} is {} MB; read parts of it with bash (head, sed -n).", m.len() / 1_000_000)),
+            Ok(m) if m.len() > MAX_FILE => {
+                return ToolOutput::err(format!("{given} is {} MB; read parts of it with bash (head, sed -n).", m.len() / 1_000_000))
+            }
             Err(e) => return ToolOutput::err(format!("{given}: {e}")),
             _ => {}
         }
@@ -109,11 +111,17 @@ impl Tool for Read {
         };
         if let Some(url) = picture(&bytes) {
             self.seen.record(&path);
-            return ToolOutput { content: format!("Read the picture {given}: it is attached for you to see."), is_error: false, images: vec![url], shown: None };
+            return ToolOutput {
+                content: format!("Read the picture {given}: it is attached for you to see."),
+                is_error: false,
+                images: vec![url],
+                shown: None,
+            };
         }
         // UTF-16 (PowerShell's `>`, Notepad's "Unicode") has NUL bytes too, but is text.
         let Some((text, _)) = blablador_models::text::decode(&bytes) else {
-            let image = bytes.starts_with(&[0x89, b'P', b'N', b'G']) || bytes.starts_with(&[0xff, 0xd8]) || bytes.starts_with(b"GIF8") || bytes.starts_with(b"RIFF");
+            let image =
+                bytes.starts_with(&[0x89, b'P', b'N', b'G']) || bytes.starts_with(&[0xff, 0xd8]) || bytes.starts_with(b"GIF8") || bytes.starts_with(b"RIFF");
             return ToolOutput::err(if image {
                 format!("{given} is an image: use look_at_image to see it (or ocr_image for the exact text of a document).")
             } else {
@@ -212,11 +220,8 @@ fn closest(text: &str, old: &str) -> Option<String> {
         return None;
     }
     let lines: Vec<&str> = text.lines().collect();
-    let (best, score) = lines
-        .iter()
-        .enumerate()
-        .map(|(i, l)| (i, words.iter().filter(|w| l.contains(*w)).count()))
-        .max_by_key(|&(i, n)| (n, std::cmp::Reverse(i)))?;
+    let (best, score) =
+        lines.iter().enumerate().map(|(i, l)| (i, words.iter().filter(|w| l.contains(*w)).count())).max_by_key(|&(i, n)| (n, std::cmp::Reverse(i)))?;
     if score * 2 < words.len() {
         return None;
     }
@@ -249,7 +254,11 @@ pub fn apply_edits(text: &str, edits: &[Change]) -> Result<String, String> {
             }
             _ if c.all => out = out.replace(c.old.as_str(), &c.new),
             1 => out = out.replacen(c.old.as_str(), &c.new, 1),
-            count => return Err(format!("{which}old_text occurs {count} times; include more surrounding lines so it is unique, or set replace_all to change every one.")),
+            count => {
+                return Err(format!(
+                    "{which}old_text occurs {count} times; include more surrounding lines so it is unique, or set replace_all to change every one."
+                ))
+            }
         }
     }
     Ok(out)
@@ -313,7 +322,9 @@ impl Tool for Edit {
         // Only a file that reads back to its own bytes: one in another encoding (Latin-1, Shift-JIS) would come back
         // with every character it couldn't read replaced, on lines the edit never touched.
         if blablador_models::text::encode(&text, encoding) != bytes {
-            return ToolOutput::err(format!("{given} isn't UTF-8 or UTF-16, so editing it here would damage it: convert it first, or change it with a command."));
+            return ToolOutput::err(format!(
+                "{given} isn't UTF-8 or UTF-16, so editing it here would damage it: convert it first, or change it with a command."
+            ));
         }
         let changed = match apply_edits(&text, &edits) {
             Ok(t) => t,
@@ -324,7 +335,12 @@ impl Tool for Edit {
         }
         self.seen.record(&path);
         let delta = changed.lines().count() as i64 - text.lines().count() as i64;
-        ToolOutput::ok(format!("Edited {given}: {} change{}, {}{delta} lines.", edits.len(), if edits.len() == 1 { "" } else { "s" }, if delta >= 0 { "+" } else { "" }))
+        ToolOutput::ok(format!(
+            "Edited {given}: {} change{}, {}{delta} lines.",
+            edits.len(),
+            if edits.len() == 1 { "" } else { "s" },
+            if delta >= 0 { "+" } else { "" }
+        ))
     }
 }
 
@@ -559,7 +575,6 @@ fn id_arg(args: &Value) -> Option<usize> {
 /// what it wrote are one facility, and splitting them let an agent have the first without the second.
 struct Output;
 struct Kill;
-
 
 impl Tool for Output {
     fn name(&self) -> &str {

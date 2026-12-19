@@ -38,7 +38,11 @@ fn fake_model() -> (String, Arc<Mutex<Vec<String>>>) {
                 }
                 if first.starts_with("GET") {
                     let body = json!({"object": "list", "data": [{"id": "fake-model", "object": "model"}]}).to_string();
-                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len());
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
                     return;
                 }
                 let mut body = vec![0; length];
@@ -49,7 +53,12 @@ fn fake_model() -> (String, Arc<Mutex<Vec<String>>>) {
                 if slow {
                     std::thread::sleep(Duration::from_secs(60));
                 }
-                let wrote = serde_json::from_str::<Value>(&text).ok().and_then(|v| v["messages"].as_array().cloned()).unwrap_or_default().iter().any(|m| m["role"] == "tool");
+                let wrote = serde_json::from_str::<Value>(&text)
+                    .ok()
+                    .and_then(|v| v["messages"].as_array().cloned())
+                    .unwrap_or_default()
+                    .iter()
+                    .any(|m| m["role"] == "tool");
                 let reply = if text.contains("WRITE") && !wrote {
                     let call = json!({"path": "found.txt", "content": "the parser drops the last token\n"}).to_string();
                     json!({"choices": [{"index": 0, "delta": {"role": "assistant", "tool_calls": [{"index": 0, "id": "call_1", "type": "function", "function": {"name": "write", "arguments": call}}]}, "finish_reason": "tool_calls"}]})
@@ -58,7 +67,10 @@ fn fake_model() -> (String, Arc<Mutex<Vec<String>>>) {
                 };
                 // What it cost, as the gateway reports it: what bla counts a request by.
                 let usage = json!({"choices": [], "usage": {"prompt_tokens": 10, "completion_tokens": 2}});
-                let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {reply}\n\ndata: {usage}\n\ndata: [DONE]\n\n");
+                let _ = write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\ndata: {reply}\n\ndata: {usage}\n\ndata: [DONE]\n\n"
+                );
             });
         }
     });
@@ -69,7 +81,11 @@ fn fake_model() -> (String, Arc<Mutex<Vec<String>>>) {
 fn temp(name: &str) -> PathBuf {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let n = N.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-    let dir = std::env::temp_dir().join(format!("bla-it-{name}-{}-{n}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+    let dir = std::env::temp_dir().join(format!(
+        "bla-it-{name}-{}-{n}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }

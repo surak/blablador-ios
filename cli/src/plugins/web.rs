@@ -117,10 +117,15 @@ fn resolve(base: &Address, location: &str) -> String {
     if location.contains("://") {
         return location.to_string();
     }
-    let origin = format!("{}://{}{}", base.scheme, if base.host.contains(':') { format!("[{}]", base.host) } else { base.host.clone() }, match (base.scheme.as_str(), base.port) {
-        ("https", 443) | ("http", 80) => String::new(),
-        (_, p) => format!(":{p}"),
-    });
+    let origin = format!(
+        "{}://{}{}",
+        base.scheme,
+        if base.host.contains(':') { format!("[{}]", base.host) } else { base.host.clone() },
+        match (base.scheme.as_str(), base.port) {
+            ("https", 443) | ("http", 80) => String::new(),
+            (_, p) => format!(":{p}"),
+        }
+    );
     if let Some(rest) = location.strip_prefix("//") {
         return format!("{}://{rest}", base.scheme);
     }
@@ -512,12 +517,7 @@ fn take_turn() {
 
 /// Why SearXNG found nothing, when it says: its engines that are suspended or failing.
 fn refusing(v: &Value) -> Vec<String> {
-    v["unresponsive_engines"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(|e| Some(format!("{} ({})", e.get(0)?.as_str()?, e.get(1)?.as_str()?)))
-        .collect()
+    v["unresponsive_engines"].as_array().into_iter().flatten().filter_map(|e| Some(format!("{} ({})", e.get(0)?.as_str()?, e.get(1)?.as_str()?))).collect()
 }
 
 impl Tool for WebSearch {
@@ -724,7 +724,25 @@ mod tests {
 
     #[test]
     fn refuses_private_addresses() {
-        for host in ["localhost", "127.0.0.1", "10.1.2.3", "172.16.0.1", "172.31.255.255", "192.168.1.1", "169.254.1.1", "::1", "fc00::1", "fd12::3", "fe80::1", "printer.local", "db.internal", "intranet", "0.0.0.0", "100.64.0.1", "::ffff:127.0.0.1"] {
+        for host in [
+            "localhost",
+            "127.0.0.1",
+            "10.1.2.3",
+            "172.16.0.1",
+            "172.31.255.255",
+            "192.168.1.1",
+            "169.254.1.1",
+            "::1",
+            "fc00::1",
+            "fd12::3",
+            "fe80::1",
+            "printer.local",
+            "db.internal",
+            "intranet",
+            "0.0.0.0",
+            "100.64.0.1",
+            "::ffff:127.0.0.1",
+        ] {
             assert!(!is_public_name(host), "{host}");
         }
         for host in ["example.com", "8.8.8.8", "172.32.0.1", "2001:4860:4860::8888"] {

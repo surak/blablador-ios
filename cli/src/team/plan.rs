@@ -552,7 +552,11 @@ pub fn plan_text(plan: &Plan) -> String {
             out.push(format!("    {}", crate::util::clip(&u.error, 160)));
         }
     }
-    out.push(if plan.budget == 0 { format!("{} requests spent (no budget).", plan.spent) } else { format!("{} of {} requests spent.", plan.spent, plan.budget) });
+    out.push(if plan.budget == 0 {
+        format!("{} requests spent (no budget).", plan.spent)
+    } else {
+        format!("{} of {} requests spent.", plan.spent, plan.budget)
+    });
     if plan.finished && !plan.summary.is_empty() {
         out.push(String::new());
         out.push(plan.summary.clone());
@@ -690,7 +694,11 @@ pub fn problems(existing: &Plan, units: &[Unit], cwd: &Path) -> Vec<String> {
             .flat_map(|u| u.after.iter())
             .flat_map(|a| {
                 let members: Vec<String> = all.iter().filter(|m| m.race == *a).map(|m| m.id.clone()).collect();
-                if members.is_empty() { vec![a.clone()] } else { members }
+                if members.is_empty() {
+                    vec![a.clone()]
+                } else {
+                    members
+                }
             })
             .collect()
     };
@@ -812,9 +820,10 @@ pub(super) fn refusals(plan: &Plan, ask: &Ask, cwd: &Path) -> Vec<String> {
             match plan.unit(id) {
                 None => out.push(format!("there is no unit {id}")),
                 Some(u) if u.fixed && u.status != "gave up" => out.push(format!("{id} is the recipe's and runs as written until it gives up")),
-                Some(u) if !(u.open() || u.status == "gave up") => {
-                    out.push(format!("{id} is {}; only a unit that has not started, or one that gave up, can be dropped", if u.status.is_empty() { "pending" } else { &u.status }))
-                }
+                Some(u) if !(u.open() || u.status == "gave up") => out.push(format!(
+                    "{id} is {}; only a unit that has not started, or one that gave up, can be dropped",
+                    if u.status.is_empty() { "pending" } else { &u.status }
+                )),
                 _ => {}
             }
             Vec::new()
@@ -839,7 +848,11 @@ pub(super) fn refusals(plan: &Plan, ask: &Ask, cwd: &Path) -> Vec<String> {
         }
         if !check_allowed(&limits.check, &u.check) {
             let shown = if u.check.trim().is_empty() { "a vote" } else { u.check.trim() };
-            out.push(format!("unit {} is checked by {shown}; the recipe asks for {}", u.id, if limits.check == "program" { "a program (anything but a vote or none)" } else { &limits.check }));
+            out.push(format!(
+                "unit {} is checked by {shown}; the recipe asks for {}",
+                u.id,
+                if limits.check == "program" { "a program (anything but a vote or none)" } else { &limits.check }
+            ));
         }
         if !u.recipe.is_empty() && !limits.recipes.contains(&u.recipe) {
             out.push(format!("unit {} would run recipe {} as a team; the recipe does not allow that", u.id, u.recipe));
@@ -1177,7 +1190,14 @@ mod tests {
     use super::*;
 
     fn unit(id: &str, after: &[&str]) -> Unit {
-        Unit { id: id.into(), goal: format!("do {id}"), after: after.iter().map(|s| s.to_string()).collect(), kind: "worker".into(), status: "pending".into(), ..Unit::default() }
+        Unit {
+            id: id.into(),
+            goal: format!("do {id}"),
+            after: after.iter().map(|s| s.to_string()).collect(),
+            kind: "worker".into(),
+            status: "pending".into(),
+            ..Unit::default()
+        }
     }
 
     /// The strict old `/proof`, as the plan writes it: two provers race, a reviewer and a writer follow, no planner.
@@ -1354,7 +1374,9 @@ mod tests {
         let tool = TeamPlan { dir: dir.clone(), key: key.clone() };
         let cancel = std::sync::atomic::AtomicBool::new(false);
         let ctx = ToolCtx { cwd: Path::new("."), cancel: &cancel };
-        let add = |ids: &[&str]| tool.run(&json!({"units": ids.iter().map(|i| json!({"id": i, "goal": "read", "kind": "explore", "check": "evidence"})).collect::<Vec<_>>()}), &ctx);
+        let add = |ids: &[&str]| {
+            tool.run(&json!({"units": ids.iter().map(|i| json!({"id": i, "goal": "read", "kind": "explore", "check": "evidence"})).collect::<Vec<_>>()}), &ctx)
+        };
         assert!(!add(&["r1", "r2"]).is_error);
         let second = add(&["r3"]);
         assert!(second.is_error && second.content.contains("at most 2"), "refused in the same turn: {}", second.content);
@@ -1419,7 +1441,8 @@ mod tests {
     #[test]
     fn a_split_takes_parts_of_the_originals_files_none_shared() {
         let cwd = Path::new(".");
-        let mut plan = Plan { units: vec![Unit { files: vec!["src/a".into(), "src/b.rs".into()], status: "gave up".into(), ..unit("a", &[]) }], ..Plan::default() };
+        let mut plan =
+            Plan { units: vec![Unit { files: vec!["src/a".into(), "src/b.rs".into()], status: "gave up".into(), ..unit("a", &[]) }], ..Plan::default() };
         let part = |id: &str, files: &[&str]| Unit { files: files.iter().map(|f| f.to_string()).collect(), check: format!("test {id}"), ..unit(id, &[]) };
         assert!(refusals(&plan, &Ask::Split("a", &[part("a1", &["src/a/x.rs"]), part("a2", &["src/b.rs"])]), cwd).is_empty());
         let r = refusals(&plan, &Ask::Split("a", &[part("a1", &["src/a/x.rs"]), part("a2", &["src/a"])]), cwd);

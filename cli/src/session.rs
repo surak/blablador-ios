@@ -68,7 +68,6 @@ pub struct Summary {
     pub modified: SystemTime,
 }
 
-
 pub fn dir() -> PathBuf {
     util::bla_home().join("sessions")
 }
@@ -474,7 +473,9 @@ impl Session {
                 continue;
             }
             let Some(id) = path.file_stem().and_then(|s| s.to_str()).map(String::from) else { continue };
-            if !valid_id(&id) { continue; }
+            if !valid_id(&id) {
+                continue;
+            }
             let mut branch = None;
             let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
             let (mut cwd, mut title) = (String::new(), String::new());
@@ -726,7 +727,11 @@ mod tests {
         s.push(Message::user("hello"));
         s.push(Message { role: "assistant".into(), content: "hi".into(), reasoning: "thinking".into(), ..Default::default() });
         s.replace(vec![Message::user("summary")]);
-        s.push(Message { role: "assistant".into(), tool_calls: vec![crate::llm::ToolCall { id: "c9".into(), name: "bash".into(), arguments: "{}".into() }], ..Default::default() });
+        s.push(Message {
+            role: "assistant".into(),
+            tool_calls: vec![crate::llm::ToolCall { id: "c9".into(), name: "bash".into(), arguments: "{}".into() }],
+            ..Default::default()
+        });
         s.push(Message::user("again"));
         let back = Session::open(&s.id).unwrap();
         assert_eq!(back.cwd, PathBuf::from("/tmp/project"));

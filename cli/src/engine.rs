@@ -506,11 +506,18 @@ impl Engine<'_> {
                     let fl = &s.flights[&key];
                     (fl.entry.job.clone(), fl.attempts.iter().map(|a| rules::family(&a.model)).collect::<Vec<_>>())
                 };
-                let Some(m) = job.models.iter().find(|m| !busy.contains(&rules::family(m)) && self.free(s, m) == Free::Go && self.exec.admit(&job, m)).cloned() else { continue };
+                let Some(m) = job.models.iter().find(|m| !busy.contains(&rules::family(m)) && self.free(s, m) == Free::Go && self.exec.admit(&job, m)).cloned()
+                else {
+                    continue;
+                };
                 let fl = s.flights.get_mut(&key).unwrap();
                 fl.raced = true;
                 let first = fl.attempts.first().map(|a| a.model.clone()).unwrap_or_default();
-                let note = format!("  {first} has been on {} for {} min; {m} takes it on as well, the first answer counts", fl.entry.job.label, fl.started.elapsed().as_secs() / 60);
+                let note = format!(
+                    "  {first} has been on {} for {} min; {m} takes it on as well, the first answer counts",
+                    fl.entry.job.label,
+                    fl.started.elapsed().as_secs() / 60
+                );
                 let entry = fl.entry.clone();
                 return match Self::launch(s, entry, &m, Vec::new()) {
                     Step::Run { job, model, carry, id, stop, .. } => Step::Run { job, model, carry, id, stop, note: Some(note) },
@@ -627,7 +634,11 @@ impl Engine<'_> {
                     fl.attempts.remove(i);
                 }
                 if !fl.attempts.is_empty() || !fl.pending.is_empty() {
-                    outs.push(Out::Tell(format!("  {model}'s answer to {} did not pass its check ({}); the other attempt goes on", job.label, util::clip(&e, 120))));
+                    outs.push(Out::Tell(format!(
+                        "  {model}'s answer to {} did not pass its check ({}); the other attempt goes on",
+                        job.label,
+                        util::clip(&e, 120)
+                    )));
                     return;
                 }
                 let mut entry = s.flights.remove(&job.key).unwrap().entry;
@@ -653,7 +664,12 @@ impl Engine<'_> {
                         outs.push(Out::Give(entry.job, format!("its answers did not pass the check ({})", util::clip(&e, 120))));
                         return;
                     }
-                    outs.push(Out::Tell(format!("  {} did not pass its check {} times; {} try it at once, the first to pass counts", job.label, entry.failed_checks, two.join(" and "))));
+                    outs.push(Out::Tell(format!(
+                        "  {} did not pass its check {} times; {} try it at once, the first to pass counts",
+                        job.label,
+                        entry.failed_checks,
+                        two.join(" and ")
+                    )));
                     entry.launch = two;
                     s.queue.push_back(entry);
                 } else {
@@ -902,7 +918,13 @@ mod tests {
         let m = names("retry", 3);
         let script = quick(1);
         let checks = AtomicUsize::new(0);
-        let checker = |_: &Job, _: &str, _: &str| if checks.fetch_add(1, Ordering::SeqCst) < 2 { Err(format!("test {} failed", checks.load(Ordering::SeqCst))) } else { Ok(()) };
+        let checker = |_: &Job, _: &str, _: &str| {
+            if checks.fetch_add(1, Ordering::SeqCst) < 2 {
+                Err(format!("test {} failed", checks.load(Ordering::SeqCst)))
+            } else {
+                Ok(())
+            }
+        };
         let mut fake = Fake::new(&script);
         fake.checker = Some(&checker);
         let mut job = Job::new("fix", "fix", m.clone());
@@ -1018,7 +1040,13 @@ mod tests {
     fn a_broken_model_sits_out_and_the_job_moves_on() {
         let m = names("broken", 2);
         let broken = m[0].clone();
-        let script = |job: &Job, model: &str, _: Option<&str>, _: &AtomicBool| if model == broken { Err("HTTP 500: no".to_string()) } else { Ok((job.key.clone(), 0, 1)) };
+        let script = |job: &Job, model: &str, _: Option<&str>, _: &AtomicBool| {
+            if model == broken {
+                Err("HTTP 500: no".to_string())
+            } else {
+                Ok((job.key.clone(), 0, 1))
+            }
+        };
         let fake = Fake::new(&script);
         let jobs: Vec<Job> = (0..3).map(|i| Job::new(format!("j{i}"), format!("job {i}"), m.clone())).collect();
         run(jobs, &limits(1), &AtomicBool::new(false), &fake);
@@ -1031,7 +1059,8 @@ mod tests {
     #[test]
     fn a_withdrawn_job_gives_up_without_blaming_its_model() {
         let m = names("withdrawn", 2);
-        let script = |job: &Job, _: &str, _: Option<&str>, _: &AtomicBool| if job.key == "moot" { Err(WITHDRAWN.to_string()) } else { Ok((job.key.clone(), 0, 1)) };
+        let script =
+            |job: &Job, _: &str, _: Option<&str>, _: &AtomicBool| if job.key == "moot" { Err(WITHDRAWN.to_string()) } else { Ok((job.key.clone(), 0, 1)) };
         let fake = Fake::new(&script);
         let mut moot = Job::new("moot", "moot", m.clone());
         moot.tries = 3;
@@ -1047,7 +1076,8 @@ mod tests {
     fn a_looping_model_hands_the_job_on() {
         let m = names("loop", 2);
         let looping = m[0].clone();
-        let script = |job: &Job, model: &str, _: Option<&str>, _: &AtomicBool| if model == looping { Err(LOOPING.to_string()) } else { Ok((job.key.clone(), 0, 1)) };
+        let script =
+            |job: &Job, model: &str, _: Option<&str>, _: &AtomicBool| if model == looping { Err(LOOPING.to_string()) } else { Ok((job.key.clone(), 0, 1)) };
         let fake = Fake::new(&script);
         run(vec![Job::new("j", "job", m.clone())], &limits(1), &AtomicBool::new(false), &fake);
         assert!(fake.failed.lock().unwrap().is_empty(), "a model that loops stays in the run");
@@ -1162,7 +1192,8 @@ mod tests {
     fn an_attempt_the_caller_does_not_admit_waits_as_if_its_model_were_full() {
         let m = names("admit", 2);
         let script = quick(30);
-        let gated = Gated { inner: Fake::new(&script), first: m[0].clone(), on_first: Mutex::new(0), admitted: AtomicUsize::new(0), ended: AtomicUsize::new(0) };
+        let gated =
+            Gated { inner: Fake::new(&script), first: m[0].clone(), on_first: Mutex::new(0), admitted: AtomicUsize::new(0), ended: AtomicUsize::new(0) };
         let jobs: Vec<Job> = (0..6).map(|i| Job::new(format!("j{i}"), format!("job {i}"), m.clone())).collect();
         run(jobs, &limits(4), &AtomicBool::new(false), &gated);
         assert_eq!(gated.inner.settled_keys().len(), 6);

@@ -166,12 +166,8 @@ fn incoming(bot: &Bot, message: &Value, options: &Options) -> Result<Option<Stri
     if let Some(text) = message.get("text").and_then(|t| t.as_str()) {
         return Ok(Some(text.to_string()));
     }
-    let sound = message
-        .get("voice")
-        .or_else(|| message.get("audio"))
-        .or_else(|| message.get("video_note"))
-        .and_then(|v| v.get("file_id"))
-        .and_then(|f| f.as_str());
+    let sound =
+        message.get("voice").or_else(|| message.get("audio")).or_else(|| message.get("video_note")).and_then(|v| v.get("file_id")).and_then(|f| f.as_str());
     let Some(file_id) = sound else {
         return Ok(Some(message.get("caption").and_then(|c| c.as_str()).unwrap_or_default().to_string()).filter(|t: &String| !t.is_empty()));
     };
@@ -259,15 +255,7 @@ struct ChatUi<'a> {
 impl<'a> ChatUi<'a> {
     fn new(mail: &'a Mailbox, chat: i64, speak: bool, options: &Options) -> ChatUi<'a> {
         let _ = mail.bot.typing(chat);
-        ChatUi {
-            mail,
-            chat,
-            speak,
-            endpoint: options.endpoint.clone(),
-            key: options.key.clone(),
-            answer: String::new(),
-            typed_at: Instant::now(),
-        }
+        ChatUi { mail, chat, speak, endpoint: options.endpoint.clone(), key: options.key.clone(), answer: String::new(), typed_at: Instant::now() }
     }
 
     /// Telegram stops showing "typing…" on its own, so it is said again while the agent works.
@@ -394,11 +382,7 @@ impl Bot {
     }
 
     pub(crate) fn call(&self, method: &str, body: &Value) -> Result<Value, String> {
-        let answer = self
-            .agent
-            .post(&format!("{}/bot{}/{method}", self.base, self.token))
-            .header("Content-Type", "application/json")
-            .send(body.to_string());
+        let answer = self.agent.post(&format!("{}/bot{}/{method}", self.base, self.token)).header("Content-Type", "application/json").send(body.to_string());
         let value: Value = match crate::http::check(answer) {
             Ok(r) => crate::http::json(r).map_err(|e| format!("Telegram: {e}"))?,
             Err(crate::http::Failure::Status(code, r)) => {
@@ -442,8 +426,7 @@ impl Bot {
         let mut body = Vec::new();
         body.extend(format!("--{boundary}\r\nContent-Disposition: form-data; name=\"chat_id\"\r\n\r\n{chat}\r\n").as_bytes());
         body.extend(
-            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"answer.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n")
-                .as_bytes(),
+            format!("--{boundary}\r\nContent-Disposition: form-data; name=\"audio\"; filename=\"answer.mp3\"\r\nContent-Type: audio/mpeg\r\n\r\n").as_bytes(),
         );
         body.extend(mp3);
         body.extend(format!("\r\n--{boundary}--\r\n").as_bytes());
@@ -460,10 +443,7 @@ impl Bot {
         let info = self.call("getFile", &json!({"file_id": file_id}))?;
         let path = info.get("file_path").and_then(|p| p.as_str()).ok_or("Telegram didn't say where that file is.")?;
         let name = path.rsplit('/').next().unwrap_or("sound").to_string();
-        let answer = self
-            .agent
-            .get(&format!("{}/file/bot{}/{path}", self.base, self.token))
-            .call();
+        let answer = self.agent.get(&format!("{}/file/bot{}/{path}", self.base, self.token)).call();
         let answer = crate::http::check(answer).map_err(|e| format!("Telegram: {e}"))?;
         let bytes = crate::http::bytes(answer).map_err(|e| format!("Telegram: {e}"))?;
         Ok((bytes, name))

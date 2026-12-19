@@ -75,7 +75,9 @@ pub fn list() -> Vec<(String, String, f64)> {
     chats
         .iter()
         .filter(|c| c["cli"].as_str().unwrap_or_default().is_empty())
-        .map(|c| (format!("app:{}", c["id"].as_str().unwrap_or_default()), c["title"].as_str().unwrap_or_default().to_string(), c["updated"].as_f64().unwrap_or(0.0)))
+        .map(|c| {
+            (format!("app:{}", c["id"].as_str().unwrap_or_default()), c["title"].as_str().unwrap_or_default().to_string(), c["updated"].as_f64().unwrap_or(0.0))
+        })
         .collect()
 }
 
@@ -170,7 +172,10 @@ mod tests {
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
-        match saved { Some(v) => std::env::set_var("BLABLADOR_APP", v), None => std::env::remove_var("BLABLADOR_APP") }
+        match saved {
+            Some(v) => std::env::set_var("BLABLADOR_APP", v),
+            None => std::env::remove_var("BLABLADOR_APP"),
+        }
         assert_eq!(chats.unlinked.len(), 1);
         assert_eq!(chats.unlinked[0].1, "Only in app");
         assert_eq!(chats.names.len(), 1);
