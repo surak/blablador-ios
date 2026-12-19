@@ -89,6 +89,16 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertEqual(store.current?.messages.last?.content, "Done.")
     }
 
+    func testCutOffCallNeverRunsAfterTheRetries() async throws {
+        let cut = #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"update_plan","arguments":"{\"steps\":[{\"step\":\"Look\",\"status\":\"done\"}]}"}}]},"finish_reason":"length"}]}"#
+        let bodies = serve([Self.sse([cut])])
+        store.send("Make a plan")
+        try await waitUntilIdle()
+        // The retries, then one nudge for the reply left empty once its call is dropped.
+        XCTAssertEqual(bodies().count, ChatStore.maxCutOffRetries + 2)
+        XCTAssertEqual(store.current?.messages.last?.plan.isEmpty, true)
+    }
+
     func testEmptyReplyIsNudgedOnce() async throws {
         let bodies = serve([Self.sse([]), Self.sse([#"{"choices":[{"delta":{"content":"Here."}}]}"#])])
         store.send("Hello")

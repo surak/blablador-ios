@@ -2036,6 +2036,11 @@ final class ChatStore: ObservableObject {
                 if !calls.isEmpty { updateMessage(replyID) { $0.content = prefix } }
                 continue
             }
+            if finishReason == "length", !calls.isEmpty {
+                // Out of retries, or in the final or checking round: a cut-off call still never runs.
+                calls = []
+                updateMessage(replyID) { $0.content = prefix }
+            }
             if !isFinalRound, !checking, calls.isEmpty, answer.isEmpty, !Self.containsToolMarkup(text), !emptyNudged {
                 // An empty reply: ask once to go on.
                 emptyNudged = true
