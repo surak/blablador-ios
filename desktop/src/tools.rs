@@ -320,9 +320,43 @@ pub async fn run_command(command: &str, folder: &Path) -> Result<String> {
         text += &format!("\n[stderr]\n{errors}");
     }
     if text.chars().count() > MAX_COMMAND_OUTPUT {
-        text = text.chars().take(MAX_COMMAND_OUTPUT).collect::<String>() + "\n… (output cut)";
+        text = shortened(&text, MAX_COMMAND_OUTPUT, save_output(&text).as_deref());
     }
     Ok(format!("Exit status: {}\n{}", output.status.code().map_or("killed".into(), |c| c.to_string()), text.trim()))
+}
+
+/// Long output keeps its start (often the first compiler error) and its end (the summary), with a note between
+/// saying how much was left out and where the whole text is.
+pub fn shortened(text: &str, limit: usize, saved: Option<&Path>) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() <= limit {
+        return text.to_string();
+    }
+    let head = limit * 2 / 5;
+    let tail = limit - head;
+    let left_out = &chars[head..chars.len() - tail];
+    let lines = left_out.iter().filter(|&&c| c == '\n').count();
+    let whole = saved.map_or(String::new(), |path| format!(" The whole output is in {}; read parts of it with a command.", path.display()));
+    format!(
+        "{}\n\n… [{} characters ({} lines) left out.{whole}] …\n\n{}",
+        chars[..head].iter().collect::<String>(),
+        left_out.len(),
+        lines,
+        chars[chars.len() - tail..].iter().collect::<String>()
+    )
+}
+
+/// Saves a command's whole output in the temporary folder, readable only by the user; returns its path.
+fn save_output(text: &str) -> Option<std::path::PathBuf> {
+    let folder = std::env::temp_dir().join("blablador-output");
+    std::fs::create_dir_all(&folder).ok()?;
+    let path = folder.join(format!("{}.txt", uuid::Uuid::new_v4()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(&path).ok()?, text.as_bytes()).ok()?;
+    Some(path)
 }
 
 /// Variables a child process never sees: kept in step with `cli/src/util.rs`.
@@ -331,6 +365,31 @@ pub const SECRET_ENV: &[&str] = &["BLABLADOR_API_KEY", "BLA_TELEGRAM_TOKEN", "BL
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Long output keeps both ends and says where the whole of it is (#194).
+    #[test]
+    fn long_output_keeps_its_head_and_tail() {
+        let text: String = (0..5_000).map(|i| format!("line {i}\n")).collect();
+        let short = shortened(&text, 1_000, Some(Path::new("/tmp/whole.txt")));
+        assert!(short.starts_with("line 0\n"), "the first error stays");
+        assert!(short.trim_end().ends_with("line 4999"), "the summary stays");
+        assert!(short.contains("left out") && short.contains("/tmp/whole.txt"), "{short}");
+        assert!(short.chars().count() < 1_200);
+        assert_eq!(shortened("short", 1_000, None), "short");
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_long_command_output_is_saved_whole() {
+        let out = run_command("seq 1 30000", &std::env::temp_dir()).await.unwrap();
+        assert!(out.contains("\n1\n") && out.trim_end().ends_with("30000"), "head and tail");
+        let path = out.split(" The whole output is in ").nth(1).and_then(|r| r.split(';').next()).expect("a path");
+        let whole = std::fs::read_to_string(path).unwrap();
+        assert_eq!(whole.lines().count(), 30_000);
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(path).unwrap().permissions().mode() & 0o777, 0o600);
+        let _ = std::fs::remove_file(path);
+    }
 
     #[tokio::test]
     async fn commands_do_not_see_the_secrets() {
