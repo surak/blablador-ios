@@ -42,8 +42,13 @@ pub struct Row {
     pub prefix: String,
     pub on_path: bool,
     pub folded: bool,
-    /// Where a branch starts: a fold mark can go here and Ctrl+←/→ stop here.
+    /// Where a branch starts (or the tree does): Ctrl+←/→ stop here.
     pub branch_point: bool,
+    /// What can fold, as in pi: a root or the first step of a branch, when something is under it.
+    pub foldable: bool,
+    /// One of the user's messages: Ctrl+←/→ stop here too, so a conversation without branches can be walked
+    /// turn by turn rather than only from its start to its end.
+    pub turn: bool,
     /// Whether anything is shown under it.
     pub has_children: bool,
 }
@@ -259,7 +264,7 @@ impl View {
                 }
             );
             if !searching || self.matches(node) {
-                rows.push(Row { node, prefix: shown_prefix, on_path: path.contains(&node), folded, branch_point: mark.is_some() || kids.len() > 1, has_children: !kids.is_empty() });
+                rows.push(Row { node, prefix: shown_prefix, on_path: path.contains(&node), folded, branch_point: mark.is_some() || roots.contains(&node), foldable: !kids.is_empty() && (mark.is_some() || roots.contains(&node)), turn: self.items[node].role == "user", has_children: !kids.is_empty() });
             }
             // Folding is for browsing: a search looks inside folded branches too.
             if folded && !searching {
@@ -318,6 +323,8 @@ impl View {
             KeyCode::Up if count > 0 => self.selected = (self.selected + count - 1) % count,
             KeyCode::Down if count > 0 => self.selected = (self.selected + 1) % count,
             KeyCode::Left | KeyCode::Right if ctrl || alt => self.fold_or_jump(&rows, key.code == KeyCode::Left),
+            // What Option+←/→ sends in the Mac's Terminal and iTerm.
+            KeyCode::Char('b') | KeyCode::Char('f') if alt => self.fold_or_jump(&rows, key.code == KeyCode::Char('b')),
             KeyCode::Left | KeyCode::PageUp => self.selected = self.selected.saturating_sub(self.page),
             KeyCode::Right | KeyCode::PageDown => self.selected = (self.selected + self.page).min(count.saturating_sub(1)),
             KeyCode::Home => self.selected = 0,
@@ -407,8 +414,7 @@ impl View {
     /// Folds the branch at the selection or goes to the branch before; unfolds or goes to the next.
     fn fold_or_jump(&mut self, rows: &[Row], back: bool) {
         let Some(row) = rows.get(self.selected) else { return };
-        let has_kids = row.has_children;
-        if back && row.branch_point && !row.folded && has_kids {
+        if back && row.foldable && !row.folded {
             self.folded.insert(row.node);
             return;
         }
@@ -417,9 +423,9 @@ impl View {
             return;
         }
         let found = if back {
-            (0..self.selected).rev().find(|&i| rows[i].branch_point)
+            (0..self.selected).rev().find(|&i| rows[i].branch_point || rows[i].turn)
         } else {
-            (self.selected + 1..rows.len()).find(|&i| rows[i].branch_point)
+            (self.selected + 1..rows.len()).find(|&i| rows[i].branch_point || rows[i].turn)
         };
         self.selected = found.unwrap_or(if back { 0 } else { rows.len().saturating_sub(1) });
     }
@@ -452,9 +458,13 @@ impl View {
             Line::styled("─".repeat(width), dim),
             Line::styled(" Session Tree", bold),
             Line::styled(
-                " ↑/↓ move · ←/→ page · ctrl+←/→ branch · enter go on from here · ctrl+x copy · shift+l label · shift+t label time",
+                " ↑/↓ move · ←/→ page · ctrl+←/→ or alt+←/→ your messages and branches · ctrl+x copy · shift+l label · shift+t label time",
                 dim,
             ),
+            Line::from(vec![
+                Span::styled(" enter", bold),
+                Span::styled(" on your message: edit it and send again · elsewhere: go on from there", dim),
+            ]),
             Line::styled(" filters ctrl+d default · ctrl+t no tools · ctrl+u user · ctrl+l labeled · ctrl+a all · ctrl+o cycle · esc close", dim),
             Line::from(match &self.editing {
                 Some(label) => vec![Span::styled(" Label: ", bold), Span::raw(label.clone()), Span::styled("▏", dim)],
@@ -667,5 +677,38 @@ mod tests {
         view.query.clear();
         view.key(press(KeyCode::Right, KeyModifiers::CONTROL));
         assert!(view.rows().iter().any(|r| r.node == 4));
+    }
+
+    #[test]
+    fn ctrl_arrows_step_through_the_users_messages_without_branches() {
+        let mut s = session();
+        for (q, a) in [("one", "a1"), ("two", "a2"), ("three", "a3")] {
+            add(&mut s, Message::user(q));
+            add(&mut s, Message::assistant_text(a));
+        }
+        let mut view = View::new(&s);
+        let at = |v: &View| v.rows()[v.selected].node;
+        assert_eq!(at(&view), 5);
+        view.key(press(KeyCode::Left, KeyModifiers::CONTROL));
+        assert_eq!(at(&view), 4);
+        view.key(press(KeyCode::Left, KeyModifiers::ALT));
+        assert_eq!(at(&view), 2);
+        view.key(press(KeyCode::Char('b'), KeyModifiers::ALT));
+        assert_eq!(at(&view), 0);
+        view.key(press(KeyCode::Char('f'), KeyModifiers::ALT));
+        assert_eq!(at(&view), 2);
+        view.key(press(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(at(&view), 4);
+        view.key(press(KeyCode::Right, KeyModifiers::CONTROL));
+        assert_eq!(at(&view), 5);
+        // Nothing to fold in a single line of steps but its root.
+        view.selected = 1;
+        view.key(press(KeyCode::Left, KeyModifiers::CONTROL));
+        assert!(!view.rows().iter().any(|r| r.folded));
+        // Enter on one of them writes it again.
+        view.selected = view.rows().iter().position(|r| r.node == 2).unwrap();
+        let Outcome::Done(choice) = view.key(press(KeyCode::Enter, KeyModifiers::NONE)) else { panic!("should choose") };
+        assert_eq!(choice.draft.as_deref(), Some("two"));
+        assert_eq!(choice.go_to, Some(Some(1)));
     }
 }

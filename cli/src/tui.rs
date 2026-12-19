@@ -189,6 +189,12 @@ struct Picture {
 const PICTURE_COLUMNS: u16 = 60;
 const PICTURE_ROWS: u16 = 16;
 
+/// A picture no bigger than the screen can show: a photo is often thousands of pixels across, and was copied whole on
+/// every change of width.
+fn fit_picture(image: image::DynamicImage) -> image::DynamicImage {
+    if image.width() > 1600 || image.height() > 1600 { image.thumbnail(1600, 1600) } else { image }
+}
+
 /// A data URL's picture, decoded.
 fn picture_of(url: &str) -> Option<image::DynamicImage> {
     use base64::Engine;
@@ -490,6 +496,12 @@ struct State {
     items: Vec<Item>,
     /// How this terminal shows pictures: kitty, Sixel or iTerm2 graphics, or coloured half blocks.
     graphics: Option<ratatui_image::picker::Picker>,
+    /// Where pictures were drawn in the last frame, so turning colours into 256 leaves them alone.
+    picture_areas: Vec<Rect>,
+    /// The session on screen, so a title made on the side for another one is not shown.
+    session_id: String,
+    /// The terminal is lent to another program (`/login`): nothing is drawn or written until it comes back.
+    suspended: bool,
     input: Vec<char>,
     cursor: usize,
     history: Vec<String>,
@@ -587,6 +599,9 @@ impl State {
         State {
             items: Vec::new(),
             graphics: None,
+            picture_areas: Vec::new(),
+            session_id: String::new(),
+            suspended: false,
             input: Vec::new(),
             cursor: 0,
             history: Vec::new(),
@@ -750,8 +765,14 @@ impl Screen {
             .map(|t| t.lines().filter(|l| *l != "#V2" && !l.is_empty()).map(|l| l.replace("\\n", "\n").replace("\\\\", "\\")).collect())
             .unwrap_or_default();
         terminal::enable_raw_mode().map_err(|e| format!("terminal: {e}"))?;
+        SCREEN_UP.store(true, Ordering::Relaxed);
         // Before the screen's thread starts reading keys, which would swallow the terminal's answer.
         let typed: Vec<char> = crate::colours::detect().chars().collect();
+        // Ctrl-C while the terminal was asked: stop, with the terminal as it was.
+        if crate::colours::interrupted() {
+            let _ = terminal::disable_raw_mode();
+            std::process::exit(130);
+        }
         let mut out = std::io::stdout();
         execute!(out, EnterAlternateScreen, EnableMouseCapture, EnableBracketedPaste, EnableFocusChange).map_err(|e| format!("terminal: {e}"))?;
         // Also before the key thread, since the terminal answers on stdin; and on the alternate screen, so a terminal
@@ -770,6 +791,9 @@ impl Screen {
         let state = Arc::new(Mutex::new(State {
             items: Vec::new(),
             graphics,
+            picture_areas: Vec::new(),
+            session_id: String::new(),
+            suspended: false,
             cursor: typed.len(),
             input: typed,
             history,
@@ -875,6 +899,35 @@ impl Screen {
     /// The title bar is where a person looks to tell one window from another, and with several bla terminals
     /// open they are otherwise indistinguishable. Set again after /rename and /resume, because that is
     /// exactly when which conversation you are in has just changed.
+    /// For another thread: sets the session's name as [Screen::set_session] does.
+    /// Only while `session` is still the one on screen, and still unnamed by the user: a title that comes late for a
+    /// chat left behind is dropped.
+    pub fn namer(&self, session: String, wanted: Arc<std::sync::atomic::AtomicBool>) -> impl Fn(&str) + Send + 'static {
+        let state = self.state.clone();
+        move |name: &str| {
+            {
+                let mut s = state.lock().unwrap_or_else(|e| e.into_inner());
+                // Checked under the lock, which closing or lending the screen also takes: never drawn on a terminal
+                // given back or lent to /login.
+                if s.suspended || !wanted.load(std::sync::atomic::Ordering::Relaxed) || s.session_id != session || crate::session::has_custom_name(&session) {
+                    return;
+                }
+                s.info.name = crate::util::clip(name.trim(), 60).to_string();
+                s.dirty = true;
+                // Still under the lock: the screen can't close between the check and this.
+                let clean: String = name.trim().chars().filter(|c| !c.is_control()).take(60).collect();
+                let mut out = std::io::stdout();
+                let _ = write!(out, "\x1b]2;{clean} — bla\x07");
+                let _ = out.flush();
+            }
+        }
+    }
+
+    /// Which session is on screen now.
+    pub fn set_session_id(&self, id: &str) {
+        self.with(|s| s.session_id = id.to_string());
+    }
+
     pub fn set_session(&self, name: &str) {
         self.with(|s| s.info.name = crate::util::clip(name.trim(), 60).to_string());
         // OSC 2. Terminals that do not know it ignore it; the string is cleaned first so a conversation
@@ -1141,13 +1194,18 @@ impl Screen {
     /// Gives the terminal back for a moment, for something that talks to the user in the ordinary way (`/login`
     /// asks for a key with a hidden prompt). The screen comes back when the guard is dropped.
     pub fn suspend(&self) -> Suspend<'_> {
+        self.with(|s| s.suspended = true);
         restore();
         Suspend { screen: self, resumed: false }
     }
 
     /// Gives the terminal back.
     pub fn close(mut self) {
-        self.with(|s| s.stop = true);
+        // No session on screen any more: a title made on the side for one is not drawn after this.
+        self.with(|s| {
+            s.stop = true;
+            s.session_id.clear();
+        });
         if let Some(t) = self.thread.take() {
             let _ = t.join();
         }
@@ -1178,7 +1236,11 @@ impl Suspend<'_> {
             let _ = execute!(out, PushKeyboardEnhancementFlags(KeyboardEnhancementFlags::DISAMBIGUATE_ESCAPE_CODES));
         }
         // Painted whole again: the other program wrote over the screen.
-        self.screen.with(|s| s.dirty = true);
+        self.screen.with(|s| {
+            s.suspended = false;
+            s.repaint = true;
+            s.dirty = true;
+        });
     }
 }
 
@@ -1285,8 +1347,13 @@ impl Ui for Screen {
                 Some(item) => {
                     // A plan is always shown in full.
                     item.open = name == "update_plan";
-                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new() });
-                    item.picture = output.images.first().and_then(|url| picture_of(url)).map(|image| Picture { image, shown: None });
+                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new(), shown: None });
+                    // Only a terminal that can draw it decodes it, and only a copy the size of the screen is kept.
+                    item.picture = if s.graphics.is_some() {
+                        output.images.first().or(output.shown.as_ref()).and_then(|url| picture_of(url)).map(|image| Picture { image: fit_picture(image), shown: None })
+                    } else {
+                        None
+                    };
                     item.done = true;
                     item.took = item.started.elapsed();
                     item.cache = None;
@@ -1297,7 +1364,7 @@ impl Ui for Screen {
                 None => {
                     let mut item = Item::new(Kind::Tool, name);
                     s.verb = next_verb(&mut s.last_verb);
-                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new() });
+                    item.output = Some(ToolOutput { content: clean(&output.content), is_error: output.is_error, images: Vec::new(), shown: None });
                     s.push(item);
                 }
             }
@@ -2003,6 +2070,7 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
     }
     // Pictures, over the rows kept for them, when all of a picture is on screen: one cut off at the edge would be
     // drawn over the box or the status line.
+    let mut pictures = Vec::new();
     let mut start = 0;
     for item in &s.items {
         let n = item.cache.as_ref().map(|c| c.1.len()).unwrap_or(0);
@@ -2012,10 +2080,15 @@ fn draw(frame: &mut Frame, s: &mut State, tick: usize) {
             if at >= top && at + h <= top + height {
                 let area = Rect { x: transcript.x + 5, y: transcript.y + (at - top) as u16, width: shown.size().width, height: h as u16 };
                 frame.render_widget(ratatui_image::Image::new(shown), area);
+                // kitty keeps the picture's id in these cells' colour; half blocks are colours like any other.
+                if s.graphics.as_ref().is_some_and(|g| g.protocol_type() == ratatui_image::picker::ProtocolType::Kitty) {
+                    pictures.push(area);
+                }
             }
         }
         start += n;
     }
+    s.picture_areas = pictures;
     // The scroll bar, when there is more than fits.
     if total > height && height > 0 {
         let bar = Rect { x: transcript.width.saturating_sub(1), y: transcript.y, width: 1, height: transcript.height };
@@ -3764,13 +3837,14 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
             let animating = s.busy || s.voice.is_some() || s.items.iter().any(|i| !i.done);
             // The logo blinks even while nothing else on the screen changes.
             let blink = blinking(tick);
-            let drawing = full || s.dirty || blink != was_blinking || (animating && tick != last_tick);
+            let drawing = !s.suspended && (full || s.dirty || blink != was_blinking || (animating && tick != last_tick));
             // Every frame, not only the full repaints, goes out as one synchronized update: a terminal that shows the
             // screen while a frame is half written (Ghostty did, every few seconds, at the logo's blink) can't flicker.
             if drawing {
                 let _ = execute!(std::io::stdout(), ratatui::crossterm::terminal::BeginSynchronizedUpdate);
             }
-            if full {
+            // Not while /login has the terminal: switching screens and clearing would hide its prompt.
+            if full && !s.suspended {
                 s.repaint = false;
                 repainted = Instant::now();
                 // Not EnableFocusChange: Linux terminals (VTE, xterm) answer it with a FocusIn at once when the window has
@@ -3785,12 +3859,20 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                 was_blinking = blink;
                 let _ = terminal.draw(|f| {
                     draw(f, &mut s, tick);
-                    crate::colours::fit(f.buffer_mut());
+                    // A picture's cells carry the kitty protocol's image id in their colour: left as they are.
+                    let pictures = std::mem::take(&mut s.picture_areas);
+                    crate::colours::fit(f.buffer_mut(), &pictures);
                 });
             }
             if drawing {
                 let _ = execute!(std::io::stdout(), ratatui::crossterm::terminal::EndSynchronizedUpdate);
             }
+        }
+        // A closed Terminal tab revokes the terminal rather than closing it: reads then end at once with nothing,
+        // which crossterm takes for input that is ready, forever, and never for the error below. bla spun at full
+        // speed with voice mode's microphone open. The terminal itself says whether it is still one.
+        if !terminal_there() {
+            terminal_gone();
         }
         match event::poll(Duration::from_millis(30)) {
             Ok(true) => {}
@@ -3822,6 +3904,9 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
                 Ok(Event::FocusGained) if repainted.elapsed() > Duration::from_secs(1) => s.repaint = true,
                 _ => {}
             }
+            if !terminal_there() {
+                terminal_gone();
+            }
             if !event::poll(Duration::ZERO).unwrap_or(false) {
                 break;
             }
@@ -3829,6 +3914,23 @@ fn run(state: Arc<Mutex<State>>, lines: Sender<Option<String>>, cancel: Arc<Atom
         s.dirty = true;
     }
     restore();
+}
+
+/// Set while the full screen is up: only then does a terminal that stopped being one mean the user's window is gone
+/// (`bla "question" < file` never had one).
+static SCREEN_UP: AtomicBool = AtomicBool::new(false);
+
+/// The screen opens only on a terminal keyboard (stdin); its output may go to a file (`bla > log.txt`), so the keyboard
+/// is what tells a revoked terminal.
+fn terminal_there() -> bool {
+    use std::io::IsTerminal;
+    std::io::stdin().is_terminal()
+}
+
+/// Whether the screen's terminal is gone: a hang-up then always ends bla, even in the middle of an answer, where a
+/// signal otherwise only stops that answer.
+pub fn lost_terminal() -> bool {
+    SCREEN_UP.load(Ordering::Relaxed) && !terminal_there()
 }
 
 /// The terminal went away under us: end bla (and voice mode with it) the way a hang-up would. There is nobody left
@@ -3908,6 +4010,20 @@ mod tests {
         }
         assert_eq!(fg("code"), Some(ACCENT));
         assert!(in_colour(md(), None).iter().flat_map(|r| &r.line.spans).any(|s| s.style.fg.is_none()), "an unknown background changes nothing");
+    }
+
+    #[test]
+    fn a_big_picture_is_kept_at_screen_size() {
+        let big = fit_picture(image::DynamicImage::new_rgb8(4000, 2000));
+        assert_eq!((big.width(), big.height()), (1600, 800));
+        let small = fit_picture(image::DynamicImage::new_rgb8(300, 200));
+        assert_eq!((small.width(), small.height()), (300, 200));
+    }
+
+    #[test]
+    fn output_to_a_file_is_not_a_lost_terminal() {
+        // Tests run with their output captured, as `bla "question" > file` does: with no screen up, nothing is lost.
+        assert!(!lost_terminal());
     }
 
     #[test]

@@ -20,7 +20,7 @@ Homebrew, Cargo and Mac app builds use their own installation method for updates
 
 ## Pictures in the terminal
 
-A picture the model reads is drawn under its `read` call: with the kitty, Sixel or iTerm2 graphics protocol where
+A picture the model reads is drawn under its `read` call, and one it makes under its `generate_image` call: with the kitty, Sixel or iTerm2 graphics protocol where
 the terminal has one, and in coloured half blocks elsewhere (up to 60 columns by 16 rows). bla asks the terminal
 which it supports when it starts. `BLA_NO_PICTURES=1` leaves pictures out of the screen; the model still sees them.
 
@@ -174,6 +174,7 @@ the settings below that are lists rather than choices, are edited by hand.
 | `teamBudget` | the most requests one team may spend, its sub-teams included (`0`, no limit: it runs until its work is done or you stop it in `/jobs`). A recipe's own `budget` counts too, and the smaller applies. Read when a team starts |
 | `teamVoters` | how many reviewers must accept a team's unit that no program can check, a vote (2; at least 1). They run on the unit's models, as its worker does, one model again when its list is shorter. A recipe's `voters` or a unit's `vote:N` may ask for more, never fewer, so a package cannot lower it. Read when a team starts |
 | `teamModels` | the models a team's agents run on, in order of preference, where its recipe names none and the main agent passed none to `team_start` (`[]`, any model the endpoint serves, starting on the conversation's). An agent starts on the first and moves down the list on a rate limit or an error, never outside it. The recipe's lists come first, then `team_start`'s, then this. `/config` offers none or this chat's model alone; write a longer list here. Evals set it to pin a run's models. See [which models a team uses](plugins.md#which-models-a-team-uses) |
+| `titleModel` | the model that names a new chat from its first message, on the side, so the title is on the input box while a long first answer is still being made (`""`: `alias-fast` on Blablador, the chat's own model elsewhere) |
 | `previewLines` | how many lines of something long are shown before the rest is folded away — a tool's output, an agent's answer, a message from another session (3). Raise it when you would rather see more without clicking |
 | `compactAt` | **superseded** by `autoCompactWindow`. It counted bytes and ignored the model, so the same number meant "never compact" on a small model and "compact constantly" on a large one. Still read, and converted as the bytes it was |
 | `permissions` | above |

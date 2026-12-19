@@ -100,6 +100,10 @@ pub struct Settings {
     /// answer, a message from another session. Three keeps a conversation readable; raise it when you would
     /// rather see more without clicking. `previewLines` in settings.json.
     pub preview_lines: usize,
+    /// The model that names a new chat from its first message, at once and on the side, so the title is there
+    /// while a long first answer is still being made. Empty: Blablador's `alias-fast`, or the chat's own model on
+    /// another endpoint. `titleModel` in settings.json.
+    pub title_model: String,
     /// What to do when a model switch leaves the conversation too big for the new model's window:
     /// `trunc` drops the oldest messages, `compact` summarises them into one. Both say what they did. A Blablador alias can
     /// move to a model with a much smaller window, so this can happen without switching models at all.
@@ -138,6 +142,7 @@ impl Default for Settings {
             per_model: 0,
             team_budget: 0,
             preview_lines: 3,
+            title_model: String::new(),
             provider: "openai".into(),
             effort: None,
             max_steps: 600,

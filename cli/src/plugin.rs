@@ -27,15 +27,18 @@ pub struct ToolOutput {
     pub is_error: bool,
     /// Pictures for the model to see, as data URLs (reading an image file).
     pub images: Vec<String>,
+    /// A picture for the screen only, drawn under the call (one the tool made, such as generate_image's): the
+    /// model is not sent it.
+    pub shown: Option<String>,
 }
 
 impl ToolOutput {
     pub fn ok(content: impl Into<String>) -> ToolOutput {
-        ToolOutput { content: content.into(), is_error: false, images: Vec::new() }
+        ToolOutput { content: content.into(), is_error: false, images: Vec::new(), shown: None }
     }
 
     pub fn err(content: impl Into<String>) -> ToolOutput {
-        ToolOutput { content: content.into(), is_error: true, images: Vec::new() }
+        ToolOutput { content: content.into(), is_error: true, images: Vec::new(), shown: None }
     }
 }
 

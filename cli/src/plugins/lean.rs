@@ -542,7 +542,7 @@ fn report(r: &LeanResult) -> ToolOutput {
         (true, n) => format!("ok, {n} sorries"),
     };
     let (text, _) = util::truncate_tail(&r.messages, 300, 30_000);
-    ToolOutput { content: format!("{head}\n{text}").trim().to_string(), is_error: !r.ok, images: Vec::new() }
+    ToolOutput { content: format!("{head}\n{text}").trim().to_string(), is_error: !r.ok, images: Vec::new(), shown: None }
 }
 
 fn s<'a>(args: &'a Value, key: &str) -> &'a str {
@@ -826,7 +826,7 @@ impl Tool for Verify {
             Ok(r) => r,
             Err(e) => return ToolOutput::err(e),
         };
-        ToolOutput { content: verdict(&r, theorem), is_error: !r.ok, images: Vec::new() }
+        ToolOutput { content: verdict(&r, theorem), is_error: !r.ok, images: Vec::new(), shown: None }
     }
 }
 

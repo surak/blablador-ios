@@ -87,6 +87,11 @@ fn custom_name(id: &str) -> Option<String> {
     (!name.trim().is_empty() && !name.contains(char::is_control)).then_some(name)
 }
 
+/// Whether this session has a name of its own: the user's (`/rename`) or the title model's.
+pub fn has_custom_name(id: &str) -> bool {
+    custom_name(id).is_some()
+}
+
 fn validate_name(name: &str) -> Result<(), String> {
     if name.trim().is_empty() || name.contains(char::is_control) || name.trim().chars().count() > 120 {
         return Err("Choose a single-line name of 1–120 characters.".into());
@@ -128,7 +133,7 @@ pub fn delete(id: &str) -> Result<(), String> {
     }
 }
 
-fn first_line(text: &str) -> Option<String> {
+pub fn first_line(text: &str) -> Option<String> {
     let line = text.trim().lines().next()?;
     Some(line.chars().filter(|c| !c.is_control()).take(70).collect())
 }

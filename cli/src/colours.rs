@@ -38,6 +38,13 @@ pub fn strong_text(text: &str) -> String {
 }
 
 /// Asks the terminal for its background, once. Returns what the user typed meanwhile, so it isn't lost.
+static INTERRUPTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Ctrl-C was pressed while [detect] waited for the terminal, in raw mode that the caller had turned on.
+pub fn interrupted() -> bool {
+    INTERRUPTED.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 pub fn detect() -> String {
     if LIGHT.get().is_some() {
         return String::new();
@@ -91,12 +98,15 @@ fn ask() -> Vec<u8> {
             }
         }
     }
+    // Raw mode turned Ctrl-C into a plain byte; it still means stop.
     if !was_raw {
         let _ = terminal::disable_raw_mode();
-        // Raw mode turned Ctrl-C into a plain byte; it still means stop.
         if got.contains(&3) {
             let _ = rustix::process::kill_process(rustix::process::getpid(), rustix::process::Signal::INT);
         }
+    } else if got.contains(&3) {
+        // In a chat, whose screen has raw mode on already: the screen stops, putting the terminal back first.
+        INTERRUPTED.store(true, std::sync::atomic::Ordering::Relaxed);
     }
     got
 }
@@ -189,14 +199,21 @@ fn truecolour() -> bool {
 }
 
 /// Turns a finished frame's 24-bit colours into ones this terminal knows.
-pub fn fit(buffer: &mut Buffer) {
+/// `pictures` are left alone: the kitty protocol keeps a picture's id in its cells' colour.
+pub fn fit(buffer: &mut Buffer, pictures: &[ratatui::layout::Rect]) {
     if !truecolour() {
-        to_256(buffer);
+        to_256(buffer, pictures);
     }
 }
 
-fn to_256(buffer: &mut Buffer) {
-    for cell in &mut buffer.content {
+fn to_256(buffer: &mut Buffer, pictures: &[ratatui::layout::Rect]) {
+    let area = buffer.area;
+    for (i, cell) in buffer.content.iter_mut().enumerate() {
+        let width = area.width.max(1) as usize;
+        let at = ratatui::layout::Position { x: area.x + (i % width) as u16, y: area.y + (i / width) as u16 };
+        if pictures.iter().any(|r| r.contains(at)) {
+            continue;
+        }
         cell.fg = nearest(cell.fg);
         cell.bg = nearest(cell.bg);
     }
@@ -256,7 +273,32 @@ mod tests {
         let mut b = Buffer::empty(ratatui::layout::Rect::new(0, 0, 2, 1));
         b.content[0].fg = Color::Rgb(1, 2, 3);
         b.content[1].bg = Color::Rgb(0xf2, 0xb1, 0x34);
-        to_256(&mut b);
+        to_256(&mut b, &[]);
         assert!(b.content.iter().all(|c| !matches!(c.fg, Color::Rgb(..)) && !matches!(c.bg, Color::Rgb(..))));
+    }
+
+    #[test]
+    fn a_pictures_cells_keep_their_colour() {
+        // kitty's placeholders carry the picture's id in the foreground colour: turned into 256, the id is lost.
+        let mut b = Buffer::empty(ratatui::layout::Rect::new(0, 0, 4, 2));
+        for cell in &mut b.content {
+            cell.fg = Color::Rgb(1, 2, 3);
+        }
+        to_256(&mut b, &[ratatui::layout::Rect::new(2, 1, 2, 1)]);
+        assert_eq!(b.content[6].fg, Color::Rgb(1, 2, 3));
+        assert_eq!(b.content[7].fg, Color::Rgb(1, 2, 3));
+        assert!(!matches!(b.content[0].fg, Color::Rgb(..)));
+        assert!(!matches!(b.content[5].fg, Color::Rgb(..)));
+        // Half blocks are drawn as colours, so with no kitty picture listed they are turned into 256 like the rest.
+        let mut b = Buffer::empty(ratatui::layout::Rect::new(0, 0, 2, 1));
+        b.content[0].bg = Color::Rgb(0xf2, 0xb1, 0x34);
+        to_256(&mut b, &[]);
+        assert_eq!(b.content[0].bg, Color::Indexed(215));
+        // A screen of more than 65,536 cells: positions past that still match.
+        let mut b = Buffer::empty(ratatui::layout::Rect::new(0, 0, 480, 180));
+        let last = b.content.len() - 1;
+        b.content[last].fg = Color::Rgb(1, 2, 3);
+        to_256(&mut b, &[ratatui::layout::Rect::new(479, 179, 1, 1)]);
+        assert_eq!(b.content[last].fg, Color::Rgb(1, 2, 3));
     }
 }

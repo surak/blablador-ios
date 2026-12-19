@@ -367,6 +367,7 @@ fn elsewhere_sections(agent: &Agent, settings: &Settings) -> Sections {
         ("Model".into(), vec![
             Row::Pair("Model", format!("{} · /model changes it", agent.model)),
             Row::Pair("Endpoint", format!("{} · {}", settings.endpoint, settings.provider)),
+            Row::Pair("Titles", format!("{} · titleModel", if settings.title_model.trim().is_empty() { blablador_models::helper_model(&settings.endpoint, &agent.model).to_string() } else { settings.title_model.trim().to_string() })),
         ]),
         ("Rules".into(), rule_rows(settings)),
         ("Plugins and hooks".into(), plugin_rows(settings)),
