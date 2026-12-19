@@ -112,8 +112,10 @@ final class SamplingTests: XCTestCase {
     override func tearDown() { MockServer.stop() }
 
     func testRecommendedSamplingPerFamily() async throws {
-        XCTAssertEqual(BlabladorAPI.sampling(for: "Qwen3-Coder-30B")?.topP, 0.8)
-        XCTAssertEqual(BlabladorAPI.sampling(for: "Qwen3-235B")?.temperature, 0.6)
+        XCTAssertEqual(BlabladorAPI.sampling(for: "Qwen3-Coder-30B"), .init(temperature: 0.7, topP: 0.8, topK: 20))
+        XCTAssertEqual(BlabladorAPI.sampling(for: "Qwen3-235B-Thinking"), .init(temperature: 0.6, topP: 0.95, topK: 20))
+        XCTAssertEqual(BlabladorAPI.sampling(for: "Kimi-K2"), .init(temperature: 0.6))
+        XCTAssertEqual(BlabladorAPI.sampling(for: "MiniMax-M2")?.topK, 40)
         XCTAssertEqual(BlabladorAPI.sampling(for: "openai/gpt-oss-120b")?.temperature, 1.0)
         XCTAssertNil(BlabladorAPI.sampling(for: "some-other-model"))
         MockServer.start { _, _ in .init(headers: ["Content-Type": "text/event-stream"], body: Data("data: [DONE]\n\n".utf8)) }
