@@ -360,7 +360,7 @@ impl Agent {
                     tools: if last_step { &[] } else { &schemas },
                     effort: self.effort.as_deref(),
                 };
-                prompt_bytes = request.bytes();
+                prompt_bytes = request.bytes(self.provider.takes_reasoning(&self.model));
                 let sent = std::time::Instant::now();
                 let mut first: Option<std::time::Instant> = None;
                 let mut chars = 0usize;

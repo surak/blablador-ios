@@ -56,10 +56,18 @@ impl Message {
         Message { role: "tool".into(), content: content.into(), tool_call_id: Some(id.into()), ..Default::default() }
     }
 
-    /// Size in characters, for deciding when to compact.
+    /// Size in characters, for deciding when to compact. Counts an assistant message's reasoning, which goes back
+    /// with it (#249); see [Message::sent_size] for a server that refused it.
     pub fn size(&self) -> usize {
+        self.sent_size(true)
+    }
+
+    /// Size in characters of what is sent: the reasoning of an assistant message only when `reasoning` says the
+    /// server takes it back.
+    pub fn sent_size(&self, reasoning: bool) -> usize {
         // A picture costs the model about a thousand or two tokens, whatever its size in bytes.
-        self.content.len() + self.tool_calls.iter().map(|c| c.name.len() + c.arguments.len()).sum::<usize>() + self.images.len() * IMAGE_SIZE
+        let thought = if reasoning && self.role == "assistant" { self.reasoning.len() } else { 0 };
+        self.content.len() + thought + self.tool_calls.iter().map(|c| c.name.len() + c.arguments.len()).sum::<usize>() + self.images.len() * IMAGE_SIZE
     }
 }
 
@@ -76,9 +84,10 @@ pub struct Request<'a> {
 impl Request<'_> {
     /// Everything this request carries, in bytes: what the endpoint is about to tokenise. Paired with the
     /// `prompt_tokens` it reports back, this is what teaches [`crate::tokens`] the model's ratio.
-    pub fn bytes(&self) -> u64 {
+    /// `reasoning`: whether the provider sends assistant reasoning back for this model ([Provider::takes_reasoning]).
+    pub fn bytes(&self, reasoning: bool) -> u64 {
         self.system.len() as u64
-            + self.messages.iter().map(|m| m.size() as u64).sum::<u64>()
+            + self.messages.iter().map(|m| m.sent_size(reasoning) as u64).sum::<u64>()
             + self.tools.iter().map(|t| t.to_string().len() as u64).sum::<u64>()
     }
 }
@@ -116,6 +125,11 @@ pub trait Provider: Send + Sync {
 
     /// The model behind this name, when the provider's list says it is another (an alias), so the model can be told
     /// what it really is.
+    /// Whether an assistant message's reasoning is sent back to this model: not once its server refused it.
+    fn takes_reasoning(&self, _model: &str) -> bool {
+        true
+    }
+
     fn model_root(&self, _model: &str) -> Option<String> {
         None
     }

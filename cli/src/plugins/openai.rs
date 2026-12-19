@@ -322,6 +322,10 @@ impl Provider for OpenAi {
         "openai"
     }
 
+    fn takes_reasoning(&self, model: &str) -> bool {
+        !self.no_reasoning.lock().unwrap().contains(model)
+    }
+
     fn stream(&self, request: &Request, on: &mut dyn FnMut(Delta), cancel: &AtomicBool) -> Result<Reply, String> {
         let pictures = request.messages.iter().any(|m| !m.images.is_empty());
         let see = !self.blind.lock().unwrap().contains(request.model);
@@ -787,5 +791,9 @@ mod tests {
         assert!(provider.stream(&request, &mut |_| {}, &AtomicBool::new(false)).is_ok());
         assert_eq!(bodies.lock().unwrap().len(), 3);
         assert!(!bodies.lock().unwrap()[2].contains("plan: read a then b"));
+        // And what is no longer sent is no longer counted (#249).
+        assert!(!provider.takes_reasoning("m") && provider.takes_reasoning("other"));
+        let thought = "plan: read a then b".len() as u64;
+        assert_eq!(request.bytes(true), request.bytes(false) + thought);
     }
 }

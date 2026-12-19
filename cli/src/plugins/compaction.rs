@@ -47,7 +47,8 @@ impl Compaction {
     /// what has been added since, at the ratio measured for this model. Counting bytes instead — which is
     /// what this did before — made the trigger depend on the language the user writes in.
     fn tokens_and_limit(&self, ctx: &Ctx, messages: &[Message]) -> (u64, u64) {
-        let used = used_tokens(ctx.session.measured, ctx.session.measured_at, crate::tokens::ratio(ctx.model), messages, 0);
+        let reasoning = ctx.provider.takes_reasoning(ctx.model);
+        let used = used_tokens(ctx.session.measured, ctx.session.measured_at, crate::tokens::ratio(ctx.model), messages, 0, reasoning);
         let window = crate::context::resolve(ctx.model, ctx.provider.context_length(ctx.model));
         (used, self.settings.compact_limit(window))
     }
@@ -55,24 +56,26 @@ impl Compaction {
 
 /// How many tokens `messages` are worth: the endpoint's figure for the first `at` messages when there is one,
 /// plus an estimate for the rest. `shrunk` is how many bytes were since removed from those measured
-/// messages (by pruning), which the endpoint's figure still counts.
-fn used_tokens(measured: Option<u64>, at: usize, ratio: f64, messages: &[Message], shrunk: u64) -> u64 {
+/// messages (by pruning), which the endpoint's figure still counts. `reasoning`: whether assistant reasoning is
+/// sent, and so counts.
+fn used_tokens(measured: Option<u64>, at: usize, ratio: f64, messages: &[Message], shrunk: u64, reasoning: bool) -> u64 {
+    let size = |m: &Message| m.sent_size(reasoning) as u64;
     match measured {
         // The anchor covered the system prompt and tools as well, so only the tail is guessed at.
-        Some(measured) if messages.len() >= at => (measured + crate::tokens::estimate_at(ratio, messages.iter().skip(at).map(|m| m.size() as u64).sum()))
+        Some(measured) if messages.len() >= at => (measured + crate::tokens::estimate_at(ratio, messages.iter().skip(at).map(size).sum()))
             .saturating_sub(crate::tokens::estimate_at(ratio, shrunk)),
-        _ => crate::tokens::estimate_at(ratio, messages.iter().map(|m| m.size() as u64).sum()),
+        _ => crate::tokens::estimate_at(ratio, messages.iter().map(size).sum()),
     }
 }
 
 /// Prunes old tool outputs and says how many went and what the conversation is worth afterwards. The pruned
 /// messages usually sit inside the measured prefix, so the bytes removed there are taken off the anchor.
-fn prune_and_measure(messages: &mut [Message], protect: usize, measured: Option<u64>, at: usize, ratio: f64) -> (usize, u64) {
+fn prune_and_measure(messages: &mut [Message], protect: usize, measured: Option<u64>, at: usize, ratio: f64, reasoning: bool) -> (usize, u64) {
     let prefix = |m: &[Message]| m.iter().take(at).map(|m| m.size() as u64).sum::<u64>();
     let before = prefix(messages);
     let pruned = prune_tool_outputs(messages, protect);
     let shrunk = before.saturating_sub(prefix(messages));
-    (pruned, used_tokens(measured, at, ratio, messages, shrunk))
+    (pruned, used_tokens(measured, at, ratio, messages, shrunk, reasoning))
 }
 
 /// Drops the oldest messages until what is left fits `limit` tokens, and says how many went.
@@ -322,7 +325,7 @@ impl Plugin for Compaction {
         // Old tool outputs go first. When that alone brings the conversation under the limit, nothing is
         // summarised, so nothing the user said is paraphrased away.
         let (count, pruned) =
-            prune_and_measure(messages, PRUNE_PROTECT, ctx.session.measured, ctx.session.measured_at, crate::tokens::ratio(ctx.model));
+            prune_and_measure(messages, PRUNE_PROTECT, ctx.session.measured, ctx.session.measured_at, crate::tokens::ratio(ctx.model), ctx.provider.takes_reasoning(ctx.model));
         if count > 0 {
             if pruned <= limit {
                 crate::events::emit(
@@ -491,10 +494,26 @@ mod tests {
         ];
         // Everything was measured: about 31,000 tokens at four bytes a token.
         let measured = Some(31_300);
-        let before = used_tokens(measured, 4, 4.0, &messages, 0);
-        let (count, after) = prune_and_measure(&mut messages, PRUNE_PROTECT, measured, 4, 4.0);
+        let before = used_tokens(measured, 4, 4.0, &messages, 0, true);
+        let (count, after) = prune_and_measure(&mut messages, PRUNE_PROTECT, measured, 4, 4.0, true);
         assert_eq!(count, 1);
         assert!(after + 19_000 < before, "pruning 80,000 bytes must show: {before} -> {after}");
+    }
+
+    /// Reasoning sent back with an assistant message counts toward compaction, unless the server refused it (#249).
+    #[test]
+    fn sent_reasoning_counts_toward_compaction() {
+        let mut thought = Message::assistant_text("ok");
+        thought.reasoning = "r".repeat(40_000);
+        let messages = vec![Message::user("go"), thought];
+        let with = used_tokens(None, 0, 4.0, &messages, 0, true);
+        let without = used_tokens(None, 0, 4.0, &messages, 0, false);
+        assert!(with >= without + 9_000, "{with} vs {without}");
+        assert_eq!(messages[1].size(), 40_002);
+        // A user message's reasoning field (never sent) does not count.
+        let mut odd = Message::user("x");
+        odd.reasoning = "y".repeat(100);
+        assert_eq!(odd.size(), 1);
     }
 
     /// Stored arguments are raw model output and may be fenced; the fallback still finds paths and commands.
