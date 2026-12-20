@@ -28,7 +28,7 @@ Swift offers only supported levels. For example, some models toggle between Off 
 Medium when available. The API retries alternative request fields on 400 or 422, remembers a working form and
 can fall back to omitting effort. Compare
 [Android](../../android/app/src/main/java/de/fz_juelich/blablador/data/ReasoningEffort.kt),
-[desktop](../../desktop/src/effort.rs) and the [CLI provider](../../cli/src/plugins/openai.rs) when changing
+[desktop](../../desktop/src/effort.rs) and the [shared provider](../../shared/engine/src/openai.rs) when changing
 model support.
 
 ## Native Mac agent
@@ -50,11 +50,12 @@ sets `Conversation.workspace`. The Mac app builds its own context and executes i
    [AgentChanges](../../Blablador/Blablador/AgentChanges.swift) present approvals, output, diffs and undo
    where available.
 
-The Rust desktop can run commands in a chosen folder using its [own tool loop](../../desktop/src/chat.rs) and
-[shared shell classification](../../shared/src/shell.rs). It does not run the Swift file tools. The two toolbar
-buttons are not equivalent: the desktop's sets `workspace` and `commands` together and clears both, since
-`chat.rs` requires both before it offers command tools, while the Mac's sets the folder alone and leaves every
-call to `ToolPermissions`.
+The Rust desktop runs bla's [agent engine](../../shared/engine/src/turn.rs) (see [agent.rs](../../desktop/src/agent.rs)):
+in a chosen folder it offers bla's read, write, edit, glob and grep and a `bash` that keeps the old `run_command`
+rules, with the [shared shell classification](../../shared/src/shell.rs). The file tools reach only the workspace,
+symlinks followed. It does not run the Swift file tools. The two toolbar buttons are not equivalent: the desktop's
+sets `workspace` and `commands` together and clears both, since `chat.rs` requires both before it offers the
+workspace tools, while the Mac's sets the folder alone and leaves every call to `ToolPermissions`.
 
 ## Which bla runs?
 
@@ -158,11 +159,13 @@ session resumption separately from audit resumption.
 
 ## Inside a terminal turn
 
-[Agent::turn](../../cli/src/agent.rs) calls the provider, processes tools and repeats within a step budget.
+[Agent::turn](../../cli/src/agent.rs) prepares the turn and hands it to the shared
+[turn::run](../../shared/engine/src/turn.rs), which calls the provider, processes tools and repeats within a step
+budget. The desktop app runs the same loop. Change it there, never in one client.
 Three behaviors there are easy to break and worth preserving: a used-up step budget makes **one last request
 with no tools**, so a turn ends with where things stand instead of mid-air; the same tool call with the same
 arguments a third time in one message comes back with a note instead of running again; and
-[compaction](../../cli/src/plugins/compaction.rs) keeps the user's limits and corrections and the still-open
+[compaction](../../shared/engine/src/compaction.rs) keeps the user's limits and corrections and the still-open
 request word for word, and tells the next turn not to redo finished work.
 The [host](../../cli/src/plugin.rs) assembles prompts and tools, applies permission and hook decisions, and
 dispatches plugins. The CLI has its own [settings and project trust](../../cli/docs/configuration.md#settings-and-trust),

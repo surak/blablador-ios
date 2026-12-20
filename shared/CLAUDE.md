@@ -8,6 +8,9 @@
   Kotlin. Specialized job models must stay out of the chat picker. Check [audit::ROSTER](src/audit.rs) when
   the served catalog changes. Keep family identities consistent across routes. See
   [model and command rules](../.claude/rules/cross-platform.md).
+- [engine/](engine/src/lib.rs) is `blablador-engine`, bla's agent engine shared with desktop: the turn loop, core
+  file tools, compaction and the OpenAI-compatible wire. Keep it free of terminal and window code; hosts plug in
+  through `Events`, `Harness` and `Transport`. Run `cargo test` in `engine/`, `cli/` and `desktop/` after a change.
 - [voice.rs](src/voice.rs) holds the spoken-conversation rules of bla and desktop; their tests live here. See the
   [voice rules](../.claude/rules/cross-platform.md#voice-and-timing).
 - [handoff.rs](src/handoff.rs) defines token request and response data. CLI and desktop use different HTTP

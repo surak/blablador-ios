@@ -5,8 +5,10 @@ This is the egui client, including the Rust GUI available on macOS. For the Swif
 [Linux dependencies](README.md#building) before diagnosing missing native libraries.
 
 - [app.rs](src/app.rs) owns window state. [chat.rs](src/chat.rs) runs turns on Tokio and returns events to the
-  window. Keep chat IDs on asynchronous updates. Use `model::saved` when persisting chats so disappearing
-  conversations stay out of history.
+  window. The model and tool rounds are bla's [shared engine](../shared/engine/src/turn.rs); [agent.rs](src/agent.rs)
+  gives it the app's transport, tools and permission rules. Fix the loop there, never with a copy here. The file
+  tools must not leave the workspace, and a permission rule may only get stricter. Keep chat IDs on asynchronous
+  updates. Use `model::saved` when persisting chats so disappearing conversations stay out of history.
 - Keep suggestions and parsing in [commands.rs](src/commands.rs) consistent with `App::run_command` and
   toolbar actions. `/default`, `/careful` and `/yolo` select `Settings.ask_mode`. Check the
   [shared shell rules](../shared/src/shell.rs) before changing command approval.

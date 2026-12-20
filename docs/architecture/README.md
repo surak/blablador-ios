@@ -19,10 +19,11 @@ flowchart LR
     mac -. "proof, audit,<br/>Telegram setup" .-> bla["bla<br/>Rust agent"]
     terminal["Terminal"] --> bla
     desk["Rust desktop"] -. "proof, audit,<br/>Telegram setup" .-> bla
-    bla --> api
     bla -. "Mac storage, built-in bla only" .-> mem["Blablador<br/>--memory or --chats"]
     desk --> rust["egui<br/>chat::run"]
-    rust --> api
+    rust --> engine["shared agent engine<br/>turn::run"]
+    bla --> engine
+    engine --> api
     android["Android"] --> compose["Compose<br/>ChatViewModel"]
     compose --> api
     xbox["Xbox"] --> tv["UWP and egui<br/>Chat::send"]
@@ -47,8 +48,8 @@ notice saying why.
 | --- | --- | --- |
 | Native Mac, iPhone, iPad | [Launcher and ChatWindow](../../Blablador/Blablador/BlabladorApp.swift), [ChatStore](../../Blablador/Blablador/ChatStore.swift) | `respond` builds context, `runTurn` consumes [BlabladorAPI.streamChat](../../Blablador/Blablador/BlabladorAPI.swift). [MessageView](../../Blablador/Blablador/MessageView.swift) draws the reply. |
 | Android | [MainActivity](../../android/app/src/main/java/de/fz_juelich/blablador/MainActivity.kt), [ChatViewModel](../../android/app/src/main/java/de/fz_juelich/blablador/ChatViewModel.kt) | Kotlin `runTurn` collects [BlabladorApi.streamChat](../../android/app/src/main/java/de/fz_juelich/blablador/data/BlabladorApi.kt) events. [ChatScreen](../../android/app/src/main/java/de/fz_juelich/blablador/ui/ChatScreen.kt) renders state. |
-| Windows, Linux, Raspberry Pi, Rust GUI on Mac | [eframe host](../../desktop/src/main.rs), [App](../../desktop/src/app.rs) | [chat::run](../../desktop/src/chat.rs) calls [Api::stream_chat](../../desktop/src/api.rs) on Tokio. Events carry replies and approval requests back to egui. |
-| `bla` in Terminal, scripts and child processes | [main.rs](../../cli/src/main.rs), [Session](../../cli/src/session.rs), [TUI](../../cli/src/tui.rs) | [Agent::turn](../../cli/src/agent.rs) uses a [plugin host](../../cli/src/plugin.rs) and [OpenAI-compatible provider](../../cli/src/plugins/openai.rs). |
+| Windows, Linux, Raspberry Pi, Rust GUI on Mac | [eframe host](../../desktop/src/main.rs), [App](../../desktop/src/app.rs) | [chat::run](../../desktop/src/chat.rs) runs the shared [turn::run](../../shared/engine/src/turn.rs) on a blocking Tokio thread. [agent.rs](../../desktop/src/agent.rs) supplies the tools, permission questions and the [Api](../../desktop/src/api.rs) transport. Events carry replies and approval requests back to egui. |
+| `bla` in Terminal, scripts and child processes | [main.rs](../../cli/src/main.rs), [Session](../../cli/src/session.rs), [TUI](../../cli/src/tui.rs) | [Agent::turn](../../cli/src/agent.rs) runs the shared [turn::run](../../shared/engine/src/turn.rs) with a [plugin host](../../cli/src/plugin.rs) and the shared [OpenAI-compatible provider](../../shared/engine/src/openai.rs) over bla's own [transport](../../cli/src/plugins/openai.rs). |
 | Xbox | [CoreWindow and Direct3D 11](../../xbox/src/main.rs), [Chat](../../xbox/src/chat.rs) | One in-memory conversation. A worker thread posts history via `ureq` and returns a complete answer through a channel. |
 
 ## What is actually shared?
@@ -63,6 +64,9 @@ flowchart LR
     cli["cli/"] -->|"include_str!"| skills
     cli --> models["shared/src<br/>blablador-models"]
     desktop["desktop/"] --> models
+    cli --> engine["shared/engine<br/>blablador-engine"]
+    desktop --> engine
+    engine --> models
     xbox["xbox/"] -->|"two constants"| models
     android -->|"assets"| web["shared/web<br/>preview page and libraries"]
     swift2["Apple app resources"] --> web
@@ -79,6 +83,13 @@ flowchart LR
   [the voice rules](../../shared/src/voice.rs) both Rust clients use in a spoken conversation: echo, barge-in,
   stop, language and the model's `end_voice` tool.
   Each client uses a subset.
+- bla and the desktop app share one agent engine, [blablador-engine](../../shared/engine/src/lib.rs): the
+  [turn loop](../../shared/engine/src/turn.rs), the message types and `Provider` seam, forgiving tool-call parsing,
+  read, write, edit, glob and grep, context windows, [compaction](../../shared/engine/src/compaction.rs) and the
+  [OpenAI-compatible wire](../../shared/engine/src/openai.rs) with its retries. It knows no terminal or window: what
+  the user sees goes through its `Events` trait, and each host supplies its tools, permission rules and HTTP
+  `Transport` through `Harness`. bla keeps its plugins, approvals, jobs and `bash`; the desktop app keeps its own
+  tools, approval dialogs and per-chat state. Xbox does not use it.
 - Swift and Kotlin implement model selection and tool handling independently. Changing a Rust alias cannot
   update either client. See [shared definitions](../../shared/CLAUDE.md) for paired changes. The address rule in
   `outside.rs` has Swift and Kotlin copies, `KnownAddresses` in

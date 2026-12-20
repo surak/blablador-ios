@@ -6,7 +6,7 @@
 
 | Option | Effect |
 |---|---|
-| `-m, --model ID` | model (default `deepseek-v4.1-flash-at-hzdr`; `/model` in a chat opens a picker of the provider's models (`/model WORDS` narrows it); picking one switches, saves a new default and says its context size, worked out as Hermes does: `src/context.rs`) |
+| `-m, --model ID` | model (default `deepseek-v4.1-flash-at-hzdr`; `/model` in a chat opens a picker of the provider's models (`/model WORDS` narrows it); picking one switches, saves a new default and says its context size, worked out as Hermes does: `shared/engine/src/context.rs`) |
 | `-e, --effort LEVEL` | thinking: off, low, medium, high, max |
 | `-s, --system TEXT` | extra instructions |
 | `-t, --thinking` | show the thinking in one-shot mode (a chat always shows it, dimmed) |
