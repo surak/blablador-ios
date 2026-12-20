@@ -82,6 +82,13 @@ pub fn write(path: &Path, plain: &[u8]) {
 /// Set when something could not be saved because there is no key to seal it with.
 static UNSAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+/// Checks at start that there is a key to save with, so the warning shows before anything is lost, not after.
+pub fn check_key() {
+    if cipher().is_none() {
+        UNSAVED.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Why nothing is being saved, while that is so: the warning the window shows.
 pub fn save_problem() -> Option<String> {
     if !UNSAVED.load(std::sync::atomic::Ordering::Relaxed) {
