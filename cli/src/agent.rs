@@ -1,15 +1,16 @@
-//! The loop: ask the model, run the tools it calls, repeat until it answers without tools.
-//! Everything around it (the prompt, permissions, compaction, hooks) comes from plugins through the host.
+//! bla's agent: the system prompt, the session and the plugins around one turn. The loop itself (ask the model, run
+//! the tools it calls, repeat) is the shared engine's `turn::run`; `Seat` hands it bla's session, plugins, "always"
+//! answers and bookkeeping, and `UiEvents` the terminal.
 
-use crate::llm::{Delta, Message, Provider, Request};
+use crate::llm::{Message, Provider};
 use crate::plugin::{Ctx, Decision, Event, Host, Kind, Session as PluginSession, Tool, ToolCtx, ToolOutput};
 use crate::session::Session;
 use crate::ui::{Approval, Ui};
+use blablador_engine::turn::{Events, Harness, RequestDone};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
 
 /// How many times plugins may keep a finished turn going (a Stop hook, a goal), so it can't loop forever.
 const MAX_CONTINUATIONS: usize = 25;
@@ -47,8 +48,6 @@ pub struct Agent {
     system: Option<String>,
     always: HashSet<String>,
     turn: usize,
-    /// How often each exact tool call came this message, to catch a model going round in circles.
-    repeats: std::collections::HashMap<String, u32>,
 }
 
 pub fn base_prompt(cwd: &std::path::Path) -> String {
@@ -114,33 +113,6 @@ pub fn family_guidance(model: &str) -> Option<&'static str> {
     )
 }
 
-/// How long to wait before each new try of a request lost on the way.
-const RETRY_WAITS: [u64; 3] = [2, 5, 15];
-
-/// A request that failed on the way rather than by the server's decision, and is worth sending again.
-fn transient(error: &str) -> bool {
-    let e = error.to_ascii_lowercase();
-    e.starts_with("the connection broke")
-        || e.starts_with("http 502")
-        || e.starts_with("http 503")
-        || e.starts_with("http 504")
-        || ["connection refused", "connection reset", "peer disconnected", "timed out", "timeout", "broken pipe", "unexpected eof"]
-            .iter()
-            .any(|w| e.contains(w))
-}
-
-/// Waits, unless stopped first. False when stopped.
-fn wait_unless(cancel: &AtomicBool, wait: Duration) -> bool {
-    let until = std::time::Instant::now() + wait;
-    while std::time::Instant::now() < until {
-        if cancel.load(Ordering::Relaxed) {
-            return false;
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    !cancel.load(Ordering::Relaxed)
-}
-
 impl Agent {
     pub fn new(host: Host, provider: Arc<dyn Provider>, session: Session, model: String) -> Agent {
         Agent {
@@ -164,7 +136,6 @@ impl Agent {
             system: None,
             always: HashSet::new(),
             turn: 0,
-            repeats: std::collections::HashMap::new(),
         }
     }
 
@@ -270,23 +241,6 @@ impl Agent {
     }
 
     /// One user message and everything it leads to.
-    /// Takes in anything sent to this agent and puts it in the conversation, framed as what it is.
-    ///
-    /// The chat window does this for a conversation someone is sitting in front of. An agent has no window,
-    /// so it has to do it itself, between steps — which is also the only safe moment: not in the middle of a
-    /// tool call, and never as an instruction, only as something another agent said.
-    fn take_messages(&mut self) {
-        let Some(me) = crate::registry::self_id() else { return };
-        let (waiting, next) = crate::registry::inbox(&me, crate::registry::marked(&me));
-        if waiting.is_empty() {
-            return;
-        }
-        crate::registry::mark(&me, next);
-        for message in waiting {
-            self.session.push(Message::note(crate::registry::quoted(&message)));
-        }
-    }
-
     pub fn turn(&mut self, input: &str, ui: &mut dyn Ui) -> Result<(), String> {
         if self.system.is_none() {
             self.start();
@@ -323,182 +277,40 @@ impl Agent {
         let on_a_goal = self.host.goal_open(&ps);
         let budget = if on_a_goal { self.goal_max_steps } else { self.max_steps }.max(1);
         let max_continuations = if on_a_goal { budget } else { MAX_CONTINUATIONS };
-        let mut continuations = 0;
-        let mut steps = 0;
-        let mut last_step = false;
-        let mut nudged = false;
-        self.repeats.clear();
         let mut meter = crate::speed::Meter::default();
         let turn_started = std::time::Instant::now();
-        let result = loop {
-            if self.cancel.load(Ordering::Relaxed) {
-                break Err("cancelled".to_string());
-            }
-            if last_step {
-                ui.notice(&format!("Stopped after {steps} steps. Say \"continue\" to go on."));
-                break Ok(());
-            }
-            if steps == budget {
-                // One more request, without tools, so the turn ends with where things stand instead of mid-air.
-                last_step = true;
-                self.session.push(Message::note(LAST_STEP));
-            }
-            steps += 1;
-            // Anything said to this agent since the last step. An agent that never looks at its mailbox is
-            // one you cannot talk to: a message sent to a running worker sat there until it exited, while the
-            // sender was told it "reads its messages between turns". Now it does.
-            self.take_messages();
-            self.compact_if_needed();
-            let prompt_bytes;
-            // This request's time to its first word and its streaming after it, kept with its tokens in the stats.
-            let timing: Option<(Duration, Duration)>;
-            let reply = {
-                let request = Request {
-                    model: &self.model,
-                    system: self.system.as_deref().unwrap_or_default(),
-                    messages: &self.session.messages,
-                    tools: if last_step { &[] } else { &schemas },
-                    effort: self.effort.as_deref(),
-                };
-                prompt_bytes = request.bytes(self.provider.takes_reasoning(&self.model));
-                let sent = std::time::Instant::now();
-                let mut first: Option<std::time::Instant> = None;
-                let mut chars = 0usize;
-                // A request lost on the way — the connection dropped mid-answer, or a gateway answered 502, 503 or
-                // 504 — is sent again rather than ending the turn: one dropped connection used to throw away a whole
-                // run of thirty steps. What the server refused (a 4xx, a rate limit) is not retried here.
-                let mut tries = 0;
-                let reply = loop {
-                    let reply = {
-                        let mut on = |delta: Delta| {
-                            let t = match delta {
-                                Delta::Text(t) | Delta::Thinking(t) => t,
-                            };
-                            if !t.is_empty() {
-                                first.get_or_insert_with(std::time::Instant::now);
-                            }
-                            chars += t.chars().count();
-                            match delta {
-                                Delta::Text(t) => ui.text(t),
-                                Delta::Thinking(t) => ui.thinking(t),
-                            }
-                        };
-                        self.provider.stream(&request, &mut on, &self.cancel)
-                    };
-                    match reply {
-                        Err(e) if tries < RETRY_WAITS.len() && transient(&e) && !self.cancel.load(Ordering::Relaxed) => {
-                            let wait = RETRY_WAITS[tries];
-                            tries += 1;
-                            ui.notice(&format!("{e} — sending it again in {wait}s ({tries} of {})", RETRY_WAITS.len()));
-                            if !wait_unless(&self.cancel, Duration::from_secs(wait)) {
-                                break Err(e);
-                            }
-                        }
-                        other => break other,
-                    }
-                };
-                let args: usize = reply.as_ref().map(|r| r.message.tool_calls.iter().map(|c| c.arguments.chars().count()).sum()).unwrap_or(0);
-                timing = first.map(|f| (f - sent, f.elapsed()));
-                meter.request(
-                    first.map(|f| f - sent),
-                    first.map(|f| f.elapsed()).unwrap_or_default(),
-                    reply.as_ref().ok().and_then(|r| r.usage.map(|u| u.output)),
-                    chars + args,
-                );
-                reply
-            };
-            ui.end_reply();
-            let reply = match reply {
-                Ok(r) => r,
-                Err(e) => break Err(e),
-            };
-            if let Some(usage) = &reply.usage {
-                ui.usage(usage);
-                // The endpoint just told us what those bytes were worth in tokens: the one chance to learn
-                // this model's ratio, since bla carries no tokeniser of its own.
-                crate::tokens::record(&self.model, prompt_bytes, usage.input);
-                crate::stats::record_request(&self.session.id, &self.model, usage.input, usage.output, timing);
-                // The registry counts requests, not just tokens: the limit bla runs into is per request, and a
-                // budget has to see this conversation's share of it alongside every agent it started.
-                if let Some(me) = &self.registered {
-                    me.lock().unwrap().spent(usage.input, usage.output);
-                }
-                self.session.record_usage(&self.model, usage.input);
-            }
-            let mut reply = reply;
-            // A call written as text, because the server's tool parser missed it, is run as the call it is.
-            if reply.message.tool_calls.is_empty() && !last_step && reply.finish != "cancelled" {
-                let tools = self.host.tools();
-                if let Some((calls, rest)) = calls_in_text(&reply.message.content, |name| find_tool(tools, name).is_some()) {
-                    reply.message.tool_calls = calls;
-                    reply.message.content = rest;
-                }
-            }
-            let calls = reply.message.tool_calls.clone();
-            let empty = calls.is_empty() && reply.message.content.trim().is_empty();
-            self.session.push(reply.message);
-            if reply.finish == "cancelled" {
-                self.answer_unrun(&calls, "Cancelled by the user.");
-                break Err("cancelled".into());
-            }
-            // Cut off at the model's output limit: a call in it may have half its arguments, so none of them runs.
-            // The model is told and goes on, in smaller pieces, bounded like any other continuation.
-            if reply.finish == "length" {
-                self.answer_unrun(&calls, CUT_CALLS);
-                if last_step || continuations >= max_continuations {
-                    ui.notice("The reply was cut off at the model's output limit.");
-                    break Ok(());
-                }
-                continuations += 1;
-                ui.notice("↻ The reply was cut off at the model's output limit; asking it to go on.");
-                if calls.is_empty() {
-                    self.session.push(Message::user(CUT_TEXT));
-                }
-                continue;
-            }
-            // An empty reply (no text, no calls) is no answer: asked once to give one, then taken as the end.
-            if empty && !nudged && !last_step {
-                nudged = true;
-                ui.notice("↻ The model sent an empty reply; asking it again.");
-                self.session.push(Message::user(EMPTY_REPLY));
-                continue;
-            }
-            if last_step && !calls.is_empty() {
-                self.answer_unrun(&calls, "Not run: the step budget for this message is used up.");
-                ui.notice(&format!("Stopped after {steps} steps. Say \"continue\" to go on."));
-                break Ok(());
-            }
-            if calls.is_empty() {
-                let next = {
-                    let ps = self.plugin_session();
-                    self.host.turn_end(&ps, &self.session.messages)
-                };
-                match next {
-                    Some(message) if continuations < max_continuations && !last_step => {
-                        continuations += 1;
-                        ui.notice(&format!("↻ {}", crate::util::clip(message.lines().next().unwrap_or_default(), 120)));
-                        self.session.push(Message::user(message));
-                        continue;
-                    }
-                    _ => {
-                        // A steer that came in as the answer ended still gets an answer in this turn.
-                        if !last_step && self.take_steer(ui) {
-                            continue;
-                        }
-                        break Ok(());
-                    }
-                }
-            }
-            self.run_tools(&calls, ui);
-            // Something was moved to the background, which is what the user does when they want the
-            // conversation back. The work carries on and will report when it ends; this turn stops here, so
-            // the next thing they type is answered instead of queued behind a command they just set aside.
-            if crate::jobs::took_detached() {
-                ui.notice("Moved to the background. It will say here when it ends; /jobs shows it.");
-                break Ok(());
-            }
-            self.take_steer(ui);
+        let provider = self.provider.clone();
+        let system = self.system.clone().unwrap_or_default();
+        let model = self.model.clone();
+        let cancel = self.cancel.clone();
+        let settings = blablador_engine::turn::Turn {
+            provider: provider.as_ref(),
+            model: &model,
+            system: &system,
+            effort: self.effort.as_deref(),
+            schemas: &schemas,
+            budget,
+            max_continuations,
+            cancel: &cancel,
         };
+        let mut seat = Seat {
+            session: &mut self.session,
+            host: &self.host,
+            always: &mut self.always,
+            interactive: self.interactive,
+            yes: self.yes,
+            persist_approvals: self.persist_approvals,
+            spoken: self.spoken,
+            voice_off: &mut self.voice_off,
+            registered: self.registered.as_ref(),
+            provider: provider.as_ref(),
+            model: &model,
+            meter: &mut meter,
+            cancel: &cancel,
+        };
+        let mut events = UiEvents(ui);
+        let result = blablador_engine::turn::run(&settings, &mut seat, &mut events);
+        let ui = events.0;
         if let Some(mut speed) = meter.speed() {
             speed.total = Some(turn_started.elapsed().as_secs_f64());
             let congestion = crate::speed::record(&self.model, speed.first_token);
@@ -507,16 +319,6 @@ impl Agent {
         let ps = self.plugin_session();
         self.host.event(&ps, &Event::TurnEnd { turn });
         result
-    }
-
-    /// Adds what the user typed to steer the answer as their next message, all of it in one; true if there was
-    /// something.
-    fn take_steer(&mut self, ui: &mut dyn Ui) -> bool {
-        let steer = ui.steer();
-        if !steer.is_empty() {
-            self.session.push(Message::user(steer.join("\n\n")));
-        }
-        !steer.is_empty()
     }
 
     /// What the plugins are told about the session: its identity, and the endpoint's own token count for
@@ -551,24 +353,6 @@ impl Agent {
         let cut = crate::plugins::compaction::compact(&ctx, &mut messages, 0)?;
         self.session.replace(messages);
         Ok(cut)
-    }
-
-    fn compact_if_needed(&mut self) {
-        let ps = self.plugin_session();
-        let ctx = Ctx { session: &ps, provider: self.provider.as_ref(), model: &self.model, cancel: &self.cancel };
-        let mut messages = self.session.messages.clone();
-        if self.host.before_request(&ctx, &mut messages) {
-            self.session.replace(messages);
-        }
-    }
-
-    /// Every tool call needs an answer, or the next request is invalid.
-    fn answer_unrun(&mut self, calls: &[crate::llm::ToolCall], why: &str) {
-        for call in calls {
-            if !self.session.messages.iter().any(|m| m.tool_call_id.as_deref() == Some(&call.id)) {
-                self.session.push(Message::tool(&call.id, why));
-            }
-        }
     }
 
     /// What "always" approves: for commands, each simple command's program and subcommand (`cargo test`,
@@ -647,193 +431,232 @@ impl Agent {
         self.always = all.get(&here).and_then(|v| v.as_array()).into_iter().flatten().filter_map(|k| k.as_str().map(String::from)).collect();
     }
 
-    fn save_always(&self) {
+    fn save_always(cwd: &std::path::Path, always: &HashSet<String>) {
         let file = Self::approvals_file();
         let mut all: serde_json::Map<String, Value> = std::fs::read(&file).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
-        let mut keys: Vec<&String> = self.always.iter().collect();
+        let mut keys: Vec<&String> = always.iter().collect();
         keys.sort();
-        all.insert(self.session.cwd.display().to_string(), Value::from(keys.into_iter().cloned().collect::<Vec<_>>()));
+        all.insert(cwd.display().to_string(), Value::from(keys.into_iter().cloned().collect::<Vec<_>>()));
         if let Some(dir) = file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
         let _ = crate::secret::write_private(&file, serde_json::to_string_pretty(&all).unwrap_or_default().as_bytes());
     }
+}
 
-    fn run_tools(&mut self, calls: &[crate::llm::ToolCall], ui: &mut dyn Ui) {
-        // Decide each call in order (asking the user where needed), then run: reads in parallel, the rest one by one.
-        struct Job {
-            index: usize,
-            tool: Arc<dyn Tool>,
-            args: Value,
-        }
-        let mut outputs: Vec<Option<ToolOutput>> = vec![None; calls.len()];
-        let mut jobs: Vec<Job> = Vec::new();
-        for (index, call) in calls.iter().enumerate() {
-            if self.spoken && bare_name(&call.name) == crate::voice::END_TOOL {
-                self.voice_off = true;
-                outputs[index] = Some(ToolOutput::ok("Voice mode ends when this answer is done. Say a one-line goodbye, nothing more."));
-                continue;
-            }
-            let Some(tool) = find_tool(self.host.tools(), &call.name) else {
-                let names: Vec<&str> = self.host.tools().iter().map(|t| t.name()).collect();
-                outputs[index] = Some(ToolOutput::err(format!("There is no tool called {}. The tools are: {}.", call.name, names.join(", "))));
-                continue;
-            };
-            let mut args: Value = match parse_arguments(&call.arguments) {
-                Ok(v) => v,
-                Err(e) => {
-                    outputs[index] = Some(ToolOutput::err(format!(
-                        "The arguments are not valid JSON ({e}). Send them again as one JSON object, with quotes and newlines inside strings escaped."
-                    )));
-                    continue;
-                }
-            };
-            let decision = {
-                let ps = self.plugin_session();
-                self.host.pre_tool(&ps, tool.as_ref(), &mut args)
-            };
-            let allowed = match decision {
-                Decision::Allow => true,
-                Decision::Deny(reason) => {
-                    ui.tool_start(tool.name(), &tool.summary(&args));
-                    outputs[index] = Some(ToolOutput::err(format!("Not allowed: {reason}")));
-                    ui.tool_end(tool.name(), outputs[index].as_ref().unwrap());
-                    false
-                }
-                // Asked every time (installing gigabytes): yes or no, never "Always", and nothing remembered — an earlier
-                // "Always" for the folder used to skip the question for good.
-                Decision::Ask(reason) if tool.always_asks(&args) => {
-                    if self.yes || ui.approve_once(tool.name(), &tool.summary(&args), &reason) {
-                        true
-                    } else {
-                        outputs[index] = Some(ToolOutput::err("The user declined this tool call. Ask them how to go on, or try another way."));
-                        false
-                    }
-                }
-                Decision::Ask(reason) => {
-                    let keys = Self::always_keys(tool.as_ref(), &args, &self.session.cwd, self.host.asks_only_irreversible() && reason.is_empty());
-                    if self.yes || (!keys.is_empty() && keys.iter().all(|k| self.always.contains(k))) {
-                        true
-                    } else {
-                        let covers: Vec<&str> = keys.iter().map(|k| k.split_once(':').map(|(_, rest)| rest).unwrap_or(k)).collect();
-                        let note = format!("Always: allows {} in this project from now on", covers.join(", "));
-                        let reason = if reason.is_empty() { note } else { format!("{reason} · {note}") };
-                        match ui.approve(tool.name(), &tool.summary(&args), &reason) {
-                            Approval::Once => true,
-                            Approval::Always => {
-                                self.always.extend(keys);
-                                if self.persist_approvals {
-                                    self.save_always();
-                                }
-                                true
-                            }
-                            Approval::No => {
-                                outputs[index] = Some(ToolOutput::err("The user declined this tool call. Ask them how to go on, or try another way."));
-                                false
-                            }
-                        }
-                    }
-                }
-            };
-            if allowed {
-                jobs.push(Job { index, tool, args });
-            }
-            if self.cancel.load(Ordering::Relaxed) {
-                break;
-            }
-        }
+/// What one turn of bla hands the shared loop: the session, the plugins, the "always" answers and the bookkeeping that
+/// is bla's own (the agent registry, token ratios, stats, background jobs).
+struct Seat<'a> {
+    session: &'a mut Session,
+    host: &'a Host,
+    always: &'a mut HashSet<String>,
+    interactive: bool,
+    yes: bool,
+    persist_approvals: bool,
+    spoken: bool,
+    voice_off: &'a mut bool,
+    registered: Option<&'a Arc<Mutex<crate::registry::Handle>>>,
+    provider: &'a dyn Provider,
+    model: &'a str,
+    meter: &'a mut crate::speed::Meter,
+    cancel: &'a AtomicBool,
+}
 
-        let mut i = 0;
-        while i < jobs.len() {
-            if self.cancel.load(Ordering::Relaxed) {
-                break;
-            }
-            // A run of read-only calls goes in parallel.
-            let mut end = i + 1;
-            if jobs[i].tool.kind(&jobs[i].args) == Kind::Read {
-                while end < jobs.len() && jobs[end].tool.kind(&jobs[end].args) == Kind::Read {
-                    end += 1;
-                }
-            }
-            let batch = &jobs[i..end];
-            {
-                let ps = self.plugin_session();
-                for job in batch {
-                    ui.tool_start(job.tool.name(), &job.tool.summary(&job.args));
-                    self.host.event(&ps, &Event::ToolStart { name: job.tool.name(), args: &job.args });
-                }
-            }
-            let ctx = ToolCtx { cwd: &self.session.cwd, cancel: &self.cancel };
-            let results: Vec<ToolOutput> = if batch.len() == 1 {
-                // Putting a question to the user happens here rather than inside the tool: a tool is handed a
-                // folder and a cancel flag, not the terminal, and only the loop has somewhere to ask.
-                match crate::plugins::ask::wanted(batch[0].tool.name(), &batch[0].args) {
-                    Some(Ok(question)) => vec![crate::plugins::ask::answer(&question, ui.choose(&question.text, &question.options))],
-                    Some(Err(why)) => vec![ToolOutput::err(why)],
-                    None => vec![batch[0].tool.run(&batch[0].args, &ctx)],
-                }
-            } else {
-                std::thread::scope(|scope| {
-                    let handles: Vec<_> = batch.iter().map(|job| scope.spawn(|| job.tool.run(&job.args, &ctx))).collect();
-                    handles.into_iter().map(|h| h.join().unwrap_or_else(|_| ToolOutput::err("The tool crashed."))).collect()
-                })
-            };
-            let ps = self.plugin_session();
-            for (job, mut output) in batch.iter().zip(results) {
-                self.host.post_tool(&ps, job.tool.as_ref(), &job.args, &mut output);
-                self.host.event(&ps, &Event::ToolEnd { name: job.tool.name(), args: &job.args, output: &output });
-                ui.tool_end(job.tool.name(), &output);
-                outputs[job.index] = Some(output);
-            }
-            i = end;
-            // Something was put in the background: stop running tools and let the turn end, which is where
-            // the user's input line is held.
-            if crate::jobs::detached() {
-                break;
-            }
+impl Seat<'_> {
+    fn plugin_session(&self) -> PluginSession<'_> {
+        PluginSession {
+            id: &self.session.id,
+            cwd: &self.session.cwd,
+            interactive: self.interactive,
+            measured: self.session.anchor(self.model).0,
+            measured_at: self.session.usage_at,
         }
+    }
 
-        for (call, output) in calls.iter().zip(outputs) {
-            let images = output.as_ref().map(|o| o.images.clone()).unwrap_or_default();
-            let mut content = match output {
-                Some(o) if o.is_error && !o.content.starts_with("Error") => format!("Error: {}", o.content),
-                Some(o) => o.content,
-                None => "Cancelled by the user.".into(),
-            };
-            let seen = self.repeats.entry(format!("{}\u{0}{}", call.name, call.arguments.split_whitespace().collect::<String>())).or_default();
-            *seen += 1;
-            if *seen >= REPEAT_NOTE_AT {
-                content.push_str(&repeat_note(*seen));
-            }
-            let mut message = Message::tool(&call.id, content);
-            message.images = images;
-            self.session.push(message);
+    /// Takes in anything sent to this agent and puts it in the conversation, framed as what it is.
+    ///
+    /// The chat window does this for a conversation someone is sitting in front of. An agent has no window,
+    /// so it has to do it itself, between steps — which is also the only safe moment: not in the middle of a
+    /// tool call, and never as an instruction, only as something another agent said.
+    fn take_messages(&mut self) {
+        let Some(me) = crate::registry::self_id() else { return };
+        let (waiting, next) = crate::registry::inbox(&me, crate::registry::marked(&me));
+        if waiting.is_empty() {
+            return;
+        }
+        crate::registry::mark(&me, next);
+        for message in waiting {
+            self.session.push(Message::note(crate::registry::quoted(&message)));
         }
     }
 }
 
-/// What the model is told when its step budget is used up: the last request has no tools.
-const LAST_STEP: &str = "This is your last step for this message: tools won't run. Reply with what you did, what's left, and what \
-to do next. Don't apologise or start new work.";
+impl Harness for Seat<'_> {
+    fn messages(&self) -> &[Message] {
+        &self.session.messages
+    }
 
-/// What a tool call in a reply cut off at the output limit is answered with: it is not run.
-const CUT_CALLS: &str = "Not run: your reply was cut off at the output limit, so this call's arguments may be incomplete. \
-Make it again in smaller pieces: write a long file in parts, or with several edits.";
+    fn push(&mut self, message: Message) {
+        self.session.push(message);
+    }
 
-/// What the model is told when its text was cut off at the output limit.
-const CUT_TEXT: &str = "Your reply was cut off at the output limit. Go on from exactly where it stopped, without repeating it.";
+    fn tools(&self) -> &[Arc<dyn Tool>] {
+        self.host.tools()
+    }
 
-/// What the model is told after an empty reply.
-const EMPTY_REPLY: &str = "Your reply was empty. Answer, or call a tool to go on.";
+    fn cwd(&self) -> &std::path::Path {
+        &self.session.cwd
+    }
 
-/// The same call, with the same arguments, this many times in one message: the model is told so.
-const REPEAT_NOTE_AT: u32 = 3;
+    fn before_request(&mut self) {
+        // Anything said to this agent since the last step. An agent that never looks at its mailbox is
+        // one you cannot talk to: a message sent to a running worker sat there until it exited, while the
+        // sender was told it "reads its messages between turns". Now it does.
+        self.take_messages();
+        let ps = self.plugin_session();
+        let ctx = Ctx { session: &ps, provider: self.provider, model: self.model, cancel: self.cancel };
+        let mut messages = self.session.messages.clone();
+        if self.host.before_request(&ctx, &mut messages) {
+            self.session.replace(messages);
+        }
+    }
 
-fn repeat_note(times: u32) -> String {
-    format!(
-        "\n\n[You have made this exact call {times} times in this message. Use what it gave you, try something different, \
-         or tell the user what is in the way.]"
-    )
+    fn request_done(&mut self, done: &RequestDone) {
+        self.meter.request(done.first, done.streaming, done.usage.map(|u| u.output), done.chars);
+        if let Some(usage) = done.usage {
+            // The endpoint just told us what those bytes were worth in tokens: the one chance to learn
+            // this model's ratio, since bla carries no tokeniser of its own.
+            crate::tokens::record(self.model, done.prompt_bytes, usage.input);
+            let timing = done.first.map(|f| (f, done.streaming));
+            crate::stats::record_request(&self.session.id, self.model, usage.input, usage.output, timing);
+            // The registry counts requests, not just tokens: the limit bla runs into is per request, and a
+            // budget has to see this conversation's share of it alongside every agent it started.
+            if let Some(me) = self.registered {
+                me.lock().unwrap().spent(usage.input, usage.output);
+            }
+            self.session.record_usage(self.model, usage.input);
+        }
+    }
+
+    fn turn_end(&mut self) -> Option<String> {
+        let ps = self.plugin_session();
+        self.host.turn_end(&ps, &self.session.messages)
+    }
+
+    fn intercept(&mut self, call: &crate::llm::ToolCall) -> Option<ToolOutput> {
+        if self.spoken && bare_name(&call.name) == crate::voice::END_TOOL {
+            *self.voice_off = true;
+            return Some(ToolOutput::ok("Voice mode ends when this answer is done. Say a one-line goodbye, nothing more."));
+        }
+        None
+    }
+
+    fn pre_tool(&mut self, tool: &dyn Tool, args: &mut Value) -> Decision {
+        let ps = self.plugin_session();
+        self.host.pre_tool(&ps, tool, args)
+    }
+
+    fn ask(&mut self, tool: &dyn Tool, args: &Value, reason: &str, ui: &mut dyn Events) -> bool {
+        // Asked every time (installing gigabytes): yes or no, never "Always", and nothing remembered — an earlier
+        // "Always" for the folder used to skip the question for good.
+        if tool.always_asks(args) {
+            return self.yes || ui.approve_once(tool.name(), &tool.summary(args), reason);
+        }
+        let keys = Agent::always_keys(tool, args, &self.session.cwd, self.host.asks_only_irreversible() && reason.is_empty());
+        if self.yes || (!keys.is_empty() && keys.iter().all(|k| self.always.contains(k))) {
+            return true;
+        }
+        let covers: Vec<&str> = keys.iter().map(|k| k.split_once(':').map(|(_, rest)| rest).unwrap_or(k)).collect();
+        let note = format!("Always: allows {} in this project from now on", covers.join(", "));
+        let reason = if reason.is_empty() { note } else { format!("{reason} · {note}") };
+        match ui.approve(tool.name(), &tool.summary(args), &reason) {
+            Approval::Once => true,
+            Approval::Always => {
+                self.always.extend(keys);
+                if self.persist_approvals {
+                    Agent::save_always(&self.session.cwd, self.always);
+                }
+                true
+            }
+            Approval::No => false,
+        }
+    }
+
+    fn tool_started(&mut self, tool: &dyn Tool, args: &Value) {
+        let ps = self.plugin_session();
+        self.host.event(&ps, &Event::ToolStart { name: tool.name(), args });
+    }
+
+    fn run_one(&mut self, tool: &dyn Tool, args: &Value, ctx: &ToolCtx, ui: &mut dyn Events) -> ToolOutput {
+        // Putting a question to the user happens here rather than inside the tool: a tool is handed a
+        // folder and a cancel flag, not the terminal, and only the loop has somewhere to ask.
+        match crate::plugins::ask::wanted(tool.name(), args) {
+            Some(Ok(question)) => {
+                let chosen = ui.choose(&question.text, &question.options);
+                crate::plugins::ask::answer(&question, chosen)
+            }
+            Some(Err(why)) => ToolOutput::err(why),
+            None => tool.run(args, ctx),
+        }
+    }
+
+    fn post_tool(&mut self, tool: &dyn Tool, args: &Value, output: &mut ToolOutput) {
+        let ps = self.plugin_session();
+        self.host.post_tool(&ps, tool, args, output);
+        self.host.event(&ps, &Event::ToolEnd { name: tool.name(), args, output });
+    }
+
+    fn stop_tools(&mut self) -> bool {
+        // Something was put in the background: stop running tools and let the turn end, which is where
+        // the user's input line is held.
+        crate::jobs::detached()
+    }
+
+    fn after_tools(&mut self) -> Option<String> {
+        // Something was moved to the background, which is what the user does when they want the
+        // conversation back. The work carries on and will report when it ends; this turn stops here, so
+        // the next thing they type is answered instead of queued behind a command they just set aside.
+        crate::jobs::took_detached().then(|| "Moved to the background. It will say here when it ends; /jobs shows it.".to_string())
+    }
+}
+
+/// The terminal (or `--json`, Telegram, a subagent) as the shared loop sees it.
+struct UiEvents<'a>(&'a mut dyn Ui);
+
+impl Events for UiEvents<'_> {
+    fn text(&mut self, text: &str) {
+        self.0.text(text)
+    }
+    fn thinking(&mut self, text: &str) {
+        self.0.thinking(text)
+    }
+    fn end_reply(&mut self) {
+        self.0.end_reply()
+    }
+    fn tool_start(&mut self, name: &str, summary: &str) {
+        self.0.tool_start(name, summary)
+    }
+    fn tool_end(&mut self, name: &str, output: &ToolOutput) {
+        self.0.tool_end(name, output)
+    }
+    fn approve(&mut self, name: &str, summary: &str, reason: &str) -> Approval {
+        self.0.approve(name, summary, reason)
+    }
+    fn approve_once(&mut self, name: &str, summary: &str, reason: &str) -> bool {
+        self.0.approve_once(name, summary, reason)
+    }
+    fn notice(&mut self, text: &str) {
+        self.0.notice(text)
+    }
+    fn usage(&mut self, usage: &crate::llm::Usage) {
+        self.0.usage(usage)
+    }
+    fn steer(&mut self) -> Vec<String> {
+        self.0.steer()
+    }
+    fn choose(&mut self, question: &str, options: &[String]) -> Option<String> {
+        self.0.choose(question, options)
+    }
 }
 
 /// Programs whose "always" stays with the exact command: they delete, escalate, reach the network or rewrite history.
@@ -1025,6 +848,7 @@ mod prefix_tests {
     }
 }
 
+#[allow(unused_imports)]
 pub use blablador_engine::calls::{bare_name, calls_in_text, find_tool, meant_tool, parse_arguments};
 
 #[cfg(test)]

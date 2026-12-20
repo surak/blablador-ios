@@ -7,13 +7,7 @@ use crate::util::Style;
 use serde_json::json;
 use std::io::{BufRead, IsTerminal, Write};
 
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub enum Approval {
-    Once,
-    /// For the rest of the session.
-    Always,
-    No,
-}
+pub use blablador_engine::turn::Approval;
 
 pub trait Ui {
     fn text(&mut self, text: &str);
