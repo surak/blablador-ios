@@ -23,11 +23,17 @@ struct Shared {
     steps: Vec<String>,
     error: Option<String>,
     version: u64,
+    /// A command bla asks to run (`BLA_JSON_APPROVALS`), until the window has put it to the user.
+    question: Option<String>,
+    /// When this run started, to find the files it made.
+    started: Option<std::time::SystemTime>,
 }
 
 #[derive(Default)]
 pub struct Proof {
     shared: Arc<Mutex<Shared>>,
+    /// bla's stdin, where the user's answers to its questions go.
+    input: Arc<Mutex<Option<std::process::ChildStdin>>>,
 }
 
 /// One line of `bla --json`, applied to the state.
@@ -52,9 +58,35 @@ fn apply(s: &mut Shared, line: &str) {
         }
         "notice" => s.steps.push(text),
         "error" => s.error = Some(text),
+        "approval" => {
+            let what = format!("{} {}", v["name"].as_str().unwrap_or_default(), v["summary"].as_str().unwrap_or_default());
+            s.steps.push(format!("? **{what}**"));
+            s.question = Some(what);
+        }
+        "denied" => s.steps.push(format!("✖ {} {} — {}", v["name"].as_str().unwrap_or_default(), v["summary"].as_str().unwrap_or_default(), v["reason"].as_str().unwrap_or_default())),
         _ => return,
     }
     s.version += 1;
+}
+
+/// PDFs under `folder` changed since `since`, in path order.
+pub(crate) fn made_files(folder: &std::path::Path, since: std::time::SystemTime) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut stack = vec![folder.to_path_buf()];
+    while let Some(dir) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(meta) = entry.metadata() else { continue };
+            if meta.is_dir() {
+                stack.push(path);
+            } else if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("pdf")) && meta.modified().is_ok_and(|m| m >= since) {
+                found.push(path);
+            }
+        }
+    }
+    found.sort();
+    found
 }
 
 /// The reply: what bla said, the step it is on while nothing is said yet, and a failure if there was one.
@@ -158,7 +190,7 @@ impl Proof {
         if let Some(session) = &session {
             cmd.args(["-r", session]);
         }
-        cmd.arg(bla_request(request, author)).current_dir(&dir).env("PATH", path_with_tools()).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+        cmd.arg(bla_request(request, author)).current_dir(&dir).env("PATH", path_with_tools()).env("BLA_JSON_APPROVALS", "1").stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if !api.key.is_empty() {
             cmd.env("BLABLADOR_API_KEY", &api.key);
         }
@@ -175,6 +207,9 @@ impl Proof {
             Err(e) => return fail(&self.shared, format!("could not start bla: {e}")),
         };
         self.shared.lock().unwrap().pid = Some(child.id());
+        self.shared.lock().unwrap().started = Some(std::time::SystemTime::now());
+        *self.input.lock().unwrap() = child.stdin.take();
+        let input = self.input.clone();
         let shared = self.shared.clone();
         let ctx = ctx.clone();
         let stdout = child.stdout.take();
@@ -200,15 +235,40 @@ impl Proof {
             }
             let status = child.wait();
             let tail = tail.join().unwrap_or_default();
+            *input.lock().unwrap() = None;
             let mut s = shared.lock().unwrap();
             s.running = false;
             s.pid = None;
+            s.question = None;
+            // The work folder is hidden: link the PDFs this run made, so they can be opened.
+            if let Some(started) = s.started {
+                let files = made_files(&work_dir(), started);
+                if !files.is_empty() {
+                    let links: Vec<String> = files.iter().map(|f| format!("[{}](file://{})", f.file_name().unwrap_or_default().to_string_lossy(), f.display().to_string().replace(' ', "%20"))).collect();
+                    let gap = if s.text.trim().is_empty() { "" } else { "\n\n" };
+                    s.text.push_str(&format!("{gap}📄 {}", links.join(" · ")));
+                }
+            }
             if s.error.is_none() && s.text.trim().is_empty() && !status.as_ref().is_ok_and(|st| st.success()) {
                 s.error = Some(format!("bla stopped ({}).\n{tail}", status.map(|s| s.to_string()).unwrap_or_default()));
             }
             s.version += 1;
             ctx.request_repaint();
         });
+    }
+
+    /// A command bla waits to run, once: the window asks the user and passes the answer to [`Proof::reply`].
+    pub fn take_question(&self) -> Option<String> {
+        self.shared.lock().unwrap().question.take()
+    }
+
+    /// The user's answer to bla's question, written to its stdin.
+    pub fn reply(&self, yes: bool) {
+        use std::io::Write;
+        if let Some(input) = self.input.lock().unwrap().as_mut() {
+            let _ = input.write_all(if yes { b"yes\n" } else { b"no\n" });
+            let _ = input.flush();
+        }
     }
 
     /// Stops bla as Ctrl-C would: it ends the answer it is writing.
@@ -262,6 +322,29 @@ mod tests {
         assert_eq!(s.version, version);
         apply(&mut s, r#"{"type":"error","text":"no key"}"#);
         assert!(render(&s).ends_with("**Error:** no key"));
+    }
+
+    #[test]
+    fn a_question_from_bla_waits_for_the_window() {
+        let mut s = Shared::default();
+        apply(&mut s, r#"{"type":"approval","name":"bash","summary":"cp paper.pdf ~/Downloads","reason":"outside"}"#);
+        assert_eq!(s.question.as_deref(), Some("bash cp paper.pdf ~/Downloads"));
+        apply(&mut s, r#"{"type":"denied","name":"bash","summary":"x","reason":"The user said no."}"#);
+        assert!(s.steps.last().unwrap().contains("The user said no."));
+    }
+
+    #[test]
+    fn only_this_runs_pdfs_are_linked() {
+        let dir = std::env::temp_dir().join(format!("proof-files-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("p")).unwrap();
+        let start = std::time::SystemTime::now() - std::time::Duration::from_secs(1);
+        std::fs::write(dir.join("p/paper.pdf"), "x").unwrap();
+        std::fs::write(dir.join("p/paper.md"), "x").unwrap();
+        let found = made_files(&dir, start);
+        assert_eq!(found, vec![dir.join("p/paper.pdf")]);
+        assert!(made_files(&dir, std::time::SystemTime::now() + std::time::Duration::from_secs(60)).is_empty());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

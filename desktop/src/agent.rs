@@ -193,6 +193,9 @@ pub fn bash_tool(handle: Handle, folder: PathBuf) -> AppTool {
 /// The way into agent mode from a normal chat: the model asks, the user picks a folder or says not now. The chat
 /// never switches without that answer.
 pub const WORK_TOOL: &str = "work_on_folder";
+/// What a chat outside agent mode is told, so a model asks for a folder instead of promising to copy a file it can't
+/// touch. The same words as the Mac app's `WorkOnFolder.systemPrompt`.
+pub const NO_FOLDER_PROMPT: &str = "In this chat you can't read, write, copy or move the user's files or run commands. When a request needs that (saving or copying a file somewhere, opening a folder, running something), call work_on_folder right away instead of saying you will do it; if the user says not now, say plainly what they can do themselves. Never write that you are copying, saving or running something without a tool doing it.";
 
 pub fn work_tool_schema() -> Value {
     json!({"type": "function", "function": {

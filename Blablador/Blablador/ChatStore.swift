@@ -1338,6 +1338,13 @@ final class ChatStore: ObservableObject {
         approvalContinuations.removeValue(forKey: id)?.resume(returning: choice)
     }
 
+    /// A question from bla answering a chat (a proof): the same card, rules and "Allow for this chat" as a command
+    /// in agent mode.
+    func approveForBla(chat: UUID, name: String, summary: String, reason: String) async -> ApprovalChoice {
+        let allowed = await authorize("run_command", chat: chat, title: "bla wants to run \(name)", detail: [summary, reason].filter { !$0.isEmpty }.joined(separator: "\n\n"), icon: "terminal", confirm: "Run")
+        return allowed ? .once : .deny
+    }
+
     /// Whether a tool of this kind may run: by its rule in Settings → Permissions, the user's earlier "Allow for this
     /// chat", or by asking now.
     private func authorize(_ kind: String, chat: UUID, title: String, detail: String, icon: String, confirm: String = "Allow") async -> Bool {
@@ -1596,6 +1603,9 @@ final class ChatStore: ObservableObject {
         }
         let folder = conversation.workspace.map { URL(fileURLWithPath: $0, isDirectory: true) }
         if let folder { system += "\n\n" + AgentTools.systemPrompt(workspace: folder) }
+#if os(macOS)
+        if folder == nil { system += "\n\n" + WorkOnFolder.systemPrompt }
+#endif
         if let guidance = AgentTools.familyGuidance(model: selectedModel) { system += "\n\n" + guidance }
         if let hint = Self.mentionPrompt(mentions) { system += "\n\n" + hint }
         if voiceConversation {

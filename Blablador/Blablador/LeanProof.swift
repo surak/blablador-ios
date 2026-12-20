@@ -11,6 +11,9 @@ enum BlaLine: Equatable {
     case toolEnd(name: String, content: String, isError: Bool)
     case notice(String)
     case error(String)
+    /// bla asks to run something (`BLA_JSON_APPROVALS`) and waits for one line on its stdin.
+    case approval(name: String, summary: String, reason: String)
+    case denied(name: String, summary: String, reason: String)
 
     static func parse(_ line: String) -> BlaLine? {
         guard let data = line.trimmingCharacters(in: .whitespaces).data(using: .utf8),
@@ -26,6 +29,8 @@ enum BlaLine: Equatable {
         case "tool_end": return .toolEnd(name: o["name"] as? String ?? "", content: o["content"] as? String ?? "", isError: o["is_error"] as? Bool ?? false)
         case "notice": return .notice(text)
         case "error": return .error(text)
+        case "approval": return .approval(name: o["name"] as? String ?? "", summary: o["summary"] as? String ?? "", reason: o["reason"] as? String ?? "")
+        case "denied": return .denied(name: o["name"] as? String ?? "", summary: o["summary"] as? String ?? "", reason: o["reason"] as? String ?? "")
         default: return nil
         }
     }
@@ -38,6 +43,10 @@ enum BlaLine: Equatable {
 /// paper (`/proof-paper`) with the user as its author.
 @MainActor
 final class LeanProof: ObservableObject {
+    /// bla's stdin, where answers to its approval questions go.
+    private var input: FileHandle?
+    /// When this run started, to find the files it made.
+    private var startedAt: Date?
     static let shared = LeanProof()
 
     @Published private(set) var running = false
@@ -96,8 +105,13 @@ final class LeanProof: ObservableObject {
         process.executableURL = bla
         process.arguments = arguments
         process.currentDirectoryURL = Self.workDir
-        process.standardInput = FileHandle.nullDevice
+        // bla asks before running a command and reads the answer here: the user sees the same card as in agent mode.
+        let input = Pipe()
+        process.standardInput = input
+        self.input = input.fileHandleForWriting
+        startedAt = Date()
         var environment = ProcessInfo.processInfo.environment
+        environment["BLA_JSON_APPROVALS"] = "1"
         if !store.apiKey.isEmpty { environment["BLABLADOR_API_KEY"] = store.apiKey }
         environment["BLABLADOR_ENDPOINT"] = BlabladorAPI.endpoint
         // Homebrew's and elan's folders: an app started from the Dock has a bare PATH.
@@ -181,8 +195,39 @@ final class LeanProof: ObservableObject {
             steps.append((isError ? "✗ " : "✓ ") + first)
         case let .notice(t): steps.append(t)
         case let .error(t): error = t
+        case let .approval(name, summary, reason):
+            steps.append("? **\(name)** \(summary)")
+            ask(name: name, summary: summary, reason: reason)
+        case let .denied(name, summary, reason):
+            steps.append("✗ **\(name)** \(summary) — \(reason)")
         }
         show(finished: false)
+    }
+
+    /// Puts bla's question to the user as a card and writes the answer back on bla's stdin.
+    private func ask(name: String, summary: String, reason: String) {
+        guard let store, let chat, let input else { return }
+        Task { @MainActor in
+            let choice = await store.approveForBla(chat: chat, name: name, summary: summary, reason: reason)
+            let word: String
+            switch choice {
+            case .always: word = "always"
+            case .deny: word = "no"
+            default: word = "yes"
+            }
+            try? input.write(contentsOf: Data((word + "\n").utf8))
+        }
+    }
+
+    /// PDFs this run made in bla's work folder, which is hidden: linked in the reply so they can be opened.
+    nonisolated static func madeFiles(in folder: URL, since start: Date) -> [URL] {
+        guard let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.contentModificationDateKey]) else { return [] }
+        var found: [URL] = []
+        for case let url as URL in walker where url.pathExtension.lowercased() == "pdf" {
+            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+            if date >= start { found.append(url) }
+        }
+        return found.sorted { $0.path < $1.path }
     }
 
     /// The reply: what bla said, then a failure if there was one; the tool calls go into its thinking trace.
@@ -203,6 +248,15 @@ final class LeanProof: ObservableObject {
         if !buffer.isEmpty { handle(String(decoding: buffer, as: UTF8.self)); buffer = Data() }
         running = false
         process = nil
+        try? input?.close()
+        input = nil
+        if let startedAt {
+            let files = Self.madeFiles(in: Self.workDir, since: startedAt)
+            if !files.isEmpty {
+                let links = files.map { "[\($0.lastPathComponent)](\($0.absoluteString))" }.joined(separator: " · ")
+                text += (text.isEmpty ? "" : "\n\n") + "📄 " + links
+            }
+        }
         if status != 0, error == nil, text.isEmpty { error = "bla stopped with exit code \(status)." }
         show(finished: true)
         answer = nil

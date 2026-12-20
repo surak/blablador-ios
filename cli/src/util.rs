@@ -528,6 +528,10 @@ pub fn json() -> bool {
 /// socket or a device that never closes (a script, cron, an editor's terminal), reading it to the end waited forever
 /// before bla did anything, so only a pipe or a file is read.
 pub fn stdin_is_data() -> bool {
+    // A program answering approvals on stdin (`BLA_JSON_APPROVALS`) keeps it for that, not for the prompt.
+    if json_approvals() {
+        return false;
+    }
     #[cfg(unix)]
     {
         use std::os::fd::AsFd;
@@ -541,4 +545,10 @@ pub fn stdin_is_data() -> bool {
     {
         true
     }
+}
+
+/// Whether a `--json` run asks its approvals over stdin and stdout (`BLA_JSON_APPROVALS=1`), for an app that shows
+/// them to its user; otherwise a `--json` run, with nobody to ask, says no.
+pub fn json_approvals() -> bool {
+    std::env::var("BLA_JSON_APPROVALS").is_ok_and(|v| v == "1")
 }

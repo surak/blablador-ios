@@ -464,6 +464,9 @@ enum WorkOnFolder {
         "reason": ["type": "string", "description": "One short sentence on what you would do there."]
     ], required: ["reason"])
 
+    /// What a normal chat is told, so a model asks for a folder instead of promising to copy a file it can't touch.
+    static let systemPrompt = "In this chat you can't read, write, copy or move the user's files or run commands. When a request needs that (saving or copying a file somewhere, opening a folder, running something), call work_on_folder right away instead of saying you will do it; if the user says not now, say plainly what they can do themselves. Never write that you are copying, saving or running something without a tool doing it."
+
     static let declined = "The user said not now: this chat has no folder. Answer as well as you can without files or commands, and don't ask for a folder again for this request."
 
     static func accepted(_ folder: URL) -> String {

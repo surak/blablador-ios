@@ -10,6 +10,25 @@ final class LeanProofTests: XCTestCase {
         XCTAssertNil(ProofCommand.parse("prove it"))
     }
 
+    func testApprovalLines() {
+        XCTAssertEqual(BlaLine.parse(#"{"type":"approval","name":"bash","summary":"cp paper.pdf ~/Downloads","reason":"outside"}"#),
+                       .approval(name: "bash", summary: "cp paper.pdf ~/Downloads", reason: "outside"))
+        XCTAssertEqual(BlaLine.parse(#"{"type":"denied","name":"bash","summary":"x","reason":"no"}"#), .denied(name: "bash", summary: "x", reason: "no"))
+    }
+
+    func testMadeFilesAreThisRunsPDFs() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("proof-files-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder.appendingPathComponent("p"), withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let old = folder.appendingPathComponent("old.pdf")
+        try Data("x".utf8).write(to: old)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSinceNow: -3600)], ofItemAtPath: old.path)
+        let start = Date(timeIntervalSinceNow: -1)
+        try Data("x".utf8).write(to: folder.appendingPathComponent("p/paper.pdf"))
+        try Data("x".utf8).write(to: folder.appendingPathComponent("p/paper.md"))
+        XCTAssertEqual(LeanProof.madeFiles(in: folder, since: start).map(\.lastPathComponent), ["paper.pdf"])
+    }
+
     func testBlaLines() {
         XCTAssertEqual(BlaLine.parse(#"{"type":"session","id":"20261210-1"}"#), .session("20261210-1"))
         XCTAssertEqual(BlaLine.parse(#"{"type":"tool_end","name":"lean_verify","content":"Compiles.","is_error":false}"#),

@@ -261,6 +261,8 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
     let workspace = turn.settings.workspace.clone().map(PathBuf::from).filter(|f| f.is_dir() && turn.settings.commands);
     if let Some(folder) = &workspace {
         system += &crate::agent::workspace_prompt(folder);
+    } else {
+        system += &format!("\n\n{}", crate::agent::NO_FOLDER_PROMPT);
     }
     if let Some(rules) = blablador_engine::prompt::family_guidance(&turn.model) {
         system += &format!("\n\n{rules}");
@@ -570,6 +572,8 @@ mod tests {
         assert!(events.iter().any(|e| matches!(e, Event::MemoryLocked { .. })), "what a server says is outside content");
         let asked = model.join().unwrap();
         assert!(asked[0]["messages"][0]["content"].as_str().unwrap().ends_with(crate::mcp::PROMPT));
+        // Outside agent mode the model is told to ask for a folder rather than promise to copy a file.
+        assert!(asked[0]["messages"][0]["content"].as_str().unwrap().contains(crate::agent::NO_FOLDER_PROMPT));
         assert!(asked[0]["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "x__echo"));
         assert_eq!(last_content(&asked[1]), "key=[]");
     }

@@ -102,6 +102,8 @@ pub struct App {
     audit: crate::audit::Audit,
     /// `/proof`: bla answering a proof chat, and the chat and message it writes into, with the version last written.
     proof: crate::proof::Proof,
+    /// The card for bla's question during a proof, until the user answers; the answer goes to bla.
+    proof_question: Option<tokio::sync::oneshot::Receiver<crate::chat::Approval>>,
     proof_answer: Option<(Uuid, Uuid, u64)>,
     /// A message for bla waiting for `update`, which has the context it needs.
     proof_pending: Option<String>,
@@ -231,6 +233,7 @@ impl App {
             audit_answer: None,
             audit: Default::default(),
             proof: Default::default(),
+            proof_question: None,
             proof_answer: None,
             proof_pending: None,
             ideas: crate::ideas::pick(12, &mut rand::thread_rng()),
@@ -579,6 +582,26 @@ impl App {
     /// saves at the end.
     fn follow_proof(&mut self) {
         let Some((chat, message, seen)) = self.proof_answer else { return };
+        // bla asks before a command it may not run on its own: the same card as an agent's command.
+        if let Some(command) = self.proof.take_question() {
+            let (sender, receiver) = tokio::sync::oneshot::channel();
+            let folder = crate::proof::work_dir().display().to_string();
+            self.approvals.push(PendingApproval { chat, ask: crate::chat::Ask::Command { command, folder }, reply: Some(sender) });
+            self.proof_question = Some(receiver);
+        }
+        if let Some(receiver) = &mut self.proof_question {
+            match receiver.try_recv() {
+                Ok(answer) => {
+                    self.proof.reply(!matches!(answer, crate::chat::Approval::Deny));
+                    self.proof_question = None;
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Closed) => {
+                    self.proof.reply(false);
+                    self.proof_question = None;
+                }
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty) => {}
+            }
+        }
         let (text, trace, version, ended, session) = self.proof.answer();
         if version == seen {
             return;
@@ -2894,6 +2917,10 @@ impl eframe::App for App {
         }
         self.follow_audit();
         self.follow_proof();
+        // An answered card reaches bla on the next frame, even if nothing else moves.
+        if self.proof_question.is_some() {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
         self.proteins.update(ctx, &self.runtime, &api);
         for note in self.proteins.take_notes() {
             self.record(note.question, note.answer);

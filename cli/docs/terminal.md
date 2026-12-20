@@ -15,7 +15,7 @@
 | `-y, --yes` | approve everything that would ask |
 | `--no-tools` | just answer |
 | `--no-plugin NAME` | turn a plugin off for this run |
-| `--json` | events as JSON lines: text, thinking, tool_start, tool_end, usage, error |
+| `--json` | events as JSON lines: text, thinking, tool_start, tool_end, usage, error. With nobody to ask, a command that needs approval is refused (`denied`); with `BLA_JSON_APPROVALS=1` bla sends `approval` and reads one line on stdin: `yes`, `always` or `no` (how the apps' proof chats ask the user) |
 | `--quiet` | no update of bla at the start of a chat |
 | `-l, --models` | list the models |
 | `-v, --version` | the version, and whether a newer one is out (fast: it uses an answer less than six hours old) |

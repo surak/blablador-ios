@@ -259,8 +259,19 @@ impl Ui for Json {
         self.emit(json!({"type": "tool_end", "name": name, "content": output.content, "is_error": output.is_error}));
     }
     fn approve(&mut self, name: &str, summary: &str, reason: &str) -> Approval {
-        self.emit(json!({"type": "denied", "name": name, "summary": summary, "reason": reason}));
-        Approval::No
+        if !crate::util::json_approvals() {
+            self.emit(json!({"type": "denied", "name": name, "summary": summary, "reason": reason}));
+            return Approval::No;
+        }
+        // The app shows the question and writes one line back: yes, always or no. A closed stdin is no.
+        self.emit(json!({"type": "approval", "name": name, "summary": summary, "reason": reason}));
+        let mut line = String::new();
+        let _ = std::io::stdin().lock().read_line(&mut line);
+        let answer = json_answer(&line);
+        if matches!(answer, Approval::No) {
+            self.emit(json!({"type": "denied", "name": name, "summary": summary, "reason": "The user said no."}));
+        }
+        answer
     }
     fn notice(&mut self, text: &str) {
         self.emit(json!({"type": "notice", "text": text}));
@@ -273,5 +284,27 @@ impl Ui for Json {
     }
     fn speed(&mut self, speed: &crate::speed::Speed, _congestion: Option<crate::speed::Congestion>) {
         self.emit(json!({"type": "speed", "first_token_s": speed.first_token, "tokens_per_s": speed.tokens_per_sec, "total_s": speed.total}));
+    }
+}
+
+/// The answer an app wrote to an `approval` event.
+pub fn json_answer(line: &str) -> Approval {
+    match line.trim().to_lowercase().as_str() {
+        "yes" | "y" | "once" => Approval::Once,
+        "always" | "a" => Approval::Always,
+        _ => Approval::No,
+    }
+}
+
+#[cfg(test)]
+mod json_approval_tests {
+    use super::*;
+
+    #[test]
+    fn an_apps_answer_is_read() {
+        assert!(matches!(json_answer("yes\n"), Approval::Once));
+        assert!(matches!(json_answer("always\n"), Approval::Always));
+        assert!(matches!(json_answer("no\n"), Approval::No));
+        assert!(matches!(json_answer(""), Approval::No), "a closed stdin is no");
     }
 }

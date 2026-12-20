@@ -96,7 +96,7 @@ sequenceDiagram
 ```
 
 - **Proofs.** [LeanProof.swift](../../Blablador/Blablador/LeanProof.swift) and
-  [proof.rs](../../desktop/src/proof.rs) use `--json --quiet --mode accept-edits` in a dedicated proof work
+  [proof.rs](../../desktop/src/proof.rs) use `--json --quiet --mode accept-edits` with `BLA_JSON_APPROVALS=1` (bla's approval questions become the app's command cards, answered on bla's stdin) in a dedicated proof work
   directory. The GUI forwards its key and endpoint in the subprocess environment. A session ID survives the
   process. The apps' `/proof` runs bla's [`/proof` recipe](../../cli/recipes/proof/SKILL.md); their
   `/proof setup` is bla's `/lean setup` and `/proof paper` its `/proof-paper`, told the user's name. The
