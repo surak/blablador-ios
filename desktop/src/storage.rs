@@ -67,14 +67,30 @@ pub fn write(path: &Path, plain: &[u8]) {
         let _ = std::fs::create_dir_all(parent);
     }
     let sealed = encrypt(plain);
-    // No key (a keyring error, or files already encrypted under a key that is gone): leave what is saved alone.
+    // No key (a keyring error, or files already encrypted under a key that is gone): leave what is saved alone,
+    // and say so in the window, since nothing new is being kept.
     if sealed.is_empty() {
+        UNSAVED.store(true, std::sync::atomic::Ordering::Relaxed);
         return;
     }
     let temporary = path.with_extension("tmp");
     if write_private(&temporary, &sealed).is_ok() {
         let _ = std::fs::rename(&temporary, path);
     }
+}
+
+/// Set when something could not be saved because there is no key to seal it with.
+static UNSAVED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Why nothing is being saved, while that is so: the warning the window shows.
+pub fn save_problem() -> Option<String> {
+    if !UNSAVED.load(std::sync::atomic::Ordering::Relaxed) {
+        return None;
+    }
+    Some(format!(
+        "Chats and settings aren't being saved: the key that encrypts them can't be read ({}). Allow Blablador in the keyring when it asks, or check that the entry is there.",
+        store().describe()
+    ))
 }
 
 pub fn read(path: &Path) -> Option<Vec<u8>> {
@@ -126,6 +142,24 @@ mod tests {
         super::write_json(&file, &vec!["hello"]);
         assert!(!std::fs::read(&file).unwrap().windows(5).any(|w| w == b"hello"));
         assert_eq!(super::read_json::<Vec<String>>(&file).unwrap(), vec!["hello"]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_save_without_a_key_is_reported() {
+        let _guard = super::ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        super::UNSAVED.store(false, std::sync::atomic::Ordering::Relaxed);
+        assert!(super::save_problem().is_none());
+        // A key file that is not a key: nothing can be sealed, and nothing is written.
+        let dir = std::env::temp_dir().join(format!("blablador-nokey-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(".storageKey"), "not a key").unwrap();
+        let store = blablador_vault::Store::new("storageKey", dir.join(".storageKey")).no_keyring();
+        assert!(store.cipher(false).is_none());
+        super::UNSAVED.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(super::save_problem().unwrap().contains("aren't being saved"));
+        super::UNSAVED.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(dir);
     }
 

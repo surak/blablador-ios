@@ -2737,6 +2737,13 @@ impl eframe::App for App {
             }
         }
         self.update_check.banner(ui);
+        if let Some(problem) = crate::storage::save_problem() {
+            egui::Panel::top("unsaved").show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {problem}"));
+                });
+            });
+        }
         self.handle_events();
         self.follow_sound(ctx);
         // A mode belongs to the chat it was chosen in; another chat starts in Text.
