@@ -1239,7 +1239,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val seconds = (System.currentTimeMillis() - started) / 1000.0
                 updateMessage(reply.id) { m ->
                     val trace = m.trace?.let { t -> t.copy(seconds = seconds, calls = t.calls.map { if (it.state == StepState.running) it.copy(state = StepState.failed) else it }) }
-                    val empty = m.content.isEmpty() && m.images.isEmpty() && m.audio.isEmpty() && m.videos.isEmpty() && !cancelled
+                    val empty = ReplyEnd.unanswered(m) && !m.isError && !cancelled
                     if (empty) m.copy(status = null, trace = trace, content = "No response from the model.", isError = true) else m.copy(status = null, trace = trace)
                 }
                 persist()
@@ -1525,6 +1525,12 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                     if (kept.isNotEmpty()) updateMessage(replyId) { it.copy(content = prefix + kept) }
                 }
                 continue
+            }
+            // Out of continuations (or in the final round) and still cut off: say so under the reply. A later round
+            // that ends normally clears it.
+            updateMessage(replyId) { m ->
+                val notice = ReplyEnd.notice(end, if (isFinalRound && stripToolMarkup(text).isEmpty()) prefix else m.content)
+                if (m.notice == notice) m else m.copy(notice = notice)
             }
             if (isFinalRound || (calls.isEmpty() && containsToolMarkup(text))) {
                 if (stripToolMarkup(text).isEmpty()) updateMessage(replyId) { it.copy(content = prefix) }
@@ -2068,7 +2074,7 @@ fun markingInterrupted(conversation: Conversation): Conversation = conversation.
     title = conversation.messages.firstOrNull { it.role == ChatRole.user }?.content?.takeIf { isRefusal(conversation.title) && it.isNotEmpty() }
         ?.let { val line = it.lineSequence().first(); if (line.length > 40) line.take(40) + "…" else line } ?: conversation.title,
     messages = conversation.messages.map { m ->
-    if (m.role == ChatRole.assistant && m.content.isEmpty() && !m.isError && m.images.isEmpty() && m.audio.isEmpty() && m.videos.isEmpty())
+    if (m.role == ChatRole.assistant && !m.isError && ReplyEnd.unanswered(m))
         m.copy(content = "The reply was interrupted. Tap Regenerate to try again.", isError = true)
     else m
 })

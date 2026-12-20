@@ -78,6 +78,11 @@ data class ChatMessage(
     val mentions: List<Mention> = emptyList(),
     /** Transient status shown while tools run, e.g. "Searching the web…". Not saved. */
     @kotlinx.serialization.Transient val status: String? = null,
+    /**
+     * How the reply ended when that is worth saying, e.g. that it was cut off at the model's output limit. Shown under
+     * the reply and saved with it; unlike [isError] the reply still goes back with the next question.
+     */
+    val notice: String? = null,
     /** On the question of a chat that was asked aside (/btw): the title of the chat it was asked in. */
     val asideOf: String? = null,
     /**

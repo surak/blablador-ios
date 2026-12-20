@@ -1,6 +1,9 @@
 package de.fz_juelich.blablador
 
 import de.fz_juelich.blablador.data.BlabladorApi
+import de.fz_juelich.blablador.data.ChatMessage
+import de.fz_juelich.blablador.data.ChatRole
+import de.fz_juelich.blablador.data.Conversation
 import de.fz_juelich.blablador.data.ReplyEnd
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -8,6 +11,32 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ReplyEndTest {
+    @Test fun cutOffForGoodSaysSo() {
+        assertEquals("The reply was cut off at the model's output limit.", ReplyEnd.notice(ReplyEnd.cutOff, "Once upon a"))
+        assertEquals(null, ReplyEnd.notice(ReplyEnd.complete, "The end."))
+        assertEquals(null, ReplyEnd.notice(ReplyEnd.empty, ""))
+    }
+
+    @Test fun cutOffWhileThinkingIsNotNoResponse() {
+        val notice = ReplyEnd.notice(ReplyEnd.cutOff, "  ")
+        assertEquals("The reply was cut off at the model's output limit while the model was still thinking.", notice)
+        val reply = ChatMessage(role = ChatRole.assistant, content = "", reasoning = "Let me think", notice = notice)
+        assertFalse(ReplyEnd.unanswered(reply))
+        assertTrue(ReplyEnd.unanswered(reply.copy(notice = null)))
+        // After a restart it is not mistaken for an interrupted reply, and it still goes with the next question.
+        val chat = markingInterrupted(Conversation(title = "Story", model = "m", messages = listOf(reply)))
+        assertFalse(chat.messages.single().isError)
+        assertEquals(notice, chat.messages.single().notice)
+    }
+
+    @Test fun noticeIsSaved() {
+        val reply = ChatMessage(role = ChatRole.assistant, content = "Once upon a", notice = ReplyEnd.CUT_OFF_NOTICE)
+        val json = kotlinx.serialization.json.Json { ignoreUnknownKeys = true }
+        val saved = json.decodeFromString(ChatMessage.serializer(), json.encodeToString(ChatMessage.serializer(), reply))
+        assertEquals(ReplyEnd.CUT_OFF_NOTICE, saved.notice)
+        assertFalse(saved.isError)
+    }
+
     @Test fun lengthIsCutOffEvenWithCalls() {
         assertEquals(ReplyEnd.cutOff, ReplyEnd.of("length", "Here is the first half", hasCalls = false))
         assertEquals(ReplyEnd.cutOff, ReplyEnd.of("length", "", hasCalls = true))

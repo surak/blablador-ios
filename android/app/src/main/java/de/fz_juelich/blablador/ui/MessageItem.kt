@@ -201,6 +201,9 @@ fun MessageItem(
                     }
                     else -> MarkdownText(message.content)
                 }
+                message.notice?.takeIf { !(isLast && isStreaming) }?.let {
+                    Text(it, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
                 message.toolCalls.forEach { MemoryNote("Used $it", Icons.Outlined.Extension) }
                 message.skillsUsed.forEach { MemoryNote("Used skill: $it", Icons.Outlined.AutoFixHigh) }
                 message.remembered.forEach { MemoryNote("Remembered: $it") }
@@ -208,7 +211,7 @@ fun MessageItem(
                 message.suggestedSkills.forEach { SuggestedSkill(it, isSkillSaved(it.name)) { onSaveSkill(it) } }
                 if (message.citations.isNotEmpty()) Citations(message.citations)
                 if (message.sources.isNotEmpty()) Sources(message.sources)
-                if (!(isLast && isStreaming) && (message.content.isNotEmpty() || message.images.isNotEmpty())) {
+                if (!(isLast && isStreaming) && (message.content.isNotEmpty() || message.images.isNotEmpty() || message.notice != null)) {
                     Actions(message, isLast, speaking, onSpeak, onRegenerate, models)
                     if (message.alternatives.isNotEmpty()) VersionSwitcher(message, enabled = !isStreaming, onShow = onShowVersion)
                 }
