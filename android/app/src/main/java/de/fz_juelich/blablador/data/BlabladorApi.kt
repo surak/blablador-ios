@@ -201,15 +201,18 @@ class BlabladorApi(private val apiKey: String) {
      * Streams a chat completion. [extras] are request fields to try in turn (see ReasoningEffort.candidates): when the
      * server rejects one with 400 or 422 before streaming, the next is tried; [accepted] hears which one worked.
      * [thinking] is false only when the effort is `off`; it picks the family's sampling (see Sampling).
+     * [toolChoice] ("none", "auto"…) is sent only with tools.
      */
     fun streamChat(model: String, messages: List<JsonObject>, tools: List<JsonObject> = emptyList(),
                    extras: List<JsonObject> = listOf(JsonObject(emptyMap())), thinking: Boolean = true,
+                   toolChoice: String? = null,
                    accepted: (JsonObject) -> Unit = {}): Flow<StreamEvent> = flow {
         val body = buildJsonObject {
             put("model", model)
             put("messages", JsonArray(messages))
             put("stream", true)
             if (tools.isNotEmpty()) put("tools", JsonArray(tools))
+            if (tools.isNotEmpty() && toolChoice != null) put("tool_choice", toolChoice)
             // The makers' recommended sampling for the model's family (see Sampling).
             Sampling.forModel(model, thinking)?.fields?.forEach { (key, value) -> put(key, value) }
         }

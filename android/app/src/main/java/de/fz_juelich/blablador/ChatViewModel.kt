@@ -1385,6 +1385,8 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         val replayKey = ReasoningReplay.key(BlabladorApi.endpoint, model)
         val replay = ReasoningReplay.Attempt(replayKey)
         var stopAsked = false
+        // The final round answered with nothing but tool calls: asked once more, firmly and with tools refused.
+        var finalRetried = false
 
         while (true) {
             val hasPlan = message(replyId)?.plan?.isNotEmpty() == true
@@ -1428,7 +1430,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
             var usageOut: Int? = null
             try {
                 // Old tool output is shortened first, before a long tool run fills the window.
-                api.streamChat(model, Compaction.pruned(messages), tools, extras, effort != ReasoningEffort.off) { extra ->
+                api.streamChat(model, Compaction.pruned(messages), tools, extras, effort != ReasoningEffort.off, if (finalRetried) "none" else null) { extra ->
                     if (effort != null) {
                         val position = ReasoningEffort.position(model, effort, extra)
                         if (position >= 0 && position != settings.effortWorked(model, effort.name)) settings.setEffortWorked(model, effort.name, position)
@@ -1532,8 +1534,20 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
                 val notice = ReplyEnd.notice(end, if (isFinalRound && stripToolMarkup(text).isEmpty()) prefix else m.content)
                 if (m.notice == notice) m else m.copy(notice = notice)
             }
+            if (!checking && ReplyEnd.retriesFinal(isFinalRound, answer, finalRetried)) {
+                // Out of rounds and still only tool calls, markup or thinking: ask once more, firmly.
+                finalRetried = true
+                updateMessage(replyId) { it.copy(content = prefix) }
+                RoleAlternation.addNote(messages, ReplyEnd.FINAL_ANSWER_NOTE)
+                continue
+            }
             if (isFinalRound || (calls.isEmpty() && containsToolMarkup(text))) {
                 if (stripToolMarkup(text).isEmpty()) updateMessage(replyId) { it.copy(content = prefix) }
+                // Still nothing: not an error, the work so far stays and "continue" picks it up.
+                if (isFinalRound && answer.isBlank() && end != ReplyEnd.cutOff) {
+                    val rounds = round - (if (finalRetried) 2 else 1)
+                    updateMessage(replyId) { it.copy(notice = ReplyEnd.stoppedNotice(rounds)) }
+                }
                 return outsideContent[0]
             }
             if (calls.isEmpty()) {
@@ -1806,6 +1820,7 @@ class ChatViewModel(application: Application) : AndroidViewModel(application) {
         if (message.role != ChatRole.user || message.images.isEmpty()) {
             if (message.role == ChatRole.assistant && message.images.isNotEmpty()) text = "[Generated image]\n$text"
             if (message.role == ChatRole.assistant && message.audio.isNotEmpty()) text = "[Generated speech]\n$text"
+            if (message.role == ChatRole.assistant) text = ReplyEnd.carried(message.copy(content = text))
             return buildJsonObject { put("role", message.role.name); put("content", text) }
         }
         return buildJsonObject {

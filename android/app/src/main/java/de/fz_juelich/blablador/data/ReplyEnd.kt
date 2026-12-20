@@ -28,6 +28,26 @@ enum class ReplyEnd {
         /** A finished reply with nothing in it and nothing to say about it: shown as "No response from the model." */
         fun unanswered(m: ChatMessage) = m.content.isEmpty() && m.notice == null && m.images.isEmpty() && m.audio.isEmpty() && m.videos.isEmpty()
 
+        /** The final round answered with only tool calls, markup or thinking: asked once more with this, tools refused. */
+        const val FINAL_ANSWER_NOTE = "You have no tool calls left and must not call any tool. Write your final answer to the user now, " +
+            "in plain text, using the tool results above. If something is missing, say what."
+        private const val STOPPED = "Stopped after "
+
+        /** Shown, instead of "No response", when the tool rounds ran out without an answer. Same wording as bla and Apple. */
+        fun stoppedNotice(rounds: Int) = "$STOPPED$rounds rounds of tools without writing an answer. Say \"continue\" to go on."
+
+        /** Whether the final round's empty answer gets one more request. */
+        fun retriesFinal(isFinalRound: Boolean, answer: String, retried: Boolean) = isFinalRound && !retried && answer.isBlank()
+
+        /** A reply stopped before answering goes back with the tools it used, so "continue" carries on from them. */
+        fun carried(m: ChatMessage): String {
+            val calls = m.trace?.calls.orEmpty()
+            if (m.notice?.startsWith(STOPPED) != true || calls.isEmpty()) return m.content
+            val results = calls.map { "- ${it.tool} ${it.arguments.take(300)}: ${it.result.take(Compaction.PRUNED_LENGTH)}" }
+            return (listOf("[Tools used so far, without an answer yet:") + results + "]").joinToString("\n") +
+                (if (m.content.isEmpty()) "" else "\n" + m.content)
+        }
+
         const val EMPTY_NOTE = "Your reply was empty. Answer the user now, or call a tool if you need one."
 
         fun of(finishReason: String?, text: String, hasCalls: Boolean): ReplyEnd = when {

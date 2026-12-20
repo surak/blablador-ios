@@ -153,6 +153,15 @@ class StreamTest {
         }
     }
 
+    @Test fun toolChoiceIsSentOnlyWithTools() = runTest {
+        repeat(2) { server.enqueue(MockResponse().setHeader("Content-Type", "text/event-stream").setBody("data: [DONE]\n\n")) }
+        val tool = buildJsonObject { put("type", "function") }
+        BlabladorApi("test").streamChat("m", emptyList(), listOf(tool), toolChoice = "none").collect {}
+        BlabladorApi("test").streamChat("m", emptyList(), toolChoice = "none").collect {}
+        assertTrue(server.takeRequest().body.readUtf8().contains("\"tool_choice\":\"none\""))
+        assertFalse(server.takeRequest().body.readUtf8().contains("tool_choice"))
+    }
+
     @Test fun usageCountsOnceAndFallsBackWithoutStreamOptions() = runTest {
         BlabladorApi.usageRejected.clear()
         val chunks = listOf(

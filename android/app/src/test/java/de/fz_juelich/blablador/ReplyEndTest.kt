@@ -5,6 +5,9 @@ import de.fz_juelich.blablador.data.ChatMessage
 import de.fz_juelich.blablador.data.ChatRole
 import de.fz_juelich.blablador.data.Conversation
 import de.fz_juelich.blablador.data.ReplyEnd
+import de.fz_juelich.blablador.data.StepState
+import de.fz_juelich.blablador.data.Trace
+import de.fz_juelich.blablador.data.TraceCall
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -27,6 +30,26 @@ class ReplyEndTest {
         val chat = markingInterrupted(Conversation(title = "Story", model = "m", messages = listOf(reply)))
         assertFalse(chat.messages.single().isError)
         assertEquals(notice, chat.messages.single().notice)
+    }
+
+    @Test fun finalRoundWithoutAnAnswerIsAskedOnceMore() {
+        assertTrue(ReplyEnd.retriesFinal(isFinalRound = true, answer = " ", retried = false))
+        assertFalse(ReplyEnd.retriesFinal(isFinalRound = true, answer = " ", retried = true))
+        assertFalse(ReplyEnd.retriesFinal(isFinalRound = true, answer = "Found it.", retried = false))
+        assertFalse(ReplyEnd.retriesFinal(isFinalRound = false, answer = "", retried = false))
+    }
+
+    @Test fun outOfToolRoundsIsANoticeNotNoResponseAndContinueGetsTheResults() {
+        val notice = ReplyEnd.stoppedNotice(8)
+        assertEquals("Stopped after 8 rounds of tools without writing an answer. Say \"continue\" to go on.", notice)
+        val calls = listOf(TraceCall(tool = "search_chats", arguments = """{"query":"zebra"}""", result = "No chats about zebras.", state = StepState.done))
+        val reply = ChatMessage(role = ChatRole.assistant, content = "", notice = notice, trace = Trace(model = "m", calls = calls))
+        assertFalse(ReplyEnd.unanswered(reply))
+        val carried = ReplyEnd.carried(reply)
+        assertTrue(carried, carried.contains("search_chats") && carried.contains("zebra") && carried.contains("No chats about zebras."))
+        // Other replies go back as they are.
+        assertEquals("Hi.", ReplyEnd.carried(reply.copy(content = "Hi.", notice = null)))
+        assertEquals("Part", ReplyEnd.carried(reply.copy(content = "Part", notice = ReplyEnd.CUT_OFF_NOTICE)))
     }
 
     @Test fun noticeIsSaved() {
