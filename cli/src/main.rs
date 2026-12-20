@@ -42,6 +42,7 @@ mod tui;
 mod ui;
 mod update;
 mod util;
+mod vault;
 mod voice;
 mod work;
 

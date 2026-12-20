@@ -826,12 +826,12 @@ fn describe(agent: &crate::registry::Agent) -> String {
 /// into one still has to show something, or the view is a dead end.
 fn session_lines(session: &str, most: usize) -> Vec<Row> {
     let path = crate::util::bla_home().join("sessions").join(format!("{session}.jsonl"));
-    let Ok(text) = std::fs::read_to_string(path) else {
+    let Ok(lines) = crate::vault::lines(&path) else {
         return vec![Row::Note("Nothing recorded for this conversation.".into())];
     };
     let mut rows = Vec::new();
-    for line in text.lines() {
-        let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+    for line in lines {
+        let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
         let message = &v["message"];
         let who = message["role"].as_str().unwrap_or_default();
         let said = message["content"].as_str().unwrap_or_default().trim();

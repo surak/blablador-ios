@@ -787,7 +787,8 @@ fn restore() {
 impl Screen {
     /// Takes over the terminal. `cancel` is set by Esc or Ctrl-C to stop the answer.
     pub fn open(cancel: Arc<AtomicBool>, history_file: PathBuf) -> Result<Screen, String> {
-        let history = std::fs::read_to_string(&history_file)
+        let history = crate::vault::read(&history_file)
+            .and_then(|bytes| String::from_utf8(bytes).ok())
             .map(|t| t.lines().filter(|l| *l != "#V2" && !l.is_empty()).map(|l| l.replace("\\n", "\n").replace("\\\\", "\\")).collect())
             .unwrap_or_default();
         terminal::enable_raw_mode().map_err(|e| format!("terminal: {e}"))?;
@@ -1244,7 +1245,7 @@ impl Screen {
         if let Some(dir) = self.history_file.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
-        let _ = crate::util::write_private(&self.history_file, text);
+        let _ = crate::vault::write(&self.history_file, text.as_bytes());
         Some(line)
     }
 
@@ -3038,9 +3039,9 @@ fn agent_lines(id: &str) -> Vec<(bool, String)> {
         let session = crate::registry::all().into_iter().find(|a| a.id == id).and_then(|a| a.session).unwrap_or_else(|| id.to_string());
         {
             let path = crate::util::bla_home().join("sessions").join(format!("{session}.jsonl"));
-            if let Ok(text) = std::fs::read_to_string(path) {
-                for line in text.lines() {
-                    let Ok(v) = serde_json::from_str::<serde_json::Value>(line) else { continue };
+            if let Ok(lines) = crate::vault::lines(&path) {
+                for line in lines {
+                    let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
                     let message = &v["message"];
                     let parts =
                         message["content"].as_array().map(|p| p.iter().filter_map(|x| x["text"].as_str()).collect::<Vec<_>>().join("\n")).unwrap_or_default();

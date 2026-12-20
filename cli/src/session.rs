@@ -1,4 +1,5 @@
-//! Sessions are append-only JSON lines in `~/.bla/sessions`, one file per session, readable only by the user.
+//! Sessions are append-only JSON lines in `~/.bla/sessions`, one file per session, each line sealed with the key
+//! in `vault` so that only the user can read it.
 //! Whatever the model saw is in the log, so a session can always be resumed exactly:
 //! `{"type":"meta",…}`, then `{"type":"message","message":…}` per message, and `{"type":"replace","messages":[…]}`
 //! when a plugin rewrote the history (compaction).
@@ -11,9 +12,10 @@
 
 use crate::llm::Message;
 use crate::util;
+use crate::vault;
 use serde_json::{json, Value};
 use std::fs::File;
-use std::io::{BufRead, BufReader, Write};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -82,7 +84,7 @@ fn name_path(id: &str) -> PathBuf {
 }
 
 fn custom_name(id: &str) -> Option<String> {
-    let name = std::fs::read_to_string(name_path(id)).ok()?;
+    let name = String::from_utf8(vault::read(&name_path(id))?).ok()?;
     (!name.trim().is_empty() && !name.contains(char::is_control)).then_some(name)
 }
 
@@ -114,7 +116,7 @@ pub fn rename(id: &str, name: &str) -> Result<(), String> {
     validate_name(name)?;
     let name = name.trim();
     let tmp = dir().join(format!(".{id}-{}.tmp", util::random_hex(12)));
-    crate::secret::write_private(&tmp, name.as_bytes()).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| {
+    crate::vault::write(&tmp, name.as_bytes()).and_then(|_| std::fs::rename(&tmp, path)).map_err(|e| {
         let _ = std::fs::remove_file(tmp);
         format!("Could not save name: {e}")
     })
@@ -194,10 +196,10 @@ impl Session {
             return Err(format!("no session {id}"));
         }
         let path = dir().join(format!("{id}.jsonl"));
-        let file = File::open(&path).map_err(|_| format!("no session {id}"))?;
+        let mut lines = vault::lines(&path).map_err(|_| format!("no session {id}"))?;
         let mut session = Session::named(id, Path::new("."), "");
         session.path = path;
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
+        while let Some(line) = lines.next() {
             let Ok(entry) = serde_json::from_str::<Value>(&line) else { continue };
             match entry["type"].as_str() {
                 Some("meta") => {
@@ -248,15 +250,25 @@ impl Session {
                 _ => {}
             }
         }
+        // A log sealed with a key this computer no longer has is refused here, rather than read as an empty
+        // conversation and written over.
+        if let Some(problem) = lines.problem() {
+            return Err(format!("session {id} is {problem}"));
+        }
+        // Written before bla sealed logs: sealed now, in one step, so the conversation is kept either way.
+        vault::seal_log(&session.path);
         session.repair();
         Ok(session)
     }
 
     /// Every message a session ever held, also those compaction has since replaced.
     pub fn logged(id: &str) -> Vec<Message> {
-        let Some(file) = valid_id(id).then(|| File::open(dir().join(format!("{id}.jsonl"))).ok()).flatten() else { return Vec::new() };
+        if !valid_id(id) {
+            return Vec::new();
+        }
+        let Ok(lines) = vault::lines(&dir().join(format!("{id}.jsonl"))) else { return Vec::new() };
         let mut all = Vec::new();
-        for line in BufReader::new(file).lines().map_while(Result::ok) {
+        for line in lines {
             let Ok(mut entry) = serde_json::from_str::<Value>(&line) else { continue };
             match entry["type"].as_str() {
                 Some("message") => all.extend(serde_json::from_value::<Message>(entry["message"].take()).ok()),
@@ -300,6 +312,10 @@ impl Session {
                 let _ = std::fs::set_permissions(dir(), std::fs::Permissions::from_mode(0o700));
             }
             let fresh = !self.path.exists();
+            if !fresh {
+                // A log written before bla sealed logs is sealed whole before anything is added to it.
+                vault::seal_log(&self.path);
+            }
             let mut options = std::fs::OpenOptions::new();
             options.create(true).append(true);
             #[cfg(unix)]
@@ -313,7 +329,7 @@ impl Session {
                 let meta = json!({"type": "meta", "id": self.id, "cwd": self.cwd, "model": self.model,
                                   "branch": branch, "app_title": self.app_title, "created": util::timestamp(), "version": env!("CARGO_PKG_VERSION")});
                 if let Some(f) = self.file.as_mut() {
-                    let _ = writeln!(f, "{meta}");
+                    let _ = writeln!(f, "{}", vault::seal_line(&meta.to_string()));
                 }
             }
         }
@@ -322,7 +338,7 @@ impl Session {
     fn append(&mut self, entry: Value) {
         self.ensure_file();
         if let Some(f) = self.file.as_mut() {
-            let _ = writeln!(f, "{entry}");
+            let _ = writeln!(f, "{}", vault::seal_line(&entry.to_string()));
         }
     }
 
@@ -483,8 +499,8 @@ impl Session {
             let mut branch = None;
             let modified = entry.metadata().and_then(|m| m.modified()).unwrap_or(SystemTime::UNIX_EPOCH);
             let (mut cwd, mut title) = (String::new(), String::new());
-            if let Ok(file) = File::open(&path) {
-                for line in BufReader::new(file).lines().map_while(Result::ok).take(50) {
+            if let Ok(lines) = vault::lines(&path) {
+                for line in lines.take(50) {
                     let Ok(v) = serde_json::from_str::<Value>(&line) else { continue };
                     if v["type"] == "meta" {
                         branch = v["branch"].as_str().map(String::from);
@@ -772,5 +788,68 @@ mod tests {
         assert_eq!(back.messages[2].tool_call_id.as_deref(), Some("c9"));
         assert_eq!(back.messages[3], Message::user("again"));
         assert!(Session::open("../etc/passwd").is_err());
+    }
+
+    #[test]
+    fn a_log_is_sealed_and_still_resumes() {
+        let cwd = util::test_home().join(util::random_hex(10));
+        let mut a = Session::new(&cwd, "m");
+        a.push(Message::user("a question only the key can read"));
+        let raw = std::fs::read(&a.path).unwrap();
+        assert!(raw.starts_with(blablador_vault::MAGIC));
+        assert!(!raw.windows(10).any(|w| w == b"only the k"));
+        let b = Session::open(&a.id).unwrap();
+        assert_eq!(b.messages[0].content, "a question only the key can read");
+    }
+
+    #[test]
+    fn a_plain_log_from_before_is_sealed_when_it_is_opened() {
+        let cwd = util::test_home().join(util::random_hex(10));
+        let mut a = Session::new(&cwd, "m");
+        a.push(Message::user("written before the seal"));
+        // As bla wrote it before it sealed anything: the same lines, in the clear.
+        let plain: String = vault::lines(&a.path).unwrap().map(|line| format!("{line}\n")).collect();
+        std::fs::write(&a.path, &plain).unwrap();
+        assert!(!std::fs::read(&a.path).unwrap().starts_with(blablador_vault::MAGIC));
+        let b = Session::open(&a.id).unwrap();
+        assert_eq!(b.messages[0].content, "written before the seal");
+        assert!(std::fs::read(&a.path).unwrap().starts_with(blablador_vault::MAGIC));
+    }
+
+    #[test]
+    fn a_log_sealed_under_another_key_is_refused_rather_than_read_empty() {
+        use blablador_vault::{seal_line_with, Aes256Gcm, KeyInit};
+        // The key first: a sealed log in the sessions folder before the key exists would look like a key this
+        // computer has lost, and tests run in parallel.
+        vault::seal_line("warm the key");
+        let id = format!("foreign-{}", util::random_hex(8));
+        std::fs::create_dir_all(dir()).unwrap();
+        let path = dir().join(format!("{id}.jsonl"));
+        let other = Aes256Gcm::new_from_slice(&[9u8; 32]).unwrap();
+        let meta = serde_json::json!({"type": "meta", "cwd": "/tmp/x", "model": "m"}).to_string();
+        std::fs::write(&path, format!("{}\n", seal_line_with(&other, &meta).unwrap())).unwrap();
+        let error = match Session::open(&id) {
+            Ok(_) => panic!("a log another key sealed was opened"),
+            Err(e) => e,
+        };
+        assert!(error.contains("sealed with a key this computer does not have"), "{error}");
+        // Still there: refused, not replaced by an empty conversation.
+        let mut lines = vault::lines(&path).unwrap();
+        assert_eq!(lines.by_ref().count(), 0);
+        assert!(lines.problem().unwrap().contains("storageKey"));
+    }
+
+    #[test]
+    fn a_saved_name_is_sealed_and_still_listed() {
+        let cwd = util::test_home().join(util::random_hex(10));
+        let mut a = Session::new(&cwd, "m");
+        a.push(Message::user("hello"));
+        a.rename("a talk about keys").unwrap();
+        let name_file = dir().join(format!("{}.name", a.id));
+        let raw = std::fs::read(&name_file).unwrap();
+        assert!(raw.starts_with(blablador_vault::MAGIC));
+        assert!(!raw.windows(4).any(|w| w == b"talk"));
+        let listed = Session::list().into_iter().find(|s| s.id == a.id).unwrap();
+        assert_eq!(listed.title, "a talk about keys");
     }
 }

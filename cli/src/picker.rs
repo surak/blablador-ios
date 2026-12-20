@@ -3,7 +3,6 @@
 
 use crate::session::Session;
 use ratatui::crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use std::io::{BufRead, BufReader};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -86,9 +85,9 @@ fn entries(project: Option<&Path>) -> Vec<Entry> {
 
 /// Stream only the start of the log. Opening a session here could repair it and change its timestamp.
 fn session_text(id: &str) -> String {
-    let Ok(file) = std::fs::File::open(crate::session::dir().join(format!("{id}.jsonl"))) else { return String::new() };
+    let Ok(lines) = crate::vault::lines(&crate::session::dir().join(format!("{id}.jsonl"))) else { return String::new() };
     let mut text = String::new();
-    for line in BufReader::new(file).lines().map_while(Result::ok) {
+    for line in lines {
         let Ok(v) = serde_json::from_str::<serde_json::Value>(&line) else { continue };
         let m = &v["message"];
         if v["type"] == "message" && (m["role"] == "user" || m["role"] == "assistant") {

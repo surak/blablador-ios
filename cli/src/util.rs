@@ -78,25 +78,9 @@ pub fn secure_home() {
     }
 }
 
-/// Writes a file only this user can read (on Unix; Windows keeps a user's files to them).
-pub fn write_private(path: &Path, contents: impl AsRef<[u8]>) -> std::io::Result<()> {
-    use std::io::Write;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // A file that was there before keeps its old mode through open, so it is set as well.
-        let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
-    }
-    file.write_all(contents.as_ref())
-}
+/// Writes a file only this user can read, as the desktop app does.
+pub use blablador_vault::write_private;
+
 
 /// One home for the whole test run: tests run in parallel, so they must not change the environment.
 #[cfg(test)]

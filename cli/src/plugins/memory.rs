@@ -8,11 +8,8 @@
 //! Facts bla kept before 3.9 in `~/.bla/memory/USER.md` and `MEMORY.md` are moved into the shared memory once.
 
 use crate::llm::Message;
+use blablador_vault::{Aes256Gcm, MAGIC};
 use crate::plugin::{CommandResult, CommandSpec, Ctx, Kind, Plugin, Session, Tool, ToolCtx, ToolOutput};
-use aes_gcm::aead::{Aead, KeyInit};
-use aes_gcm::{Aes256Gcm, Nonce};
-use base64::Engine;
-use rand::Rng;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -22,8 +19,6 @@ use std::sync::{Arc, Mutex};
 const MAX: usize = 500;
 /// The prompt gets the newest facts up to this many characters.
 const PROMPT_LIMIT: usize = 6000;
-const SERVICE: &str = "de.fz-juelich.blablador";
-const MAGIC: &[u8] = b"BLA1";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Fact {
@@ -142,31 +137,15 @@ impl Store {
         }
     }
 
-    fn cipher(&self, create: bool) -> Result<Option<Aes256Gcm>, String> {
-        let Store::Files { dir, keyring } = self else {
-            return Ok(None);
-        };
-        let engine = base64::engine::general_purpose::STANDARD;
-        let entry = if *keyring { keyring::Entry::new(SERVICE, "storageKey").ok() } else { None };
-        let file = dir.join(".storageKey");
-        let stored = entry.as_ref().and_then(|e| e.get_password().ok()).or_else(|| std::fs::read_to_string(&file).ok().map(|s| s.trim().to_string()));
-        let key = match stored.and_then(|k| engine.decode(k).ok()).filter(|k| k.len() == 32) {
-            Some(k) => k,
-            None if !create => return Ok(None),
-            None => {
-                // The first memory on this computer: make the key the desktop app will use too.
-                let mut key = vec![0u8; 32];
-                rand::rng().fill_bytes(&mut key);
-                let encoded = engine.encode(&key);
-                let kept = entry.as_ref().is_some_and(|e| e.set_password(&encoded).is_ok() && e.get_password().ok().as_deref() == Some(encoded.as_str()));
-                if !kept {
-                    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-                    crate::secret::write_private(&file, encoded.as_bytes()).map_err(|e| e.to_string())?;
-                }
-                key
-            }
-        };
-        Ok(Aes256Gcm::new_from_slice(&key).ok())
+    /// The cipher of the desktop app's storage key, asked for as the desktop app asks for it: the keyring
+    /// entry, else the key's file. `create` makes a key when this is the first memory on the computer.
+    fn cipher(&self, create: bool) -> Option<Aes256Gcm> {
+        let Store::Files { dir, keyring } = self else { return None };
+        let store = blablador_vault::Store::new("storageKey", dir.join(".storageKey"));
+        let store = if *keyring { store } else { store.no_keyring() };
+        // Nothing is sealed yet only when there is no memories.json: a key made over a file this computer
+        // cannot open would overwrite what the other key sealed.
+        store.cipher_when(create, dir.join("memories.json").exists())
     }
 
     fn read_files(&self) -> Result<Vec<Value>, String> {
@@ -176,9 +155,12 @@ impl Store {
         let Ok(data) = std::fs::read(dir.join("memories.json")) else {
             return Ok(Vec::new());
         };
-        let cipher = self.cipher(false)?.ok_or("memories.json is there but its key isn't in the keyring")?;
-        let rest = data.strip_prefix(MAGIC).filter(|r| r.len() >= 12).ok_or("memories.json isn't in the desktop app's format")?;
-        let plain = cipher.decrypt(Nonce::from_slice(&rest[..12]), &rest[12..]).map_err(|_| "memories.json can't be decrypted with the keyring's key")?;
+        if !data.starts_with(MAGIC) {
+            return Err("memories.json isn't in the desktop app's format".into());
+        }
+        let cipher = self.cipher(false).ok_or("memories.json is there but its key isn't in the keyring")?;
+        let plain = blablador_vault::unseal_with(&cipher, &data)
+            .ok_or("memories.json can't be decrypted with the keyring's key")?;
         serde_json::from_slice(&plain).map_err(|e| format!("memories.json: {e}"))
     }
 
@@ -186,14 +168,12 @@ impl Store {
         let Store::Files { dir, .. } = self else {
             return Ok(());
         };
-        let cipher = self.cipher(true)?.ok_or("no key")?;
-        let mut nonce = [0u8; 12];
-        rand::rng().fill_bytes(&mut nonce);
+        let cipher = self.cipher(true).ok_or("no key")?;
         let plain = serde_json::to_vec(all).map_err(|e| e.to_string())?;
-        let sealed = cipher.encrypt(Nonce::from_slice(&nonce), plain.as_slice()).map_err(|_| "encryption failed")?;
+        let sealed = blablador_vault::seal_with(&cipher, &plain).ok_or("encryption failed")?;
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         let temporary = dir.join("memories.tmp");
-        crate::secret::write_private(&temporary, &[MAGIC, &nonce, &sealed].concat()).map_err(|e| e.to_string())?;
+        crate::secret::write_private(&temporary, &sealed).map_err(|e| e.to_string())?;
         std::fs::rename(&temporary, dir.join("memories.json")).map_err(|e| e.to_string())
     }
 }

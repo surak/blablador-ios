@@ -1,6 +1,6 @@
 name: Dependencies
 
-# Checks every resolved dependency against the OSV advisory database: the four Cargo.lock files, the Android
+# Checks every resolved dependency against the OSV advisory database: the five Cargo.lock files, the Android
 # gradle.lockfile (written by `./gradlew :app:dependencies --write-locks`), and the site's Python requirements.
 # Unmaintained-crate notices without a fixed version are ignored in .github/osv-scanner.toml; real advisories fail.
 

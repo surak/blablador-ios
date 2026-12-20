@@ -1,0 +1,23 @@
+[package]
+name = "blablador-vault"
+version = "4.0.0"
+edition = "2021"
+rust-version = "1.90"
+description = "The seal on what Blablador keeps on the computer: AES-GCM, the key in the system keyring"
+license = "MIT"
+
+[dependencies]
+aes-gcm = "0.10"
+rand = "0.8"
+base64 = "0.23"
+keyring = "3"
+
+# Each system's own key store, asked for only on that system.
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
+[target.'cfg(windows)'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(all(unix, not(target_os = "macos")))'.dependencies]
+keyring = { version = "3", features = ["sync-secret-service", "crypto-rust"] }

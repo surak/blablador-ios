@@ -444,12 +444,12 @@ dependencies = [
 name = "blablador"
 version = "4.0.0"
 dependencies = [
- "aes-gcm",
  "anyhow",
  "arboard",
  "base64 0.23.1",
  "blablador-engine",
  "blablador-models",
+ "blablador-vault",
  "chrono",
  "cpal",
  "directories",
@@ -496,6 +496,16 @@ dependencies = [
  "base64 0.23.1",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "blablador-vault"
+version = "4.0.0"
+dependencies = [
+ "aes-gcm",
+ "base64 0.23.1",
+ "keyring",
+ "rand 0.8.8",
 ]
 
 [[package]]

@@ -137,8 +137,8 @@ Other safeguards:
 - **Private files:** `~/.bla` (or `BLA_HOME`) is narrowed to `0700` at every start, so nothing in it is readable
   by other users, whatever its own mode. Sessions, the prompt history, `voice.log`, `telegram.json`, `mcp.json`
   and the key file are created `0600`, and an existing file is narrowed before it is written to (no effect on
-  Windows, where the files inherit your profile's permissions). Sessions are plain JSON lines, not encrypted:
-  `bla sessions --delete ID…` or `--delete-all` removes them.
+  Windows, where the files inherit your profile's permissions). Sessions, the prompt history and the names `/rename` saves
+  are sealed with AES-256-GCM in the desktop app's `BLA1` format, under the same key (keyring entry `storageKey`, else `~/.bla/.storageKey`), so a file written by one is read by the other; session logs are sealed line by line. Without a usable key they are written as plain text rather than not at all. `bla sessions --delete ID…` or `--delete-all` removes them.
 - **Voice log:** with `BLA_VOICE_LOG=1`, `/voice` writes what was heard and said to `~/.bla/voice.log`, for
   looking into a turn that went wrong. It is off by default and starts again after 1 MB, keeping the previous
   one as `voice.log.1`.

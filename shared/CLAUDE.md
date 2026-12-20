@@ -11,6 +11,7 @@
 - [engine/](engine/src/lib.rs) is `blablador-engine`, bla's agent engine shared with desktop: the turn loop, core
   file tools, compaction and the OpenAI-compatible wire. Keep it free of terminal and window code; hosts plug in
   through `Events`, `Harness` and `Transport`. Run `cargo test` in `engine/`, `cli/` and `desktop/` after a change.
+- [vault/](vault/src/lib.rs) is `blablador-vault`, the AES-GCM seal and the key it is made under: what the desktop app saves, what `bla` saves, and the memory they both read. One implementation, so a file sealed by one is opened by the other. Run `cargo test` in `vault/`, `cli/` and `desktop/` after a change.
 - [voice.rs](src/voice.rs) holds the spoken-conversation rules of bla and desktop; their tests live here. See the
   [voice rules](../.claude/rules/cross-platform.md#voice-and-timing).
 - [handoff.rs](src/handoff.rs) defines token request and response data. CLI and desktop use different HTTP

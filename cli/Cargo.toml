@@ -7,6 +7,7 @@ description = "Blablador on the command line: a small, fast coding agent where e
 license = "MIT"
 
 [dependencies]
+blablador-vault = { path = "../shared/vault" }
 blablador-models = { path = "../shared" }
 blablador-engine = { path = "../shared/engine" }
 serde = { version = "1", features = ["derive"] }
@@ -18,8 +19,6 @@ ctrlc = { version = "3", features = ["termination"] }
 rpassword = "7"
 ratatui = { version = "0.30", default-features = false, features = ["crossterm"] }
 unicode-width = "0.2"
-aes-gcm = "0.11"
-rand = "0.10"
 base64 = "0.23"
 cpal = "0.18"
 sha2 = "0.11"
