@@ -115,6 +115,12 @@ fn keyring_allowed(keyring: bool) -> bool {
     keyring && std::env::var_os("BLABLADOR_NO_KEYRING").is_none()
 }
 
+enum Found {
+    Key([u8; 32]),
+    Unusable,
+    Nothing,
+}
+
 /// Where a key is kept: the keyring entry `account`, else a file only the user can read.
 #[derive(Clone, Debug)]
 pub struct Store {
@@ -149,41 +155,78 @@ impl Store {
 
     /// The key: the keyring's, else the file's, else a new one when `may_create` and nothing is sealed yet.
     /// `None` when there is none to use — a keyring that refuses is not a keyring with no key.
+    ///
+    /// An entry that holds something other than a key is never written over: older versions of the Mac app kept
+    /// their own key, as raw bytes, under this very account, and replacing it would leave every chat it saved
+    /// unreadable. The desktop app and `bla` (any number of them) can start at once, so a key is made under a
+    /// lock next to the key file, and whatever another one made meanwhile is taken instead.
     pub fn key(&self, may_create: bool, sealed_exists: bool) -> Option<[u8; 32]> {
-        let mut refused = false;
-        if let Some(entry) = self.entry() {
-            match entry.get_password() {
-                Ok(text) => {
-                    if let Some(key) = decode_key(&text) {
-                        return Some(key);
-                    }
-                }
-                Err(keyring::Error::NoEntry) => {}
-                Err(_) => refused = true,
-            }
+        match self.existing() {
+            Found::Key(key) => return Some(key),
+            Found::Unusable => return None,
+            Found::Nothing => {}
         }
-        if let Ok(text) = std::fs::read_to_string(&self.file) {
-            if let Some(key) = decode_key(&text) {
-                return Some(key);
-            }
-        }
-        if refused || !may_create || sealed_exists {
+        if !may_create || sealed_exists {
             return None;
+        }
+        if let Some(parent) = self.file.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let lock = std::fs::OpenOptions::new().create(true).truncate(false).write(true).open(self.file.with_extension("lock")).ok()?;
+        lock.lock().ok()?;
+        // Another one may have made it while this one waited.
+        match self.existing() {
+            Found::Key(key) => return Some(key),
+            Found::Unusable => return None,
+            Found::Nothing => {}
         }
         let mut key = [0u8; 32];
         rand::thread_rng().fill_bytes(&mut key);
         let text = B64.encode(key);
         if let Some(entry) = self.entry() {
             // Read back: some keyrings accept the write and forget it.
-            if entry.set_password(&text).is_ok() && entry.get_password().ok().as_deref() == Some(text.as_str()) {
-                return Some(key);
+            if entry.set_password(&text).is_ok() {
+                match entry.get_password() {
+                    Ok(back) if back == text => return Some(key),
+                    // Something else is there now: never a second key.
+                    Ok(back) => return decode_key(&back),
+                    Err(keyring::Error::NoEntry) => {}
+                    Err(_) => return None,
+                }
             }
         }
-        if let Some(parent) = self.file.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        write_private(&self.file, text.as_bytes()).ok()?;
+        // Whole or not at all: one that reads the file while this one writes must never see half a key.
+        let temporary = self.file.with_extension(format!("tmp{}", std::process::id()));
+        write_private(&temporary, text.as_bytes()).ok()?;
+        std::fs::rename(&temporary, &self.file).ok()?;
         Some(key)
+    }
+
+    /// What is saved: a key, nothing at all, or something that must be left alone (an entry that is not a key, or
+    /// a keyring that refuses to answer).
+    fn existing(&self) -> Found {
+        let mut unusable = false;
+        if let Some(entry) = self.entry() {
+            match entry.get_password() {
+                Ok(text) => match decode_key(&text) {
+                    Some(key) => return Found::Key(key),
+                    None => unusable = true,
+                },
+                Err(keyring::Error::NoEntry) => {}
+                Err(_) => unusable = true,
+            }
+        }
+        if let Ok(text) = std::fs::read_to_string(&self.file) {
+            match decode_key(&text) {
+                Some(key) => return Found::Key(key),
+                None => unusable = true,
+            }
+        }
+        if unusable {
+            Found::Unusable
+        } else {
+            Found::Nothing
+        }
     }
 
     /// The cipher of the key, making one as [`Store::key`] does.
@@ -323,6 +366,33 @@ mod tests {
         let store = Store::new("storageKey", dir.join(".storageKey")).no_keyring();
         assert!(store.key(true, true).is_none());
         assert!(store.key(false, false).is_none());
+    }
+
+    #[test]
+    fn a_key_file_that_is_not_a_key_is_never_replaced() {
+        let dir = dir("unusable");
+        let file = dir.join(".storageKey");
+        std::fs::write(&file, "not a key").unwrap();
+        let store = Store::new("storageKey", &file).no_keyring();
+        assert!(store.key(true, false).is_none());
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "not a key");
+    }
+
+    #[test]
+    fn processes_starting_at_once_get_one_key() {
+        let dir = dir("race");
+        let file = dir.join(".storageKey");
+        let keys: Vec<[u8; 32]> = (0..16)
+            .map(|_| {
+                let file = file.clone();
+                std::thread::spawn(move || Store::new("storageKey", file).no_keyring().key(true, false).unwrap())
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .map(|t| t.join().unwrap())
+            .collect();
+        assert!(keys.iter().all(|k| *k == keys[0]), "every one uses the key that was saved");
+        assert_eq!(decode_key(&std::fs::read_to_string(&file).unwrap()).unwrap(), keys[0]);
     }
 
     #[test]
