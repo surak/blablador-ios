@@ -233,7 +233,7 @@ impl App {
             proof: Default::default(),
             proof_answer: None,
             proof_pending: None,
-            ideas: crate::ideas::pick(6, &mut rand::thread_rng()),
+            ideas: crate::ideas::pick(12, &mut rand::thread_rng()),
             all_ideas: false,
             salutation: crate::ideas::greeting(chrono::Timelike::hour(&chrono::Local::now()), &mut rand::thread_rng()),
             proteins: Default::default(),
@@ -2551,10 +2551,10 @@ impl App {
     }
 }
 
-/// The empty chat: a greeting and ideas of what to ask, six at a time, or all of them with "More ideas".
+/// The empty chat: a greeting and ideas of what to ask, three rows of as many as fit, or all of them with "More ideas".
 fn welcome(ui: &mut egui::Ui, picked: &[usize], all: bool, greeting: &str, actions: &mut Vec<Action>) {
     let ideas = crate::ideas::all();
-    let shown: Vec<usize> = if all { (0..ideas.len()).collect() } else { picked.to_vec() };
+    let mut shown: Vec<usize> = if all { (0..ideas.len()).collect() } else { picked.to_vec() };
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         ui.vertical_centered(|ui| {
             ui.add_space((ui.available_height() / 5.0).max(16.0));
@@ -2562,9 +2562,14 @@ fn welcome(ui: &mut egui::Ui, picked: &[usize], all: bool, greeting: &str, actio
             ui.label(egui::RichText::new("How can I help you today?").size(24.0).weak());
             ui.weak("Ask anything. Attach PDFs or text files, or drop them here.");
             ui.add_space(16.0);
-            let width = ui.available_width().min(640.0);
+            // As wide as the chat, as many columns as fit, and (before "More ideas") three full rows: no empty
+            // band beside the ideas on a wide window.
+            let width = ui.available_width().min(1400.0);
             ui.set_max_width(width);
-            let columns = if width > 520.0 { 2 } else { 1 };
+            let columns = ((width + 8.0) / 308.0).floor().clamp(1.0, 4.0) as usize;
+            if !all {
+                shown.truncate(columns * 3);
+            }
             let cell = (width - 8.0 * (columns as f32 - 1.0)) / columns as f32;
             for row in shown.chunks(columns) {
                 ui.horizontal(|ui| {
