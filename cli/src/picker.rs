@@ -108,7 +108,10 @@ pub fn search<'a>(all: &'a [Entry], query: &str) -> Vec<&'a Entry> {
     if words.is_empty() {
         return all.iter().collect();
     }
-    let has = |e: &Entry, w: &str| e.title.to_lowercase().contains(w) || e.place.to_lowercase().contains(w) || e.text.contains(w);
+    // An id, or the start of one, finds its conversation too.
+    let has = |e: &Entry, w: &str| {
+        e.title.to_lowercase().contains(w) || e.place.to_lowercase().contains(w) || e.text.contains(w) || e.id.to_lowercase().starts_with(w)
+    };
     let mut found: Vec<(bool, &Entry)> =
         all.iter().filter(|e| words.iter().all(|w| has(e, w))).map(|e| (words.iter().all(|w| e.title.to_lowercase().contains(w)), e)).collect();
     // Stable: newest first within titles that match and within the rest.
@@ -2144,6 +2147,24 @@ pub fn found_text(query: &str) -> String {
 mod tests {
     use super::*;
     use event::KeyEvent;
+
+    #[test]
+    fn the_search_finds_an_id_or_its_start() {
+        let entry = |id: &str, title: &str| Entry {
+            id: id.into(),
+            title: title.into(),
+            branch: None,
+            local: true,
+            place: "/tmp".into(),
+            when: 0.0,
+            preview: String::new(),
+            text: String::new(),
+        };
+        let all = vec![entry("20261220-115617-e75a91", "Langton's ant"), entry("20261220-120000-aaaaaa", "Other")];
+        let found = search(&all, "20261220-115617-e75a9");
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].title, "Langton's ant");
+    }
 
     fn ctrl(c: char) -> KeyEvent {
         KeyEvent::new(KeyCode::Char(c), KeyModifiers::CONTROL)

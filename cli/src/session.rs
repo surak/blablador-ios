@@ -508,6 +508,22 @@ impl Session {
     /// The most recent session started in `cwd`.
     /// The one session whose title is exactly `name` (ignoring case), so `bla -r "my name"` needn't open the picker.
     /// Two with the same title are ambiguous, and then the picker decides.
+    /// The one session whose id starts with `prefix`, at least 8 characters of it: an id typed short, or cut off
+    /// when copied, still opens what it names.
+    pub fn by_id_prefix(prefix: &str) -> Option<String> {
+        let prefix = prefix.trim();
+        if prefix.len() < 8 || !valid_id(prefix) {
+            return None;
+        }
+        let mut found = std::fs::read_dir(dir()).ok()?.flatten().filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let id = name.strip_suffix(".jsonl")?;
+            id.starts_with(prefix).then(|| id.to_string())
+        });
+        let first = found.next()?;
+        found.next().is_none().then_some(first)
+    }
+
     pub fn by_name(name: &str) -> Option<String> {
         let name = name.trim().to_lowercase();
         if name.is_empty() {
@@ -673,6 +689,17 @@ mod tests {
         b.rename(&name).unwrap();
         assert_eq!(Session::by_name(&name), None);
         assert_eq!(Session::by_name("  "), None);
+    }
+
+    #[test]
+    fn an_id_typed_short_opens_the_one_it_starts() {
+        let cwd = util::test_home().join(util::random_hex(10));
+        let mut a = Session::new(&cwd, "m");
+        a.push(Message::user("one"));
+        let short = &a.id[..a.id.len() - 1];
+        assert_eq!(Session::by_id_prefix(short).as_deref(), Some(a.id.as_str()));
+        assert_eq!(Session::by_id_prefix(&a.id[..7]), None, "too short to name one");
+        assert_eq!(Session::by_id_prefix("../etc"), None);
     }
 
     #[test]

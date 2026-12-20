@@ -349,6 +349,8 @@ fn main() {
             id.clone()
         } else if let Some(named) = Session::by_name(id) {
             named
+        } else if let Some(found) = Session::by_id_prefix(id) {
+            found
         } else {
             if !std::io::stdin().is_terminal() || !std::io::stdout().is_terminal() || args.json {
                 fail("An interactive terminal is required to pick a session. Use bla sessions, then bla -r ID.");
