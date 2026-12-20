@@ -5,15 +5,17 @@ import XCTest
 /// Codebase outage, a key not accepted yet — or the greeting loses the name until the app is reinstalled.
 @MainActor
 final class GreetingNameTests: XCTestCase {
-    private var savedEndpoint: String!
+    /// The stored value itself: restoring through `BlabladorAPI.endpoint` would leave the default saved in the
+    /// test runner's defaults when none was set.
+    private var savedEndpoint: String?
 
     override func setUp() {
         super.setUp()
-        savedEndpoint = BlabladorAPI.endpoint
+        savedEndpoint = UserDefaults.standard.string(forKey: "apiEndpoint")
     }
 
     override func tearDown() {
-        BlabladorAPI.endpoint = savedEndpoint
+        if let savedEndpoint { UserDefaults.standard.set(savedEndpoint, forKey: "apiEndpoint") } else { UserDefaults.standard.removeObject(forKey: "apiEndpoint") }
         MockServer.stop()
         super.tearDown()
     }

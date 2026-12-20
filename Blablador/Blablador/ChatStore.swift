@@ -1221,6 +1221,7 @@ final class ChatStore: ObservableObject {
         running[currentID]?.cancel()
         running[currentID] = nil
         for approval in approvals where approval.chat == currentID { answer(approval.id, .deny) }
+        for offer in folderOffers where offer.chat == currentID { answerFolder(offer.id, nil) }
     }
 
     // MARK: - Agent
@@ -1235,14 +1236,66 @@ final class ChatStore: ObservableObject {
         set {
             if currentID == nil {
                 pendingWorkspace = newValue?.path
-            } else {
-                if let currentID { chatAllowed = chatAllowed.filter { !$0.hasPrefix("\(currentID)|") } }
-                update {
-                    $0.workspace = newValue?.path
-                    $0.allowsCommands = nil
-                }
+            } else if let currentID {
+                setWorkspace(newValue, chat: currentID)
             }
         }
+    }
+
+    /// Sets a chat's folder as the folder button does: grants given in the chat end, rules stay as they are.
+    private func setWorkspace(_ folder: URL?, chat id: UUID) {
+        chatAllowed = chatAllowed.filter { !$0.hasPrefix("\(id)|") }
+        updateChat(id) {
+            $0.workspace = folder?.path
+            $0.allowsCommands = nil
+        }
+    }
+
+    /// The model asked to work in a folder (work_on_folder) and waits for the user's answer.
+    struct FolderOffer: Identifiable {
+        let id = UUID()
+        let chat: UUID
+        let reason: String
+        let suggested: URL?
+    }
+
+    @Published private(set) var folderOffers: [FolderOffer] = []
+    private var folderContinuations: [UUID: CheckedContinuation<URL?, Never>] = [:]
+
+    var folderOffer: FolderOffer? { folderOffers.first { $0.chat == currentID } }
+
+    /// The user's answer to the open chat's offer: a folder, or nil for Not now.
+    func answerFolderOffer(_ folder: URL?) {
+        if let offer = folderOffer { answerFolder(offer.id, folder) }
+    }
+
+    private func answerFolder(_ id: UUID, _ folder: URL?) {
+        folderOffers.removeAll { $0.id == id }
+        folderContinuations.removeValue(forKey: id)?.resume(returning: folder)
+    }
+
+    /// The folder an agent worked in most recently, in any saved chat.
+    var lastAgentFolder: String? {
+        library.conversations.filter { $0.workspace != nil }.max { $0.updatedAt < $1.updatedAt }?.workspace
+    }
+
+    /// Shows the offer and waits; a stopped reply counts as Not now.
+    private func offerFolder(chat: UUID, reason: String, path: String?) async -> URL? {
+        let offer = FolderOffer(chat: chat, reason: reason, suggested: WorkOnFolder.suggestion(path: path, last: lastAgentFolder))
+        guard !Task.isCancelled else { return nil }
+        if chat != currentID || !Self.appIsActive {
+            Notifier.notify(title: "Blablador needs your OK", body: "Work in a folder?", chat: chat)
+        }
+        let id = offer.id
+        let folder = await withTaskCancellationHandler {
+            await withCheckedContinuation { continuation in
+                folderContinuations[id] = continuation
+                folderOffers.append(offer)
+            }
+        } onCancel: {
+            Task { @MainActor in self.answerFolder(id, nil) }
+        }
+        return Task.isCancelled ? nil : folder
     }
 
     /// Kinds of tools the user allowed for one chat ("<chat>|<kind>"), until the app quits.
@@ -1595,6 +1648,10 @@ final class ChatStore: ObservableObject {
 #endif
         if !skills.skills.isEmpty { tools.append(SkillTools.use) }
         if folder != nil { tools += AgentTools.definitions }
+#if os(macOS)
+        // Outside agent mode the model may ask for a folder; only the user's answer switches the chat.
+        if folder == nil { tools.append(WorkOnFolder.definition) }
+#endif
         if goal != nil { tools.append(GoalTools.tool) }
         tools = ToolPermissions.shared.filter(tools)
         let api = api
@@ -1956,6 +2013,7 @@ final class ChatStore: ObservableObject {
     /// files, calendars, contacts), so text planted there can't write itself into every future chat.
     @discardableResult
     private func runTurn(model: String, messages: [[String: Any]], tools: [[String: Any]], replyID: UUID, chatID: UUID, workspace: URL? = nil, outsideContent: Bool = false, mcp: [MCPTool] = []) async throws -> Bool {
+        var workspace = workspace
         var outsideContent = outsideContent
         var known = knownAddresses(chatID)
         var messages = messages
@@ -2181,6 +2239,17 @@ final class ChatStore: ObservableObject {
                     if let index = message.trace?.calls.firstIndex(where: { $0.id == traced.id }) { message.trace?.calls[index] = traced }
                 }
                 messages.append(["role": "tool", "tool_call_id": call.id, "content": output])
+                // The user said yes to work_on_folder: the same turn goes on as an agent turn in that folder.
+                if workspace == nil, call.name == WorkOnFolder.name, let path = chat(chatID)?.workspace {
+                    let folder = URL(fileURLWithPath: path, isDirectory: true)
+                    workspace = folder
+                    outsideContent = true
+                    tools.removeAll { ($0["function"] as? [String: Any])?["name"] as? String == WorkOnFolder.name }
+                    tools += ToolPermissions.shared.filter(AgentTools.definitions)
+                    if messages.first?["role"] as? String == "system" {
+                        messages[0]["content"] = (messages[0]["content"] as? String ?? "") + "\n\n" + AgentTools.systemPrompt(workspace: folder)
+                    }
+                }
             }
             updateMessage(replyID) { $0.status = checking ? "Checking the result…" : PotatoVerbs.random }
         }
@@ -2340,6 +2409,15 @@ final class ChatStore: ObservableObject {
             } catch {
                 return ("Speech tool failed: \(error.localizedDescription)", .failed)
             }
+        } else if name == WorkOnFolder.name {
+            if let workspace { return ("This chat already works in \(workspace.path).", .done) }
+            updateMessage(replyID) { $0.status = "Waiting for your answer…" }
+            let reason = arguments["reason"] as? String ?? ""
+            guard let folder = await offerFolder(chat: chatID, reason: reason, path: arguments["path"] as? String) else {
+                return (WorkOnFolder.declined, .denied)
+            }
+            setWorkspace(folder, chat: chatID)
+            return (WorkOnFolder.accepted(folder), .done)
         } else if let workspace, AgentTools.names.contains(name) {
             outsideContent = true
             return await runAgentTool(name, arguments, in: workspace, replyID: replyID, chatID: chatID)

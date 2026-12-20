@@ -105,7 +105,7 @@ enum AgentTools {
         ], required: ["command"])
     ]
 
-    private static func function(_ name: String, _ description: String, _ properties: [String: Any], required: [String]) -> [String: Any] {
+    static func function(_ name: String, _ description: String, _ properties: [String: Any], required: [String]) -> [String: Any] {
         ["type": "function", "function": [
             "name": name, "description": description,
             "parameters": ["type": "object", "properties": properties, "required": required]
@@ -452,5 +452,34 @@ enum AgentTools {
         let middle = text.dropFirst(head).dropLast(tail)
         let lines = middle.filter { $0 == "\n" }.count
         return String(text.prefix(head)) + "\n[… \(omitted) characters (\(lines) lines) left out …]\n" + String(text.suffix(tail))
+    }
+}
+
+/// The way into agent mode from a normal chat on the Mac: the model asks, the user picks a folder or says not now.
+/// The chat never switches without that answer.
+enum WorkOnFolder {
+    static let name = "work_on_folder"
+    static let definition = AgentTools.function(name, "Ask the user to switch this chat to agent mode, to work with files or run commands in a folder. Use only when the request needs them.", [
+        "path": ["type": "string", "description": "A folder the user named, if any."],
+        "reason": ["type": "string", "description": "One short sentence on what you would do there."]
+    ], required: ["reason"])
+
+    static let declined = "The user said not now: this chat has no folder. Answer as well as you can without files or commands, and don't ask for a folder again for this request."
+
+    static func accepted(_ folder: URL) -> String {
+        "The user chose \(folder.path). This chat is now in agent mode with tools for files and commands there. Carry on with the request."
+    }
+
+    /// The folder to suggest: one the model passed if it exists, else the last folder an agent worked in.
+    static func suggestion(path: String?, last: String?) -> URL? {
+        for candidate in [path, last] {
+            guard var path = candidate?.trimmingCharacters(in: .whitespacesAndNewlines), !path.isEmpty else { continue }
+            path = (path as NSString).expandingTildeInPath
+            var isDirectory: ObjCBool = false
+            if FileManager.default.fileExists(atPath: path, isDirectory: &isDirectory), isDirectory.boolValue {
+                return URL(fileURLWithPath: path, isDirectory: true).standardizedFileURL
+            }
+        }
+        return nil
     }
 }

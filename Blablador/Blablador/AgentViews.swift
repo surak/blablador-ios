@@ -182,6 +182,46 @@ struct CommandApprovalCard: View {
 }
 
 #if os(macOS)
+/// The model asked to work in a folder (work_on_folder). Nothing changes until the user answers here.
+struct FolderOfferCard: View {
+    let offer: ChatStore.FolderOffer
+    let onAnswer: (URL?) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label { Text("Work on this in a folder?") } icon: { ToolIcon(name: "folder.badge.gearshape", size: 20) }
+                .scaledFont(.subheadline, weight: .semibold)
+            if !offer.reason.isEmpty {
+                Text(offer.reason).scaledFont(.callout)
+            }
+            Text(offer.suggested.map { "Agent mode can read, edit and run commands in \($0.path)." }
+                 ?? "Agent mode can read, edit and run commands in a folder you choose.")
+                .scaledFont(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Button("Not now", role: .cancel) { onAnswer(nil) }
+                    .keyboardShortcut(.cancelAction)
+                Spacer()
+                if let folder = offer.suggested {
+                    Button("Choose another…") { if let url = chooseWorkspace() { onAnswer(url) } }
+                    Button("Use this folder") { onAnswer(folder) }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                } else {
+                    Button("Choose a folder…") { if let url = chooseWorkspace() { onAnswer(url) } }
+                        .keyboardShortcut(.defaultAction)
+                        .buttonStyle(.borderedProminent)
+                }
+            }
+        }
+        .padding(12)
+        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 16))
+        .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Theme.gradient, lineWidth: 1.5))
+        .padding(.horizontal)
+        .frame(maxWidth: 800)
+    }
+}
+
 /// Folder picker for agent mode.
 @MainActor
 func chooseWorkspace() -> URL? {

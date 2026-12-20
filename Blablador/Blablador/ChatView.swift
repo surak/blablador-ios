@@ -272,6 +272,12 @@ struct ChatView: View {
                 CommandApprovalCard(approval: approval) { store.answerApproval($0) }
                     .transition(.move(edge: .bottom).combined(with: .opacity))
             }
+#if os(macOS)
+            if let offer = store.folderOffer {
+                FolderOfferCard(offer: offer) { store.answerFolderOffer($0) }
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+#endif
             if let goal = store.current?.goal {
                 GoalBanner(goal: goal)
             }
@@ -320,6 +326,7 @@ struct ChatView: View {
             }
         }
         .animation(.spring(duration: 0.25), value: store.commandApproval?.id)
+        .animation(.spring(duration: 0.25), value: store.folderOffer?.id)
         .animation(.spring(duration: 0.25), value: store.queued.map(\.id))
         .onChange(of: store.currentID) { _, _ in store.sendQueued() }
         .background(Theme.background)
