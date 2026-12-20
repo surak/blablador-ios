@@ -117,8 +117,21 @@ fn keyring_allowed(keyring: bool) -> bool {
 
 enum Found {
     Key([u8; 32]),
-    Unusable,
+    Unusable(Why),
     Nothing,
+}
+
+/// Why no key can be had, in words a person can act on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Why {
+    /// The keyring is locked or refused to answer.
+    KeyringRefused,
+    /// The keyring entry holds something that is not a key (another program's, or an older app's).
+    EntryNotAKey,
+    /// The key file holds something that is not a key.
+    FileNotAKey,
+    /// Things are encrypted, but their key is gone from both places.
+    KeyGone,
 }
 
 /// Where a key is kept: the keyring entry `account`, else a file only the user can read.
@@ -146,6 +159,31 @@ impl Store {
         format!("keyring entry {SERVICE}/{}, or {}", self.account, self.file.display())
     }
 
+    /// Why [`Store::key`] has nothing to give, or `None` when it has a key (or may make one).
+    pub fn why_no_key(&self, sealed_exists: bool) -> Option<Why> {
+        match self.existing() {
+            Found::Key(_) => None,
+            Found::Unusable(why) => Some(why),
+            Found::Nothing if sealed_exists => Some(Why::KeyGone),
+            Found::Nothing => None,
+        }
+    }
+
+    /// Where the key is looked for, said plainly: the keyring's name on this system and the file.
+    pub fn keyring_name() -> &'static str {
+        if cfg!(target_os = "macos") {
+            "the Keychain"
+        } else if cfg!(windows) {
+            "Windows Credential Manager"
+        } else {
+            "the system keyring"
+        }
+    }
+
+    pub fn file(&self) -> &Path {
+        &self.file
+    }
+
     fn entry(&self) -> Option<keyring::Entry> {
         if !keyring_allowed(self.keyring) {
             return None;
@@ -163,7 +201,7 @@ impl Store {
     pub fn key(&self, may_create: bool, sealed_exists: bool) -> Option<[u8; 32]> {
         match self.existing() {
             Found::Key(key) => return Some(key),
-            Found::Unusable => return None,
+            Found::Unusable(_) => return None,
             Found::Nothing => {}
         }
         if !may_create || sealed_exists {
@@ -177,7 +215,7 @@ impl Store {
         // Another one may have made it while this one waited.
         match self.existing() {
             Found::Key(key) => return Some(key),
-            Found::Unusable => return None,
+            Found::Unusable(_) => return None,
             Found::Nothing => {}
         }
         let mut key = [0u8; 32];
@@ -205,27 +243,26 @@ impl Store {
     /// What is saved: a key, nothing at all, or something that must be left alone (an entry that is not a key, or
     /// a keyring that refuses to answer).
     fn existing(&self) -> Found {
-        let mut unusable = false;
+        let mut unusable = None;
         if let Some(entry) = self.entry() {
             match entry.get_password() {
                 Ok(text) => match decode_key(&text) {
                     Some(key) => return Found::Key(key),
-                    None => unusable = true,
+                    None => unusable = Some(Why::EntryNotAKey),
                 },
                 Err(keyring::Error::NoEntry) => {}
-                Err(_) => unusable = true,
+                Err(_) => unusable = Some(Why::KeyringRefused),
             }
         }
         if let Ok(text) = std::fs::read_to_string(&self.file) {
             match decode_key(&text) {
                 Some(key) => return Found::Key(key),
-                None => unusable = true,
+                None => unusable = unusable.or(Some(Why::FileNotAKey)),
             }
         }
-        if unusable {
-            Found::Unusable
-        } else {
-            Found::Nothing
+        match unusable {
+            Some(why) => Found::Unusable(why),
+            None => Found::Nothing,
         }
     }
 
@@ -376,6 +413,7 @@ mod tests {
         let store = Store::new("storageKey", &file).no_keyring();
         assert!(store.key(true, false).is_none());
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "not a key");
+        assert_eq!(store.why_no_key(false), Some(Why::FileNotAKey));
     }
 
     #[test]

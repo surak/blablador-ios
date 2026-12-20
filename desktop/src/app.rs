@@ -2742,6 +2742,9 @@ impl eframe::App for App {
             egui::Panel::top("unsaved").show(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {problem}"));
+                    if ui.button("Retry").clicked() {
+                        crate::storage::retry_key();
+                    }
                 });
             });
         }

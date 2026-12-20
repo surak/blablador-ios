@@ -89,15 +89,37 @@ pub fn check_key() {
     }
 }
 
-/// Why nothing is being saved, while that is so: the warning the window shows.
+/// Why nothing is being saved, while that is so: the warning the window shows, in words saying what to do.
 pub fn save_problem() -> Option<String> {
     if !UNSAVED.load(std::sync::atomic::Ordering::Relaxed) {
         return None;
     }
-    Some(format!(
-        "Chats and settings aren't being saved: the key that encrypts them can't be read ({}). Allow Blablador in the keyring when it asks, or check that the entry is there.",
-        store().describe()
-    ))
+    let store = store();
+    let keyring = blablador_vault::Store::keyring_name();
+    let file = store.file().display().to_string();
+    use blablador_vault::Why;
+    Some(match store.why_no_key(any_sealed(&data_dir())) {
+        Some(Why::KeyringRefused) => format!(
+            "Nothing is being saved: {keyring} didn't let Blablador read its encryption key. Unlock it (or click Allow when it asks), then press Retry."
+        ),
+        Some(Why::EntryNotAKey) => format!(
+            "Nothing is being saved: the \"storageKey\" entry for Blablador in {keyring} doesn't hold a key this app can use. If an older Blablador wrote it, update that app; it is left untouched so nothing it encrypted is lost."
+        ),
+        Some(Why::FileNotAKey) => format!(
+            "Nothing is being saved: the key file {file} is damaged. Put back a copy of it if you have one, then press Retry. It is left untouched so nothing is lost."
+        ),
+        Some(Why::KeyGone) => format!(
+            "Nothing is being saved: your chats here are encrypted, but their key is missing from {keyring} and from {file}. Restore the key and press Retry, or move the folder {} away to start fresh.",
+            data_dir().display()
+        ),
+        None => "Nothing was saved a moment ago because the encryption key couldn't be read. Press Retry.".to_string(),
+    })
+}
+
+/// Looks for the key again after the user fixed it.
+pub fn retry_key() {
+    UNSAVED.store(false, std::sync::atomic::Ordering::Relaxed);
+    check_key();
 }
 
 pub fn read(path: &Path) -> Option<Vec<u8>> {
@@ -165,7 +187,7 @@ mod tests {
         let store = blablador_vault::Store::new("storageKey", dir.join(".storageKey")).no_keyring();
         assert!(store.cipher(false).is_none());
         super::UNSAVED.store(true, std::sync::atomic::Ordering::Relaxed);
-        assert!(super::save_problem().unwrap().contains("aren't being saved"));
+        assert!(super::save_problem().unwrap().starts_with("Nothing is being saved"));
         super::UNSAVED.store(false, std::sync::atomic::Ordering::Relaxed);
         let _ = std::fs::remove_dir_all(dir);
     }
