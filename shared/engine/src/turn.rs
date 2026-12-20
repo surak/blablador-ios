@@ -74,6 +74,11 @@ pub trait Harness {
     /// Adds a message to the conversation (and to whatever log the host keeps).
     fn push(&mut self, message: Message);
     fn tools(&self) -> &[Arc<dyn Tool>];
+    /// The tool schemas for the next request, read at every step, so a group turned on mid-turn (`enable_tools`) is
+    /// sent from the next step (#260). None: the turn's own `schemas`.
+    fn schemas(&self) -> Option<Vec<Value>> {
+        None
+    }
     fn cwd(&self) -> &Path;
     /// Before each model request: mail to take in, compaction.
     fn before_request(&mut self) {}
@@ -229,8 +234,10 @@ pub fn run(turn: &Turn, host: &mut dyn Harness, events: &mut dyn Events) -> Resu
         steps += 1;
         host.before_request();
         let reply = {
+            let fresh = if last_step { None } else { host.schemas() };
             let messages = host.messages();
-            let request = Request { model: turn.model, system: turn.system, messages, tools: if last_step { &[] } else { turn.schemas }, effort: turn.effort };
+            let tools: &[Value] = if last_step { &[] } else { fresh.as_deref().unwrap_or(turn.schemas) };
+            let request = Request { model: turn.model, system: turn.system, messages, tools, effort: turn.effort };
             let prompt_bytes = request.bytes(turn.provider.takes_reasoning(turn.model));
             let sent = Instant::now();
             let mut first: Option<Instant> = None;

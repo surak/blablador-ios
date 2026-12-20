@@ -1105,3 +1105,30 @@ fn a_call_written_as_text_is_run() {
     assert!(messages[3]["content"].as_str().unwrap().contains("secret words"));
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A group turned on with `enable_tools` sends its tools from the next step of the same turn, as its description says
+/// (#260): the tool list was read once per turn, so the model was told the tools were there and never got them.
+#[test]
+fn tools_turned_on_mid_turn_are_sent_on_the_next_step() {
+    let dir = temp();
+    let (address, seen) = fake_server(vec![vec![call("c", "enable_tools", json!({"groups": ["artifacts"]}))], vec![text("ok")]]);
+    let provider = openai::OpenAi::new(&address, "test-key".into(), false).unwrap();
+    let plugins: Vec<Arc<dyn Plugin>> = vec![
+        Arc::new(openai::OpenAiPlugin::new(provider)),
+        Arc::new(permissions::Permissions::new(permissions::Mode::Default, &[], &[], &[], false)),
+        Arc::new(CoreTools::new()),
+        Arc::new(crate::plugins::toolbox::Toolbox::all_off()),
+        Arc::new(crate::plugins::artifacts::Artifacts),
+    ];
+    let host = Host::new(plugins);
+    let provider = host.provider("openai").unwrap();
+    let mut agent = Agent::new(host, provider, Session::new(&dir, "m"), "m".into());
+    agent.turn("keep this as an artifact", &mut Recorder::default()).unwrap();
+    let requests = seen.lock().unwrap();
+    let names = |i: usize| -> Vec<String> {
+        requests[i]["tools"].as_array().unwrap().iter().map(|t| t["function"]["name"].as_str().unwrap().to_string()).collect()
+    };
+    assert!(!names(0).contains(&"artifact_write".to_string()), "off until asked for");
+    assert!(names(1).contains(&"artifact_write".to_string()), "{:?}", names(1));
+    let _ = std::fs::remove_dir_all(dir);
+}

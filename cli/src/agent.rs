@@ -246,15 +246,7 @@ impl Agent {
             name(&text);
         }
         self.session.push(Message::user(text));
-        let mut schemas = self.host.schemas();
-        if self.spoken {
-            // Only while the user talks: ending voice mode is something they say in their own words, in any language,
-            // so the model decides it, not a list of phrases.
-            schemas.push(serde_json::json!({
-                "type": "function",
-                "function": {"name": crate::voice::END_TOOL, "description": crate::voice::END_TOOL_DESCRIPTION, "parameters": {"type": "object", "properties": {}}}
-            }));
-        }
+        let schemas = schemas_for(&self.host, self.spoken);
         // A goal is meant to be worked through without coming back to the user, so it gets its own step budget
         // and the nudges that keep it going aren't capped separately: the budget bounds them too. Read once, so a
         // goal that is settled halfway through still gets to write its answer.
@@ -476,7 +468,24 @@ impl Seat<'_> {
     }
 }
 
+/// The tool schemas, plus the tool that ends voice mode while the user talks: ending it is something they say in
+/// their own words, in any language, so the model decides it, not a list of phrases.
+fn schemas_for(host: &Host, spoken: bool) -> Vec<serde_json::Value> {
+    let mut schemas = host.schemas();
+    if spoken {
+        schemas.push(serde_json::json!({
+            "type": "function",
+            "function": {"name": crate::voice::END_TOOL, "description": crate::voice::END_TOOL_DESCRIPTION, "parameters": {"type": "object", "properties": {}}}
+        }));
+    }
+    schemas
+}
+
 impl Harness for Seat<'_> {
+    fn schemas(&self) -> Option<Vec<serde_json::Value>> {
+        Some(schemas_for(self.host, self.spoken))
+    }
+
     fn messages(&self) -> &[Message] {
         &self.session.messages
     }

@@ -16,6 +16,12 @@ impl Toolbox {
         let names = from_settings.iter().cloned().chain(inherited.split(',').map(str::to_string));
         Toolbox { groups: ToolGroups::new(names) }
     }
+
+    /// Every group off, whatever the environment says: tests elsewhere turn groups on, and that is process-wide.
+    #[cfg(test)]
+    pub fn all_off() -> Toolbox {
+        Toolbox { groups: ToolGroups::default() }
+    }
 }
 
 impl Plugin for Toolbox {
