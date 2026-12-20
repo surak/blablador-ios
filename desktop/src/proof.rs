@@ -109,6 +109,10 @@ fn render(s: &Shared) -> String {
 
 /// A chat title from what was asked.
 pub fn title(request: &str) -> String {
+    if let Some(rest) = request.strip_prefix("/paper") {
+        let rest = rest.trim();
+        return if rest.is_empty() { "Paper".into() } else { format!("Paper: {}", rest.chars().take(50).collect::<String>()) };
+    }
     let rest = request.strip_prefix("/proof").unwrap_or(request).trim();
     if rest.is_empty() { "Proof".into() } else { format!("Proof: {}", rest.chars().take(50).collect::<String>()) }
 }
@@ -351,5 +355,6 @@ mod tests {
     fn titles() {
         assert_eq!(title("/proof"), "Proof");
         assert_eq!(title("/proof √2 is irrational"), "Proof: √2 is irrational");
+        assert_eq!(title("/paper Multiverses"), "Paper: Multiverses");
     }
 }

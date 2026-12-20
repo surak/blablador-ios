@@ -1519,6 +1519,11 @@ private struct ComposerView: View {
             LeanProof.shared.begin(text, store: store)
             return true
         }
+        if case let .paper(text) = action {
+            draft = ""
+            LeanProof.shared.beginPaper(text, store: store)
+            return true
+        }
 #endif
         switch action {
         case let .mode(_, ask): draft = ask
@@ -1550,6 +1555,17 @@ private struct ComposerView: View {
         case .decide: showDecision = true
         case .mapRoom: showRoomMapper = true
         case .proteins: showProteins = true
+        case let .paper(text):
+#if os(macOS)
+            if text.isEmpty {
+                draft = "/paper "
+                focused.wrappedValue = true
+            } else {
+                LeanProof.shared.beginPaper(text, store: store)
+            }
+#else
+            _ = text
+#endif
         case let .proof(text):
 #if os(macOS)
             // From the + panel the statement still has to be typed; from an idea it is given.

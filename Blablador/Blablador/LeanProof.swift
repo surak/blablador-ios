@@ -72,6 +72,11 @@ final class LeanProof: ObservableObject {
         run(command, store: store, newChat: store.current?.blaSession == nil)
     }
 
+    /// `/paper …`: a research paper by bla, in a chat of its own (or the bla chat it is typed in).
+    func beginPaper(_ topic: String, store: ChatStore) {
+        run(topic.isEmpty ? "/paper" : "/paper \(topic)", store: store, newChat: store.current?.blaSession == nil)
+    }
+
     /// A message typed in a chat bla is answering.
     func send(_ text: String, store: ChatStore) {
         run(text, store: store, newChat: false)
@@ -168,6 +173,10 @@ final class LeanProof: ObservableObject {
     }
 
     nonisolated static func title(_ request: String) -> String {
+        if request.hasPrefix("/paper") {
+            let t = String(request.dropFirst(6)).trimmingCharacters(in: .whitespaces)
+            return t.isEmpty ? "Paper" : "Paper: \(t.prefix(50))"
+        }
         let t = request.hasPrefix("/proof") ? String(request.dropFirst(6)).trimmingCharacters(in: .whitespaces) : request
         return t.isEmpty ? "Proof" : "Proof: \(t.prefix(50))"
     }
@@ -264,6 +273,15 @@ final class LeanProof: ObservableObject {
 }
 
 /// `/proof` in the composer: nil for anything else, else what follows it.
+/// `/paper` in the composer: nil for anything else, else the topic. bla's `/paper` recipe writes it.
+enum PaperCommand {
+    static func parse(_ text: String) -> String? {
+        let t = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard t == "/paper" || t.hasPrefix("/paper ") else { return nil }
+        return String(t.dropFirst("/paper".count)).trimmingCharacters(in: .whitespaces)
+    }
+}
+
 enum ProofCommand {
     static func parse(_ text: String) -> String? {
         let t = text.trimmingCharacters(in: .whitespacesAndNewlines)

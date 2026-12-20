@@ -459,6 +459,11 @@ impl App {
                 None
             }
             Command::Audit(arg) => self.audit_command(ctx, &arg),
+            // A research paper is bla's too, in a chat bla answers, like a proof.
+            Command::Paper(arg) => {
+                let request = if arg.trim().is_empty() { "/paper".to_string() } else { format!("/paper {}", arg.trim()) };
+                self.proof_in_chat(ctx, request)
+            }
             Command::Proof(arg) => {
                 let request = if arg.trim().is_empty() { "/proof".to_string() } else { format!("/proof {}", arg.trim()) };
                 self.proof_in_chat(ctx, request)

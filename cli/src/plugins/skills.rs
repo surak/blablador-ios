@@ -38,7 +38,9 @@ pub fn front_matter(text: &str) -> (Option<String>, Option<String>, &str) {
 
 /// Skills every app starts with: `shared/skills/<name>/SKILL.md`, the files Android packs and the Swift app copies.
 pub const BUILT_IN: &[(&str, &str)] =
-    &[("arxiv", include_str!("../../../shared/skills/arxiv/SKILL.md")), ("blablador-limits", include_str!("../../../shared/skills/blablador-limits/SKILL.md"))];
+    &[("arxiv", include_str!("../../../shared/skills/arxiv/SKILL.md")), ("blablador-limits", include_str!("../../../shared/skills/blablador-limits/SKILL.md")),
+        ("research-paper", include_str!("../../../shared/skills/research-paper/SKILL.md")),
+    ];
 
 /// Writes each built-in skill into `own` once (`.seeded` lists them): one the user deleted or changed stays that way.
 fn seed_built_ins(own: &Path) {

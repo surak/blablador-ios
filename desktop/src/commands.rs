@@ -33,6 +33,8 @@ pub enum Command {
     AskMode(&'static str),
     /// `/proof` and what follows it: Lean 4 proofs by bla.
     Proof(String),
+    /// `/paper` and its topic: a research paper by bla (its `/paper` recipe).
+    Paper(String),
 }
 
 /// Name, what it does (shown in the suggestions) and whether it takes an argument.
@@ -51,6 +53,7 @@ pub const TABLE: &[(&str, &str)] = &[
     ("room", "3D room from photos"),
     ("proteins", "Fold, design and sample proteins"),
     ("proof", "Prove a theorem in Lean 4 (/proof STATEMENT, setup, paper SLUG, list)"),
+    ("paper", "Research paper with checked sources and referees (/paper TOPIC)"),
     ("audit", "Security audit of a folder by several models (/audit PATH, /audit stop, /audit resume)"),
     ("btw", "Ask something aside, while the reply is written"),
     ("text", "Answers in words again (ends Image, Video or Speech mode)"),
@@ -110,6 +113,7 @@ pub fn parse(text: &str) -> Option<Command> {
         "careful" => Command::AskMode("careful"),
         "default" => Command::AskMode("default"),
         "proof" => Command::Proof(arg.to_string()),
+        "paper" => Command::Paper(arg.to_string()),
         _ => return None,
     })
 }
@@ -137,6 +141,7 @@ mod tests {
         assert_eq!(parse("/audit"), Some(Command::Audit(String::new())));
         assert_eq!(parse("/proof √2 is irrational"), Some(Command::Proof("√2 is irrational".into())));
         assert_eq!(parse("/proof"), Some(Command::Proof(String::new())));
+        assert_eq!(parse("/paper Marvel and DC multiverses"), Some(Command::Paper("Marvel and DC multiverses".into())));
         assert_eq!(parse("/etc/hosts is a file"), None);
         assert_eq!(parse("/webs"), None);
         assert_eq!(parse("/connect"), Some(Command::Connect));

@@ -614,6 +614,10 @@ final class ChatStore: ObservableObject {
             LeanProof.shared.begin(argument, store: self)
             return
         }
+        if let topic = PaperCommand.parse(trimmed) {
+            LeanProof.shared.beginPaper(topic, store: self)
+            return
+        }
         if current?.blaSession != nil {
             LeanProof.shared.send(trimmed, store: self)
             return

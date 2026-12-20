@@ -20,14 +20,17 @@ it. Check dates, names, outcomes and who did what against a primary or scholarly
 cut or marked as open. Watch for claims stated the wrong way round.
 4. Method. Say how the corpus was chosen and how it was analysed. Numbers need a basis: a score needs a scoring grid
 written down first, a reason for each score and, where possible, a second rating (another model) with the agreement;
-otherwise the paper is an interpretive analysis and gives no scores. Never count one criterion twice.
+otherwise the paper is an interpretive analysis and gives no scores: for each criterion it says which side is
+stronger, or that they are comparable, and the evidence for it, and leaves out a criterion there is no data for
+(audience, sales). Never count one criterion twice.
 5. Write. IMRaD, adapted to the field: title, structured abstract (about 200 words), keywords, introduction and
 research question, literature and theoretical framework, corpus and method, results, discussion (with
 counterarguments and limits), conclusion, references in one style (APA, Chicago, or the field's). paper/paper.tex as
 a LaTeX article (or paper.md if there is no TeX), built to paper.pdf with bash (`tectonic paper.tex`, or `pdflatex`)
 until it compiles. README.md: a plain-language summary.
 6. Check the citations. Go through the paper once for every citation: the number points to the reference that says
-it, and that reference is in the list; every reference is cited; no two entries are the same work.
+it, and that reference is in the list; every work the text names as a source (a book, an issue, a film) has an entry;
+every reference is cited; no two entries are the same work.
 7. Referees. Start two helpers with the agent tool, kind explore, one on alias-large and one on alias-huge. Give each
 paper.tex, sources.md and claims.md and this checklist: the research question is answerable and answered; every
 factual claim is supported by the cited source and is right (they search to check the ones that matter); every
@@ -36,7 +39,9 @@ date; scores, if any, have a grid and reasons and nothing is counted twice; the 
 content; the authorship note and acknowledgement below are there. Each answers with accept, or the list of required
 changes; save each report as paper/referee-N.md. Revise and rebuild after each round until both accept; at most 4
 rounds, then report what is still disputed.
-8. Tell the user where paper.pdf is, the research question, what the referees found and what is still open.
+8. Tell the user where paper.pdf is, the research question, what changed since their draft if there was one, what
+the referees found, and a "Still to check" list: placeholders (author, affiliation), any reference whose record you
+could not confirm, and every claim marked open.
 
 Authorship and acknowledgement, required:
 - The author is the user. Ask for their name if you do not know it. A language model is never an author.

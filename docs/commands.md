@@ -73,6 +73,7 @@ platform integrations and alternate names for CLI features.
 | `/text` `/image` `/video` `/speech` | Yes | Yes | Yes | Yes | Select a reply mode. `/text` ends a media mode. |
 | `/talk` | Yes | Yes | Yes | Yes | Voice conversation, corresponding to CLI `/voice`. |
 | `/proof` | via bla | via bla | — | — | Runs bla's `/proof` recipe (in the terminal a recipe like `/review`, see `/skills`) and keeps the bla session for follow-up messages. `/proof setup` is bla's `/lean setup`, `/proof status` and `list` its `/lean`, and `/proof paper` its `/proof-paper` with the user as author. In the terminal `/swarm /proof STATEMENT` asks for a team, which is CLI only. |
+| `/paper` | via bla | via bla | skill | skill | Runs bla's `/paper` recipe in a chat bla answers, like `/proof`: a research question, checked scholarly sources, every claim matched to its citation, two referees on other models and a PDF. iOS and Android have no bla: the built-in `research-paper` skill gives the model the same checklist without referees. |
 | `/clone` `/voices` | Yes | — | Yes | Yes | Create or manage voices. |
 | `/web` | Yes | Yes | Yes | Yes | Toggle search. CLI search is a tool. |
 | `/images` `/python` `/calendar` | Yes | — | Yes | Yes | Toggle tools. `/images` differs from `/image`. |

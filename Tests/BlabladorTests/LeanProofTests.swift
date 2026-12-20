@@ -10,6 +10,13 @@ final class LeanProofTests: XCTestCase {
         XCTAssertNil(ProofCommand.parse("prove it"))
     }
 
+    func testPaperCommand() {
+        XCTAssertEqual(PaperCommand.parse("/paper Marvel and DC"), "Marvel and DC")
+        XCTAssertEqual(PaperCommand.parse("/paper"), "")
+        XCTAssertNil(PaperCommand.parse("/papers"))
+        XCTAssertEqual(LeanProof.title("/paper Multiverses"), "Paper: Multiverses")
+    }
+
     func testApprovalLines() {
         XCTAssertEqual(BlaLine.parse(#"{"type":"approval","name":"bash","summary":"cp paper.pdf ~/Downloads","reason":"outside"}"#),
                        .approval(name: "bash", summary: "cp paper.pdf ~/Downloads", reason: "outside"))
