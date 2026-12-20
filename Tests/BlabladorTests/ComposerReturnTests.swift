@@ -31,4 +31,13 @@ final class ComposerReturnTests: XCTestCase {
             }
         }
     }
+
+    /// With "Send with Cmd+Enter", Return makes the line and Cmd/Ctrl+Return sends.
+    func testCommandEnterSendsWhenChosen() {
+        XCTAssertEqual(ComposerReturn.action(commandSends: true), .newLine)
+        XCTAssertEqual(ComposerReturn.action(shift: true, commandSends: true), .newLine)
+        XCTAssertEqual(ComposerReturn.action(command: true, commandSends: true), .send)
+        XCTAssertEqual(ComposerReturn.action(control: true, commandSends: true), .send)
+        XCTAssertEqual(ComposerReturn.action(shift: true, command: true, commandSends: true), .newLine)
+    }
 }

@@ -20,6 +20,7 @@ struct SettingsView: View {
     @AppStorage("ocrEngine") private var ocrEngine: OCREngine = .onDevice
     /// GoalTools.maxRounds, as @AppStorage so the picker follows the saved value.
     @AppStorage("goalRounds") private var goalRounds = 1000
+    @AppStorage(ComposerReturn.commandSendsKey) private var commandEnterSends = false
 
     var body: some View {
         NavigationStack {
@@ -199,6 +200,13 @@ struct SettingsView: View {
                     Text("Lets the model run Python on this device for calculations, data analysis and plots, with numpy, pandas and matplotlib. The code runs in a sandbox without access to your files; the first run downloads about 20 MB.")
                 }
 
+#if os(macOS)
+                Section {
+                    Toggle("Send with ⌘↩ (↩ makes a new line)", isOn: $commandEnterSends)
+                } footer: {
+                    Text("Off: Return sends, and Shift-Return or ⌘-Return makes a new line. On: the other way round.")
+                }
+#endif
                 Section {
                     Toggle("Check results before finishing", isOn: Binding(
                         get: { SelfCheck.enabled },

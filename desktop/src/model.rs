@@ -233,6 +233,8 @@ pub struct Settings {
     /// The last folder agent mode worked in, suggested when the model asks for a folder.
     pub last_workspace: Option<String>,
     pub dark: bool,
+    /// Cmd/Ctrl+Enter sends and Enter makes a new line, for those who prefer it; off: Enter sends.
+    pub command_enter_sends: bool,
     /// Video mode's length in seconds and shape (16:9, 9:16, 1:1).
     pub video_seconds: u32,
     pub video_aspect: String,
@@ -265,6 +267,7 @@ impl Default for Settings {
             workspace: None,
             last_workspace: None,
             dark: true,
+            command_enter_sends: false,
             video_seconds: 4,
             video_aspect: "16:9".into(),
             speech_language: String::new(),

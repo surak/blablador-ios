@@ -1928,7 +1928,8 @@ private extension View {
         onKeyPress(keys: [.return], phases: .down) { press in
             switch ComposerReturn.action(shift: press.modifiers.contains(.shift),
                                          command: press.modifiers.contains(.command),
-                                         control: press.modifiers.contains(.control)) {
+                                         control: press.modifiers.contains(.control),
+                                         commandSends: ComposerReturn.commandSends) {
             case .send:
                 if canSend() { send() }
                 return .handled
@@ -1950,9 +1951,17 @@ private extension View {
 enum ComposerReturn {
     enum Action { case send, newLine }
 
+    /// The setting "Send with Cmd+Enter": Enter makes a new line and Cmd+Enter (or Ctrl+Enter) sends.
+    static let commandSendsKey = "commandEnterSends"
+    static var commandSends: Bool { UserDefaults.standard.bool(forKey: commandSendsKey) }
+
     /// Enter sends. Any modifier — Shift for a line, Cmd or Ctrl for the habit — makes a new line instead.
-    static func action(shift: Bool = false, command: Bool = false, control: Bool = false) -> Action {
-        shift || command || control ? .newLine : .send
+    /// With `commandSends`, Cmd+Enter or Ctrl+Enter sends and Enter (or Shift+Enter) makes the line.
+    static func action(shift: Bool = false, command: Bool = false, control: Bool = false, commandSends: Bool = false) -> Action {
+        if commandSends {
+            return !shift && (command || control) ? .send : .newLine
+        }
+        return shift || command || control ? .newLine : .send
     }
 }
 

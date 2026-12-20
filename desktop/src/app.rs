@@ -1849,8 +1849,10 @@ impl App {
         // Plain Enter never makes a line in the box (its return key is Shift+Enter, below): it sends, or does nothing
         // while a reply is being written. Cmd/Ctrl+Enter makes a line too, as in the other apps.
         // consume_key ignores Shift unless it is asked for, so Shift+Enter is ruled out first: it makes the line.
-        let enter = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(egui::Modifiers::NONE, Key::Enter)) && !busy;
-        if focused && ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::Enter)) {
+        // With "Send with Cmd+Enter" the two swap: Cmd/Ctrl+Enter sends and plain Enter makes the line.
+        let (send_keys, line_keys) = composer_keys(self.settings.command_enter_sends);
+        let enter = focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(send_keys, Key::Enter)) && !busy;
+        if focused && ui.input_mut(|i| !i.modifiers.shift && i.consume_key(line_keys, Key::Enter)) {
             let state = egui::TextEdit::load_state(ui.ctx(), editor_id);
             let range = state.as_ref().and_then(|s| s.cursor.char_range());
             let (_, caret) = insert_typed(&mut self.input, range.map(|r| (r.primary.index.0, r.secondary.index.0)), "\n");
@@ -2245,6 +2247,7 @@ impl App {
             ui.separator();
             let mut changed = ui.checkbox(&mut self.settings.learn, "Learn from every chat (the helper model picks facts to remember)").changed();
             changed |= ui.checkbox(&mut self.settings.search_chats, "Let the model search earlier chats").changed();
+            changed |= ui.checkbox(&mut self.settings.command_enter_sends, format!("Send with {}+Enter (Enter makes a new line)", if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" })).changed();
             if ui.checkbox(&mut self.settings.dark, "Dark appearance").changed() {
                 ctx.set_visuals(if self.settings.dark { egui::Visuals::dark() } else { egui::Visuals::light() });
                 changed = true;
@@ -3091,5 +3094,23 @@ mod key_tests {
         assert!(super::key_refused(r#"Server returned 401. {"error":{"message":"You must provide a valid API key.","type":"invalid_request_error","code":"invalid_api_key"}}"#));
         assert!(!super::key_refused("Server returned 429. Rate limit reached"));
         assert!(!super::key_refused("Server returned 500."));
+    }
+}
+
+/// The modifiers that send and that make a new line in the composer. Shift+Enter always makes a line.
+pub fn composer_keys(command_enter_sends: bool) -> (egui::Modifiers, egui::Modifiers) {
+    if command_enter_sends {
+        (egui::Modifiers::COMMAND, egui::Modifiers::NONE)
+    } else {
+        (egui::Modifiers::NONE, egui::Modifiers::COMMAND)
+    }
+}
+
+#[cfg(test)]
+mod composer_key_tests {
+    #[test]
+    fn the_send_key_can_be_swapped() {
+        assert_eq!(super::composer_keys(false), (egui::Modifiers::NONE, egui::Modifiers::COMMAND));
+        assert_eq!(super::composer_keys(true), (egui::Modifiers::COMMAND, egui::Modifiers::NONE));
     }
 }
