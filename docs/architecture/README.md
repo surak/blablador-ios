@@ -67,6 +67,8 @@ flowchart LR
     cli --> engine["shared/engine<br/>blablador-engine"]
     desktop --> engine
     engine --> models
+    cli --> vault["shared/vault<br/>blablador-vault"]
+    desktop --> vault
     xbox["xbox/"] -->|"two constants"| models
     android -->|"assets"| web["shared/web<br/>preview page and libraries"]
     swift2["Apple app resources"] --> web

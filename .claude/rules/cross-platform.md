@@ -32,7 +32,9 @@ the Rust clients where they support the feature. A shared product name does not 
   equivalent changes. Compare the actual result and permission scope, even for identical names.
 - Keep panel actions, slash suggestions and dispatch consistent within each client. Match whole names. Test a
   valid argument, a partial name, unknown input such as `/etc/hosts` and cancellation.
-- Enter sends. Modified Enter inserts a line break where the keyboard exposes it. Preserve Shift or Cmd/Ctrl
+- Enter sends. Modified Enter inserts a line break where the keyboard exposes it. On the Mac and the Rust desktop a
+  setting ("Send with ⌘↩", `ComposerReturn.commandSends`; desktop `command_enter_sends`) swaps them: Cmd/Ctrl+Enter
+  sends and Enter makes the line. Preserve Shift or Cmd/Ctrl
   handling in GUI clients and Shift/Alt handling in `cli/src/tui.rs`. Grow to six rows before scrolling,
   including wrapped lines. Check focus, paste and editing a queued message.
 - Check tables in Swift `MarkdownText.columnWidths`, Kotlin `ui/Markdown.kt` and Rust
