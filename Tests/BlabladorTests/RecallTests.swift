@@ -29,8 +29,20 @@ final class EmbeddingTests: XCTestCase {
 /// search_chats by meaning, against a fake embeddings and rerank server.
 @MainActor
 final class ChatFindTests: XCTestCase {
-    override func setUp() { EncryptedStorage.keychainService = "de.fz-juelich.blablador.tests" }
-    override func tearDown() { MockServer.stop() }
+    private var savedEndpoint: String?
+
+    // Embeddings are used only with Blablador's own endpoint, so these tests set it rather than depend on what an
+    // earlier test, or a run against a local proxy, left in the test runner's defaults.
+    override func setUp() {
+        EncryptedStorage.keychainService = "de.fz-juelich.blablador.tests"
+        savedEndpoint = UserDefaults.standard.string(forKey: "apiEndpoint")
+        BlabladorAPI.endpoint = BlabladorAPI.defaultEndpoint
+    }
+
+    override func tearDown() {
+        MockServer.stop()
+        if let savedEndpoint { BlabladorAPI.endpoint = savedEndpoint } else { UserDefaults.standard.removeObject(forKey: "apiEndpoint") }
+    }
 
     func testFindsByMeaningAndReranks() async throws {
         MockServer.start { request, body in
