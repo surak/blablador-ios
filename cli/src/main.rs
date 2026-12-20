@@ -1,6 +1,7 @@
 //! bla: Blablador on the command line. A small, fast coding agent where everything is a plugin.
 #![forbid(unsafe_code)]
 
+mod acp;
 mod agent;
 mod audit;
 mod colours;
@@ -64,6 +65,7 @@ const USAGE: &str = "Usage: bla [options] [question…]
        bla audit [PATH] [options]   a security audit by several models (bla audit --help)
        bla telegram [setup|--from-hermes|status|start|stop|off|give-back]
        bla serve --telegram [--telegram-allow ID]… [--telegram-groups]
+       bla acp                      speak the Agent Client Protocol on stdin/stdout (for apps and editors)
 
 Asks Blablador and lets it work in the current folder: read, edit and write files and run commands,
 asking before it changes anything. Text piped in is added to the question:
@@ -113,6 +115,7 @@ struct Args {
     no_tools: bool,
     disabled: Vec<String>,
     json: bool,
+    acp: bool,
     list_models: bool,
     telegram: bool,
     telegram_allow: Vec<i64>,
@@ -125,6 +128,11 @@ struct Args {
 fn parse(argv: Vec<String>) -> Result<Args, String> {
     let mut a = Args::default();
     let mut it = argv.into_iter().peekable();
+    // `bla acp`: the Agent Client Protocol on stdin and stdout, with the usual options (`-m`, `--no-tools`, …).
+    if it.peek().is_some_and(|w| w == "acp") {
+        it.next();
+        a.acp = true;
+    }
     let value = |it: &mut std::iter::Peekable<std::vec::IntoIter<String>>, flag: &str| it.next().ok_or(format!("{flag} needs a value"));
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -437,22 +445,28 @@ fn main() {
         return;
     }
 
-    // The question: words, plus whatever is piped in.
+    // The question: words, plus whatever is piped in. In ACP mode stdin is the protocol stream, not a prompt.
     let mut question = args.words.join(" ");
-    let stdin_tty = std::io::stdin().is_terminal();
-    if !stdin_tty && util::stdin_is_data() {
-        let mut piped = String::new();
-        let _ = std::io::stdin().read_to_string(&mut piped);
-        if !piped.trim().is_empty() {
-            question = if question.is_empty() { piped } else { format!("{question}\n\n```\n{}\n```", piped.trim_end()) };
+    let chat;
+    if args.acp {
+        question.clear();
+        chat = false;
+    } else {
+        let stdin_tty = std::io::stdin().is_terminal();
+        if !stdin_tty && util::stdin_is_data() {
+            let mut piped = String::new();
+            let _ = std::io::stdin().read_to_string(&mut piped);
+            if !piped.trim().is_empty() {
+                question = if question.is_empty() { piped } else { format!("{question}\n\n```\n{}\n```", piped.trim_end()) };
+            }
         }
-    }
-    let chat = question.trim().is_empty();
-    if decide_first && !chat {
-        fail(&format!("{} is a decision model: run bla and type /decide, or bla -m {} to start there.", decide::MODEL, decide::MODEL));
-    }
-    if chat && !stdin_tty {
-        fail(USAGE);
+        chat = question.trim().is_empty();
+        if decide_first && !chat {
+            fail(&format!("{} is a decision model: run bla and type /decide, or bla -m {} to start there.", decide::MODEL, decide::MODEL));
+        }
+        if chat && !stdin_tty {
+            fail(USAGE);
+        }
     }
 
     // An agent is a conversation. When this process was started *as* an agent it was handed its id, and that
@@ -542,7 +556,14 @@ fn main() {
         });
     }
 
-    if args.words.first().is_some_and(|w| w == "serve") {
+    if args.acp {
+        busy.store(true, Ordering::Relaxed);
+        acp::serve(&mut agent);
+        agent.finish();
+        jobs::table().kill_all();
+        plugins::core_tools::forget_outputs();
+        registry::retire_tree();
+    } else if args.words.first().is_some_and(|w| w == "serve") {
         busy.store(true, Ordering::Relaxed);
         if let Err(e) = serve(&mut agent, &settings, &args) {
             agent.finish();

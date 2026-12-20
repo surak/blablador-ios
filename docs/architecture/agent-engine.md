@@ -77,6 +77,14 @@ provide Rust audit, proof or Telegram setup events. A fresh terminal build does 
 
 ## When a GUI starts bla
 
+[bla acp](../../cli/src/acp.rs) is the Agent Client Protocol mode (JSON-RPC 2.0, one message per line on
+stdin and stdout): the apps and editors start one bla process and use `session/new`, `session/load`,
+`session/prompt` and `session/cancel`; events stream as `session/update`, and approvals arrive as
+`session/request_permission` (allow once, allow always or reject). Slash commands such as `/proof` and
+`/paper` work in a prompt. Nothing else may write to stdout while it runs. The Mac and Rust desktop apps are
+moving their bla jobs (proofs first, then audits, then the rest) onto ACP; until a job has moved, the
+`--json` paths below still apply.
+
 ```mermaid
 sequenceDiagram
     actor User
@@ -155,7 +163,9 @@ from `working` to `working_done` and `output`, including an attached GUI.
 When changing events, inspect [CLI output](../../cli/src/ui.rs) and the corresponding parsers above. Exercise
 [LeanProofTests](../../Tests/BlabladorTests/LeanProofTests.swift),
 [SecurityAuditTests](../../Tests/BlabladorTests/SecurityAuditTests.swift) and the matching Rust tests. Verify
-session resumption separately from audit resumption.
+session resumption separately from audit resumption. For ACP changes, keep stdout free of anything but
+protocol messages and exercise [acp.rs](../../cli/src/acp.rs): initialize, session/new, prompt, permission
+answers, load and cancel.
 
 ## Inside a terminal turn
 

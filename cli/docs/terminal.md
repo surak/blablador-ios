@@ -185,3 +185,20 @@ In the chat: `/new` forgets the conversation, `/speak` turns reading aloud on an
 the chat id, `/help` lists them. Each chat keeps its own conversation. Ctrl-C stops the bridge.
 
 `BLA_TELEGRAM_API` points it at a bot API server of your own instead of Telegram's.
+
+## Agent Client Protocol
+
+`bla acp` speaks the [Agent Client Protocol](https://agentclientprotocol.com) (version 1) on stdin and
+stdout, so an app or an editor can drive bla as an agent instead of parsing `--json` events. JSON-RPC 2.0
+messages go one per line; nothing else is written to stdout while it runs. The usual options work (`-m`,
+`--mode`, `--no-tools`, …).
+
+- `initialize` reports protocol version 1 and that bla can load sessions.
+- `session/new` starts a bla session in the `cwd` it is given; `session/load` reopens one by id and replays
+  its messages as updates.
+- `session/prompt` runs one turn, slash commands included (`/proof …`, `/paper …`). Text, thinking and tool
+  calls stream as `session/update`; a command that needs approval is asked as `session/request_permission`
+  and the turn waits for allow once, allow always or reject.
+- `session/cancel` stops the turn, and its prompt ends with `stopReason: "cancelled"`.
+
+`--json` stays for scripts and for the app paths that have not moved to ACP yet.
