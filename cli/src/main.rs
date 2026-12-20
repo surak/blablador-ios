@@ -403,26 +403,7 @@ fn main() {
         // Every plugin that carries a tool. `agents` was in this list and is not a plugin — the `agent` tool
         // belongs to `swarm` — so naming it did nothing, and `messages` and `timer` were missing, which left
         // `--no-tools` handing the model five tools after it was told to have none.
-        disabled.extend(
-            [
-                "core-tools",
-                "skills",
-                "memory",
-                "checkpoints",
-                "blablador",
-                "mcp",
-                "web",
-                "swarm",
-                "processes",
-                "messages",
-                "timer",
-                "artifacts",
-                "ask",
-                "plan",
-                "lean",
-            ]
-            .map(String::from),
-        );
+        disabled.extend(plugins::TOOL_PLUGINS.iter().map(|p| p.to_string()));
     }
     let (plugins, warnings) = plugins::load(plugins::Options {
         settings: &settings,

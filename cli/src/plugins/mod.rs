@@ -56,6 +56,27 @@ pub const BUILT_IN: &[(&str, &str)] = &[
     ("compaction", "Summarises long conversations so they fit the model's context"),
 ];
 
+/// Every plugin that carries a tool, which `--no-tools` turns off. `tools` is among them: it sends `enable_tools`, and
+/// left on it offered the model a tool after it was told it had none (#262).
+pub const TOOL_PLUGINS: &[&str] = &[
+    "core-tools",
+    "skills",
+    "memory",
+    "checkpoints",
+    "blablador",
+    "mcp",
+    "web",
+    "swarm",
+    "processes",
+    "messages",
+    "timer",
+    "artifacts",
+    "ask",
+    "plan",
+    "lean",
+    "tools",
+];
+
 pub struct Options<'a> {
     pub settings: &'a Settings,
     pub cwd: &'a Path,
@@ -218,6 +239,26 @@ fn package_programs(disabled: &[String]) -> Vec<(String, String, Vec<String>, st
 
 #[cfg(test)]
 mod tests {
+    /// With every tool plugin off, as `--no-tools` asks, no tool at all goes to the model (#262).
+    #[test]
+    fn no_tools_leaves_no_tool() {
+        let settings = crate::config::Settings::default();
+        let disabled: Vec<String> = super::TOOL_PLUGINS.iter().map(|p| p.to_string()).collect();
+        let cwd = std::env::temp_dir();
+        let (plugins, _) = super::load(super::Options {
+            settings: &settings,
+            cwd: &cwd,
+            api_key: String::new(),
+            model: "m".into(),
+            mode: super::permissions::Mode::Default,
+            source: "startup",
+            disabled: &disabled,
+        });
+        let host = crate::plugin::Host::new(plugins);
+        let names: Vec<String> = host.schemas().iter().map(|t| t["function"]["name"].as_str().unwrap_or_default().to_string()).collect();
+        assert!(names.is_empty(), "{names:?}");
+    }
+
     /// A package whose program has a name of its own is still off when the package is.
     #[test]
     fn a_package_turned_off_brings_no_program_whatever_it_is_called() {
