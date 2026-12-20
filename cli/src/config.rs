@@ -176,24 +176,9 @@ impl Default for Settings {
     }
 }
 
-/// The sampling fields to add to a chat request: the user's `sampling` setting, or else the family's recommendation
-/// from [`blablador_models::recommended_sampling`]. An object, empty when nothing should be sent.
-pub fn sampling_fields(setting: &Value, model: &str, effort: Option<&str>) -> Value {
-    match setting {
-        Value::Object(fields) => Value::Object(fields.clone()),
-        Value::Bool(false) => Value::Object(Default::default()),
-        _ => {
-            let mut out = serde_json::Map::new();
-            if let Some((temperature, top_p)) = blablador_models::recommended_sampling(model, effort != Some("off")) {
-                out.insert("temperature".into(), temperature.into());
-                if let Some(p) = top_p {
-                    out.insert("top_p".into(), p.into());
-                }
-            }
-            Value::Object(out)
-        }
-    }
-}
+/// The sampling fields for a request: see the shared engine.
+#[allow(unused_imports)]
+pub use blablador_engine::openai::sampling_fields;
 
 pub fn user_settings_path() -> PathBuf {
     util::bla_home().join("settings.json")

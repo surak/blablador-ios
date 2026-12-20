@@ -19,7 +19,7 @@ pub mod openai;
 pub mod permissions;
 pub mod plan;
 pub mod processes;
-pub mod search;
+pub use blablador_engine::search;
 pub mod skills;
 pub mod swarm;
 pub mod timer;

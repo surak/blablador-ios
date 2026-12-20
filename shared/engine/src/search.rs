@@ -5,7 +5,7 @@
 //! the way git sees it (`.gitignore` respected, hidden folders skipped), are read-only (so they run
 //! in parallel and in careful mode), and cap what they return with a note saying how to narrow it.
 
-use crate::plugin::{Kind, Tool, ToolCtx, ToolOutput};
+use crate::tool::{Kind, Tool, ToolCtx, ToolOutput};
 use crate::util;
 use ignore::overrides::OverrideBuilder;
 use ignore::WalkBuilder;

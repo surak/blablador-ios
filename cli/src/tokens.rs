@@ -53,12 +53,7 @@ pub fn ratio(model: &str) -> f64 {
     ratio_in(&load(), model)
 }
 
-pub fn estimate_at(ratio: f64, bytes: u64) -> u64 {
-    if ratio <= 0.0 {
-        return 0;
-    }
-    (bytes as f64 / ratio).round() as u64
-}
+pub use blablador_engine::compaction::estimate_at;
 
 /// Adds one measurement to a table: this many bytes went out, the endpoint called them this many tokens.
 ///

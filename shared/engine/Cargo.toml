@@ -1,0 +1,16 @@
+[package]
+name = "blablador-engine"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.86"
+description = "bla's agent engine (the turn loop, core tools, compaction and the OpenAI-compatible wire), shared by bla and the desktop app"
+license = "MIT"
+
+[dependencies]
+blablador-models = { path = ".." }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+base64 = "0.23"
+ignore = "0.4"
+regex = "1"
+directories = "6"
