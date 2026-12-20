@@ -405,6 +405,9 @@ pub fn add_preset(file: &Path, name: &str) -> Result<String, String> {
     if !Path::new(command).exists() {
         return Err(format!("{command} isn't on this computer ({name} needs macOS with Safari)."));
     }
+    if *name == "safari" && !blablador_models::platform::safari_mcp() {
+        return Err("This Mac's Safari can't be an MCP server yet: its safaridriver has no --mcp. Update macOS (or Safari), then try again.".into());
+    }
     edit_config(file, |servers| {
         servers.insert(name.to_string(), json!({"command": command, "args": args}));
         let mut note = format!("Added {name} to {}. Start a new bla to use it.", file.display());
@@ -640,7 +643,7 @@ for line in sys.stdin:
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&file, r#"{"mcpServers": {"other": {"command": "x"}}}"#).unwrap();
         assert!(add_preset(&file, "nope").is_err());
-        if Path::new("/usr/bin/safaridriver").exists() {
+        if blablador_models::platform::safari_mcp() {
             add_preset(&file, "Safari").unwrap();
             let list = read_config(&file).unwrap();
             assert!(list.iter().any(|c| c.name == "safari"

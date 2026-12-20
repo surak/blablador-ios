@@ -26,6 +26,25 @@ struct MCPServer: Identifiable, Codable, Hashable {
     /// Safari's own MCP server, part of macOS.
     static let safariCommand = "/usr/bin/safaridriver --mcp"
     static var safari: MCPServer { MCPServer(name: "Safari", url: "", command: safariCommand) }
+#if os(macOS)
+    /// Whether this Mac's safaridriver has `--mcp`: a later Safari added it, and an older one is there without it.
+    /// Asked of safaridriver itself, once.
+    static let safariAvailable: Bool = {
+        let path = "/usr/bin/safaridriver"
+        guard FileManager.default.isExecutableFile(atPath: path) else { return false }
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: path)
+        process.arguments = ["--help"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        process.standardInput = FileHandle.nullDevice
+        guard (try? process.run()) != nil else { return false }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        return String(decoding: data, as: UTF8.self).contains("--mcp")
+    }()
+#endif
 
     enum CodingKeys: String, CodingKey { case id, name, url, command, token, enabled, askBeforeCalls }
 }
@@ -400,7 +419,7 @@ struct MCPServersView: View {
                 Button("Add server…") { editing = MCPServer(name: "", url: "https://") }
 #if os(macOS)
                 if !library.servers.contains(where: { $0.command == MCPServer.safariCommand }),
-                   FileManager.default.isExecutableFile(atPath: "/usr/bin/safaridriver") {
+                   MCPServer.safariAvailable {
                     Button("Add Safari") { library.save(.safari) }
                         .help("Safari's own MCP server (safaridriver --mcp): the assistant can open tabs, read pages, click and fill in forms in Safari.")
                 }

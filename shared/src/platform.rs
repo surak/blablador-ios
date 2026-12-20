@@ -72,6 +72,22 @@ pub fn os_release(text: &str) -> String {
     parts.join(" ").chars().filter(|c| c.is_ascii_alphanumeric() || matches!(c, ' ' | '.' | '-' | '_')).take(40).collect()
 }
 
+/// Whether this Mac's Safari can be an MCP server: `safaridriver --mcp` came with a later Safari, and an older
+/// safaridriver is there without it. Asked of safaridriver itself, once.
+pub fn safari_mcp() -> bool {
+    static FOUND: OnceLock<bool> = OnceLock::new();
+    *FOUND.get_or_init(|| {
+        cfg!(target_os = "macos")
+            && std::process::Command::new("/usr/bin/safaridriver")
+                .arg("--help")
+                .stdin(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).contains("--mcp"))
+                .unwrap_or(false)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -86,5 +102,12 @@ mod tests {
         let text = super::describe();
         assert!(text.ends_with(std::env::consts::ARCH), "{text}");
         assert!(text.is_ascii() && !text.contains('\n'), "{text}");
+    }
+
+    #[test]
+    fn safari_mcp_is_only_on_a_mac_that_has_it() {
+        if !cfg!(target_os = "macos") {
+            assert!(!super::safari_mcp());
+        }
     }
 }
