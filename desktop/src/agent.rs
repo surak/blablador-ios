@@ -190,6 +190,58 @@ pub fn bash_tool(handle: Handle, folder: PathBuf) -> AppTool {
     }
 }
 
+/// The way into agent mode from a normal chat: the model asks, the user picks a folder or says not now. The chat
+/// never switches without that answer.
+pub const WORK_TOOL: &str = "work_on_folder";
+
+pub fn work_tool_schema() -> Value {
+    json!({"type": "function", "function": {
+        "name": WORK_TOOL,
+        "description": "Ask the user to switch this chat to agent mode, to work with files or run commands in a folder. Use only when the request needs them.",
+        "parameters": {"type": "object", "properties": {
+            "path": {"type": "string", "description": "A folder the user named, if any."},
+            "reason": {"type": "string", "description": "One short sentence on what you would do there."}
+        }, "required": ["reason"]}
+    }})
+}
+
+pub const WORK_DECLINED: &str = "The user said not now: this chat has no folder. Answer as well as you can without files or commands, and don't ask for a folder again for this request.";
+
+pub fn work_accepted(folder: &Path) -> String {
+    format!("The user chose {}. This chat is now in agent mode with tools for files and commands there. Carry on with the request.", folder.display())
+}
+
+/// The folder to suggest: one the model passed if it exists, else the last folder an agent worked in.
+pub fn folder_suggestion(path: Option<&str>, last: Option<&Path>) -> Option<PathBuf> {
+    let given = path.map(str::trim).filter(|p| !p.is_empty()).map(|p| match p.strip_prefix("~/") {
+        Some(rest) => std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(|h| PathBuf::from(h).join(rest)).unwrap_or_else(|| PathBuf::from(p)),
+        None => PathBuf::from(p),
+    });
+    [given, last.map(Path::to_path_buf)].into_iter().flatten().find(|p| p.is_absolute() && p.is_dir())
+}
+
+/// The tools agent mode adds: bla's file tools and a shell, in the folder.
+pub fn workspace_tools(handle: &Handle, folder: &Path) -> Vec<Arc<dyn Tool>> {
+    let mut tools: Vec<Arc<dyn Tool>> = blablador_engine::files::file_tools(Arc::new(blablador_engine::files::Seen::default()));
+    tools.push(Arc::new(blablador_engine::search::Glob));
+    tools.push(Arc::new(blablador_engine::search::Grep));
+    tools.push(Arc::new(bash_tool(handle.clone(), folder.to_path_buf())));
+    tools
+}
+
+/// The schemas sent for these tools, with `end_voice` while talking.
+pub fn schemas(tools: &[Arc<dyn Tool>], spoken: bool) -> Vec<Value> {
+    let mut schemas: Vec<Value> = tools.iter().map(|t| json!({"type": "function", "function": {"name": t.name(), "description": t.description(), "parameters": t.parameters()}})).collect();
+    if spoken {
+        // Ending the conversation is said in the user's own words, so the model decides it (as in bla).
+        schemas.push(json!({
+            "type": "function",
+            "function": {"name": crate::audio::END_TOOL, "description": crate::audio::END_TOOL_DESCRIPTION, "parameters": {"type": "object", "properties": {}}}
+        }));
+    }
+    schemas
+}
+
 /// What the agent mode's system prompt adds: where the work happens and how.
 pub fn workspace_prompt(folder: &Path) -> String {
     let shell = if cfg!(windows) { "bash runs through cmd.exe on this Windows machine, so give it cmd commands." } else { "bash runs through the system shell." };
@@ -348,11 +400,42 @@ pub struct Seat {
     pub streaming_secs: f64,
     /// The size at which compaction last didn't help: no new try until the conversation grows past it.
     pub gave_up_at: u64,
+    /// The last folder an agent worked in, suggested when the model asks for one (`work_on_folder`).
+    pub last_folder: Option<PathBuf>,
+    /// The schemas from the next request on, once the turn switched to agent mode; None: the turn's own.
+    pub switched: Option<Vec<Value>>,
 }
 
 const FILE_TOOLS: [&str; 5] = ["read", "write", "edit", "glob", "grep"];
 
 impl Seat {
+    /// `work_on_folder`: asks the user, and only on their yes turns this reply into an agent turn in that folder.
+    fn work_on_folder(&mut self, arguments: &str) -> ToolOutput {
+        let args: Value = serde_json::from_str(arguments).unwrap_or_default();
+        if let Some(folder) = &self.workspace {
+            return ToolOutput::ok(format!("This chat already works in {}.", folder.display()));
+        }
+        let suggested = folder_suggestion(args["path"].as_str(), self.last_folder.as_deref());
+        let reason = args["reason"].as_str().unwrap_or("").trim().to_string();
+        self.reply.lock().unwrap().status = Some("Waiting for your answer…".into());
+        let (sender, receiver) = oneshot::channel();
+        self.events.send(Event::FolderOffer { chat: self.chat, reason, suggested, reply: sender });
+        // Stopping the reply drops the question: a no.
+        let Some(folder) = receiver.blocking_recv().ok().flatten().filter(|f| f.is_dir()) else {
+            self.step(WORK_TOOL, &args, StepState::Denied, WORK_DECLINED);
+            return ToolOutput::ok(WORK_DECLINED);
+        };
+        let handle = Handle::current();
+        self.tools.extend(workspace_tools(&handle, &folder));
+        self.switched = Some(schemas(&self.tools, self.spoken));
+        self.cwd = folder.clone();
+        self.workspace = Some(folder.clone());
+        self.outside = true;
+        let text = work_accepted(&folder);
+        self.step(WORK_TOOL, &args, StepState::Done, &text);
+        ToolOutput::ok(text + &workspace_prompt(&folder))
+    }
+
     /// Waits for the user's answer to a question in the window. Stopping the reply drops the question: a no.
     fn asked(&self, ask: Ask) -> Approval {
         let (sender, receiver) = oneshot::channel();
@@ -439,7 +522,14 @@ impl Harness for Seat {
         r.tokens_per_sec = crate::timing::tokens_per_sec(self.out_tokens, self.streaming_secs);
     }
 
+    fn schemas(&self) -> Option<Vec<Value>> {
+        self.switched.clone()
+    }
+
     fn intercept(&mut self, call: &ToolCall) -> Option<ToolOutput> {
+        if blablador_engine::calls::bare_name(&call.name) == WORK_TOOL {
+            return Some(self.work_on_folder(&call.arguments));
+        }
         if blablador_engine::calls::bare_name(&call.name) != crate::audio::END_TOOL {
             return None;
         }
@@ -729,10 +819,7 @@ pub fn app_tools(
     }
     if let Some(folder) = workspace {
         // Agent mode: bla's file tools and a shell, in the workspace.
-        tools.extend(blablador_engine::files::file_tools(Arc::new(blablador_engine::files::Seen::default())));
-        tools.push(Arc::new(blablador_engine::search::Glob));
-        tools.push(Arc::new(blablador_engine::search::Grep));
-        tools.push(Arc::new(bash_tool(handle.clone(), folder.clone())));
+        tools.extend(workspace_tools(handle, folder));
     }
     tools
 }

@@ -24,6 +24,14 @@ struct PendingApproval {
     reply: Option<oneshot::Sender<Approval>>,
 }
 
+/// The model asked to work in a folder; nothing changes until the user answers.
+struct FolderOffer {
+    chat: Uuid,
+    reason: String,
+    suggested: Option<PathBuf>,
+    reply: Option<oneshot::Sender<Option<PathBuf>>>,
+}
+
 /// Things a click asks for while the chat is being drawn, done afterwards.
 enum Action {
     Regenerate,
@@ -67,6 +75,7 @@ pub struct App {
     bases: Vec<KnowledgeBase>,
     knowledge_progress: HashMap<Uuid, String>,
     approvals: Vec<PendingApproval>,
+    folder_offers: Vec<FolderOffer>,
     /// Chats where the user chose "Allow for this chat".
     allowed_chats: HashSet<Uuid>,
     /// Questions asked aside (/btw) and their answers, shown above the composer.
@@ -207,6 +216,7 @@ impl App {
             bases: knowledge::load_bases(),
             knowledge_progress: HashMap::new(),
             approvals: vec![],
+            folder_offers: vec![],
             allowed_chats: HashSet::new(),
             asides: vec![],
             aside_questions: Arc::new(Mutex::new(HashMap::new())),
@@ -656,6 +666,7 @@ impl App {
                     self.save_chats();
                 }
                 Event::Approval { chat, ask, reply } => self.approvals.push(PendingApproval { chat, ask, reply: Some(reply) }),
+                Event::FolderOffer { chat, reason, suggested, reply } => self.folder_offers.push(FolderOffer { chat, reason, suggested, reply: Some(reply) }),
                 Event::Title { chat, title } => {
                     if let Some(c) = self.chat_mut(chat) {
                         c.title = title;
@@ -1037,6 +1048,7 @@ impl App {
         let Some((reply_id, handle)) = self.running.remove(&id) else { return };
         handle.abort();
         self.approvals.retain(|a| a.chat != id);
+        self.folder_offers.retain(|o| o.chat != id);
         if let Some(reply) = self.chat_mut(id).and_then(|c| c.messages.iter_mut().find(|m| m.id == reply_id)) {
             reply.status = None;
             for step in reply.steps.iter_mut().filter(|s| s.state == StepState::Running) {
@@ -1056,6 +1068,7 @@ impl App {
             self.stop(id);
         }
         self.approvals.clear();
+        self.folder_offers.clear();
         for id in self.chats.iter().map(|c| c.id).collect::<Vec<_>>() {
             self.delete_media_of(id);
         }
@@ -1572,8 +1585,7 @@ impl App {
                     self.settings.commands = false;
                     changed = true;
                 } else if let Some(folder) = rfd::FileDialog::new().pick_folder() {
-                    self.settings.workspace = Some(folder.display().to_string());
-                    self.settings.commands = true;
+                    self.enter_agent_mode(&folder);
                     changed = true;
                 }
             }
@@ -1815,6 +1827,7 @@ impl App {
         let window_focused = ui.input(|i| i.viewport().focused.unwrap_or(false));
         let focused = ui.memory(|m| m.has_focus(editor_id) || (window_focused && m.focused().is_none()))
             && self.approvals.is_empty()
+            && self.folder_offers.is_empty()
             && !self.show_settings;
         // Plain Enter never makes a line in the box (its return key is Shift+Enter, below): it sends, or does nothing
         // while a reply is being written. Cmd/Ctrl+Enter makes a line too, as in the other apps.
@@ -1871,6 +1884,7 @@ impl App {
         let stray = !ui.ctx().egui_wants_keyboard_input()
             && !self.show_settings
             && self.approvals.is_empty()
+            && self.folder_offers.is_empty()
             && ui.input(|i| i.viewport().focused.unwrap_or(false));
         if stray {
             // Taken out of the events, or the composer, focused below, would read them again this frame.
@@ -1900,7 +1914,7 @@ impl App {
             // so taking it back only while the box was empty lost every key after the first letter.
             let window_focused = ui.input(|i| i.viewport().focused.unwrap_or(false));
             let nothing_focused = ui.memory(|m| m.focused().is_none());
-            if window_focused && nothing_focused && self.approvals.is_empty() && !self.show_settings {
+            if window_focused && nothing_focused && self.approvals.is_empty() && self.folder_offers.is_empty() && !self.show_settings {
                 ui.memory_mut(|m| m.request_focus(editor_id));
             }
             // The box grows with what is in it up to COMPOSER_MAX_ROWS lines and scrolls inside itself after
@@ -2398,6 +2412,53 @@ impl App {
         self.show_knowledge = open;
     }
 
+    /// Agent mode in a folder, as the toolbar button turns it on.
+    fn enter_agent_mode(&mut self, folder: &std::path::Path) {
+        self.settings.workspace = Some(folder.display().to_string());
+        self.settings.last_workspace = self.settings.workspace.clone();
+        self.settings.commands = true;
+    }
+
+    /// The model asked to work in a folder: use the suggested one, choose another, or not now.
+    fn folder_offer_window(&mut self, ctx: &egui::Context) {
+        let Some(offer) = self.folder_offers.first() else { return };
+        let mut answer: Option<Option<PathBuf>> = None;
+        egui::Window::new("Work on this in a folder?").id(egui::Id::unique("folder_offer")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
+            if !offer.reason.is_empty() {
+                ui.label(&offer.reason);
+            }
+            ui.label(match &offer.suggested {
+                Some(folder) => format!("Agent mode can read, edit and run commands in {}, after you approve each one.", folder.display()),
+                None => "Agent mode can read, edit and run commands in a folder you choose, after you approve each one.".to_string(),
+            });
+            ui.horizontal(|ui| {
+                if let Some(folder) = &offer.suggested {
+                    if ui.button("Use this folder").clicked() {
+                        answer = Some(Some(folder.clone()));
+                    }
+                }
+                let choose = if offer.suggested.is_some() { "Choose another…" } else { "Choose a folder…" };
+                if ui.button(choose).clicked() {
+                    if let Some(folder) = rfd::FileDialog::new().pick_folder() {
+                        answer = Some(Some(folder));
+                    }
+                }
+                if ui.button("Not now").clicked() {
+                    answer = Some(None);
+                }
+            });
+        });
+        let Some(answer) = answer else { return };
+        let mut offer = self.folder_offers.remove(0);
+        if let Some(folder) = &answer {
+            self.enter_agent_mode(folder);
+            self.settings.save();
+        }
+        if let Some(reply) = offer.reply.take() {
+            let _ = reply.send(answer);
+        }
+    }
+
     fn approval_window(&mut self, ctx: &egui::Context) {
         // Another chat's question may have been answered for this server meanwhile.
         let library = self.mcp.clone();
@@ -2802,6 +2863,7 @@ impl eframe::App for App {
             self.record(note.question, note.answer);
         }
         self.approval_window(ctx);
+        self.folder_offer_window(ctx);
 
         if let Some((id, mut title)) = self.renaming.take() {
             let mut keep = true;

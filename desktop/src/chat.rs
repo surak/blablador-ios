@@ -62,6 +62,8 @@ pub enum Event {
     Reply { chat: Uuid, message: Message },
     Done { chat: Uuid, message: Message },
     Approval { chat: Uuid, ask: Ask, reply: oneshot::Sender<Approval> },
+    /// The model asks to work in a folder (`work_on_folder`): the folder the user chose, or None for not now.
+    FolderOffer { chat: Uuid, reason: String, suggested: Option<PathBuf>, reply: oneshot::Sender<Option<PathBuf>> },
     Title { chat: Uuid, title: String },
     Models(Result<Vec<String>, String>),
     /// The token generator's name for the key (None when it gave none or couldn't be reached).
@@ -311,13 +313,10 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
         &question,
         events,
     );
-    let mut schemas: Vec<Value> = tool_list.iter().map(|t| json!({"type": "function", "function": {"name": t.name(), "description": t.description(), "parameters": t.parameters()}})).collect();
-    if turn.spoken {
-        // Ending the conversation is said in the user's own words, so the model decides it (as in bla).
-        schemas.push(json!({
-            "type": "function",
-            "function": {"name": crate::audio::END_TOOL, "description": crate::audio::END_TOOL_DESCRIPTION, "parameters": {"type": "object", "properties": {}}}
-        }));
+    let mut schemas = crate::agent::schemas(&tool_list, turn.spoken);
+    if workspace.is_none() {
+        // Outside agent mode the model may ask for a folder; only the user's answer switches the chat.
+        schemas.push(crate::agent::work_tool_schema());
     }
 
     let cancel = Arc::new(AtomicBool::new(false));
@@ -354,6 +353,8 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
         out_tokens: 0,
         streaming_secs: 0.0,
         gave_up_at: 0,
+        last_folder: turn.settings.workspace.clone().or_else(|| turn.settings.last_workspace.clone()).map(PathBuf::from),
+        switched: None,
     };
     let mut screen = crate::agent::Screen::new(chat, events.clone(), shared.clone(), cancel.clone());
     let model = turn.model.clone();
@@ -698,6 +699,106 @@ mod tests {
         let _ = std::fs::remove_dir_all(folder);
     }
 
+    /// A reply whose folder question (`work_on_folder`) gets `answer`; returns the reply and the offers made.
+    async fn offered(turn: Turn, answer: Option<PathBuf>) -> (Message, Vec<(String, Option<PathBuf>)>) {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let user = std::thread::spawn(move || {
+            let (mut offers, mut done) = (Vec::new(), None);
+            while let Ok(event) = receiver.recv() {
+                match event {
+                    Event::FolderOffer { reason, suggested, reply, .. } => {
+                        offers.push((reason, suggested));
+                        let _ = reply.send(answer.clone());
+                    }
+                    Event::Done { message, .. } => done = Some(message),
+                    _ => {}
+                }
+            }
+            (done.unwrap(), offers)
+        });
+        run(turn, Events { sender, context: Default::default() }).await;
+        user.join().unwrap()
+    }
+
+    fn tool_names(request: &Value) -> Vec<String> {
+        request["tools"].as_array().map(|t| t.iter().filter_map(|t| t["function"]["name"].as_str().map(String::from)).collect()).unwrap_or_default()
+    }
+
+    fn ask_for_folder() -> Value {
+        chunk(json!({ "tool_calls": [{ "index": 0, "id": "w1", "function": { "name": "work_on_folder", "arguments": json!({"reason": "Read your notes"}).to_string() } }] }))
+    }
+
+    /// work_on_folder is offered in a normal chat only, never in agent mode (#277).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_folder_tool_is_offered_only_outside_agent_mode() {
+        let folder = std::env::temp_dir().join(format!("blablador-offer-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let answer = || Ok(vec![chunk(json!({ "content": "Hi" }))]);
+        let (endpoint, model) = fake_model(vec![answer(), answer()]);
+        let api = Api::new(&endpoint, "k", 1);
+        finished(test_turn(api.clone(), crate::mcp::Library::with(vec![]))).await;
+        let mut agent = test_turn(api, crate::mcp::Library::with(vec![]));
+        agent.settings.workspace = Some(folder.display().to_string());
+        agent.settings.commands = true;
+        finished(agent).await;
+        let asked = model.join().unwrap();
+        assert!(tool_names(&asked[0]).contains(&"work_on_folder".into()));
+        assert!(!tool_names(&asked[0]).contains(&"bash".into()));
+        assert!(!tool_names(&asked[1]).contains(&"work_on_folder".into()));
+        assert!(tool_names(&asked[1]).contains(&"bash".into()));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Without the user's yes nothing changes, and the model is told to answer without files (#277).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn not_now_leaves_the_chat_as_it_was() {
+        let (endpoint, model) = fake_model(vec![Ok(vec![ask_for_folder()]), Ok(vec![chunk(json!({ "content": "Without files, then." }))])]);
+        let (done, offers) = offered(test_turn(Api::new(&endpoint, "k", 1), crate::mcp::Library::with(vec![])), None).await;
+        assert_eq!(offers.len(), 1);
+        assert_eq!(offers[0].0, "Read your notes");
+        assert_eq!(done.content, "Without files, then.");
+        assert_eq!((done.steps[0].tool.as_str(), done.steps[0].state), ("work_on_folder", StepState::Denied));
+        let asked = model.join().unwrap();
+        assert_eq!(last_content(&asked[1]), crate::agent::WORK_DECLINED);
+        assert!(!tool_names(&asked[1]).iter().any(|t| t == "bash" || t == "read"), "no agent tools without a yes");
+    }
+
+    /// After a yes the same turn goes on in agent mode, in the chosen folder (#277).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn yes_carries_the_turn_on_in_agent_mode() {
+        let folder = std::env::temp_dir().join(format!("blablador-yes-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("notes.txt"), "colour: red\n").unwrap();
+        let read = chunk(json!({ "tool_calls": [{ "index": 0, "id": "r1", "function": { "name": "read", "arguments": json!({"path": "notes.txt"}).to_string() } }] }));
+        let (endpoint, model) = fake_model(vec![Ok(vec![ask_for_folder()]), Ok(vec![read]), Ok(vec![chunk(json!({ "content": "Red." }))])]);
+        let mut turn = test_turn(Api::new(&endpoint, "k", 1), crate::mcp::Library::with(vec![]));
+        turn.settings.last_workspace = Some(folder.display().to_string());
+        let (done, offers) = offered(turn, Some(folder.clone())).await;
+        assert_eq!(offers[0].1.as_deref(), Some(folder.as_path()), "the last agent folder is suggested");
+        assert_eq!(done.content, "Red.");
+        let states: Vec<(&str, StepState)> = done.steps.iter().map(|s| (s.tool.as_str(), s.state)).collect();
+        assert_eq!(states, [("work_on_folder", StepState::Done), ("read", StepState::Done)]);
+        let asked = model.join().unwrap();
+        assert_eq!(asked.len(), 3, "one turn, no new question");
+        assert!(last_content(&asked[1]).starts_with(&crate::agent::work_accepted(&folder)));
+        assert!(tool_names(&asked[1]).contains(&"bash".into()));
+        assert!(!tool_names(&asked[1]).contains(&"work_on_folder".into()));
+        assert!(last_content(&asked[2]).contains("colour: red"));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    #[test]
+    fn a_suggested_folder_must_exist() {
+        let folder = std::env::temp_dir();
+        assert_eq!(crate::agent::folder_suggestion(Some(folder.to_str().unwrap()), None), Some(folder.clone()));
+        assert_eq!(crate::agent::folder_suggestion(Some("/no/such/folder"), None), None);
+        assert_eq!(crate::agent::folder_suggestion(Some("/no/such/folder"), Some(&folder)), Some(folder.clone()));
+        assert_eq!(crate::agent::folder_suggestion(Some("relative"), None), None);
+    }
+
     /// Earlier answers go back with the tool steps they took.
     #[test]
     fn history_keeps_the_tool_steps() {
@@ -780,6 +881,8 @@ mod tests {
             out_tokens: 0,
             streaming_secs: 0.0,
             gave_up_at: 0,
+            last_folder: None,
+            switched: None,
         };
         let answers = std::thread::spawn(move || {
             let mut asked = Vec::new();

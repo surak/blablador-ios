@@ -230,6 +230,8 @@ pub struct Settings {
     pub ask_mode: String,
     /// Folder commands run in.
     pub workspace: Option<String>,
+    /// The last folder agent mode worked in, suggested when the model asks for a folder.
+    pub last_workspace: Option<String>,
     pub dark: bool,
     /// Video mode's length in seconds and shape (16:9, 9:16, 1:1).
     pub video_seconds: u32,
@@ -261,6 +263,7 @@ impl Default for Settings {
             commands: false,
             ask_mode: "default".into(),
             workspace: None,
+            last_workspace: None,
             dark: true,
             video_seconds: 4,
             video_aspect: "16:9".into(),
