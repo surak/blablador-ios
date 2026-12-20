@@ -34,7 +34,7 @@ pub fn config() -> ureq::config::ConfigBuilder<ureq::typestate::AgentScope> {
     ureq::Agent::config_builder()
         .http_status_as_error(false)
         // Who is asking, for the service's usage counts: app, version and platform, never the person.
-        .user_agent(format!("bla/{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS))
+        .user_agent(format!("bla/{} ({})", env!("CARGO_PKG_VERSION"), blablador_models::platform::describe()))
         .tls_config(ureq::tls::TlsConfig::builder().root_certs(ureq::tls::RootCerts::PlatformVerifier).build())
 }
 

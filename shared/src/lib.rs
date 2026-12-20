@@ -18,6 +18,7 @@ pub mod outside;
 pub mod public_net;
 /// The key hand-off: an app asks the token generator for a key and collects it once the user approves.
 pub mod handoff;
+pub mod platform;
 pub mod text;
 /// Naming a chat from its first message.
 pub mod title;

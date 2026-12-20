@@ -447,7 +447,7 @@ fn usage_rejected() -> &'static std::sync::Mutex<std::collections::HashSet<Strin
 }
 
 /// Who is asking, for the service's usage counts: app, version and platform, never the person.
-/// "Blablador-Desktop/4.0.0 (macos)", "(windows)", "(linux)".
+/// "Blablador-Desktop/4.0.0 (macOS 26.2; aarch64)", "(Windows 10.0.26100; x86_64)", "(Linux raspbian 12; aarch64)".
 pub fn user_agent() -> String {
-    format!("Blablador-Desktop/{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)
+    format!("Blablador-Desktop/{} ({})", env!("CARGO_PKG_VERSION"), blablador_models::platform::describe())
 }
