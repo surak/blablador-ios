@@ -57,8 +57,11 @@ struct ChatMessage: Identifiable, Codable, Equatable {
     var task: String?
     /// On the question of a chat that was asked aside (/btw): the title of the chat it was asked in.
     var asideOf: String?
+    /// How the reply ended when that is worth saying, e.g. that it was cut off at the model's output limit.
+    /// Shown under the reply and saved with it; unlike `isError` the reply still goes back with the next question.
+    var notice: String?
 
-    private enum CodingKeys: String, CodingKey { case id, role, content, date, isError, sources, webImages, remembered, forgotten, skillsUsed, suggestedSkills, alternatives, version, images, documents, audio, videos, citations, steps, reasoning, plan, trace, mentions, asideOf, request, task }
+    private enum CodingKeys: String, CodingKey { case id, role, content, date, isError, sources, webImages, remembered, forgotten, skillsUsed, suggestedSkills, alternatives, version, images, documents, audio, videos, citations, steps, reasoning, plan, trace, mentions, asideOf, request, task, notice }
 
     init(role: ChatRole, content: String, images: [String] = [], documents: [DocumentAttachment] = []) {
         self.role = role
@@ -95,6 +98,7 @@ struct ChatMessage: Identifiable, Codable, Equatable {
         asideOf = try c.decodeIfPresent(String.self, forKey: .asideOf)
         request = try c.decodeIfPresent(String.self, forKey: .request)
         task = try c.decodeIfPresent(String.self, forKey: .task)
+        notice = try c.decodeIfPresent(String.self, forKey: .notice)
     }
 }
 

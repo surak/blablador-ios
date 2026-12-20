@@ -216,6 +216,12 @@ struct MessageView: View {
                     } else {
                         MarkdownText(text: message.content).equatable()
                     }
+                    if let notice = message.notice, !(isLast && isStreaming) {
+                        Text(notice)
+                            .scaledFont(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                     ForEach(message.skillsUsed, id: \.self) { name in
                         Label("Used skill: \(name)", systemImage: "wand.and.stars")
                             .scaledFont(.caption)

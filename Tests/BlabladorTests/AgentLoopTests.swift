@@ -99,6 +99,34 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertEqual(store.current?.messages.last?.plan.isEmpty, true)
     }
 
+    func testReplyCutOffForGoodSaysSoAndKeepsTheText() async throws {
+        let cut = Self.sse([#"{"choices":[{"delta":{"content":"Part. "},"finish_reason":"length"}]}"#])
+        let bodies = serve([cut])
+        store.send("Write a long story")
+        try await waitUntilIdle()
+        XCTAssertEqual(bodies().count, ChatStore.maxCutOffRetries + 1)
+        let reply = try XCTUnwrap(store.current?.messages.last)
+        XCTAssertEqual(reply.notice, "The reply was cut off at the model's output limit.")
+        XCTAssertFalse(reply.isError)
+        XCTAssertTrue(reply.content.hasPrefix("Part."))
+        // Saved with the message.
+        let saved = try JSONDecoder().decode(ChatMessage.self, from: JSONEncoder().encode(reply))
+        XCTAssertEqual(saved.notice, reply.notice)
+        // Still sent with the next question.
+        store.send("Go on")
+        try await waitUntilIdle()
+        let next = try XCTUnwrap(bodies().last?["messages"] as? [[String: Any]])
+        XCTAssertTrue(next.contains { $0["role"] as? String == "assistant" && ($0["content"] as? String)?.hasPrefix("Part.") == true })
+    }
+
+    func testReplyFinishedAfterAContinuationHasNoNotice() async throws {
+        _ = serve([Self.sse([#"{"choices":[{"delta":{"content":"Part. "},"finish_reason":"length"}]}"#]),
+               Self.sse([#"{"choices":[{"delta":{"content":"End."},"finish_reason":"stop"}]}"#])])
+        store.send("Write a story")
+        try await waitUntilIdle()
+        XCTAssertNil(store.current?.messages.last?.notice)
+    }
+
     func testEmptyReplyIsNudgedOnce() async throws {
         let bodies = serve([Self.sse([]), Self.sse([#"{"choices":[{"delta":{"content":"Here."}}]}"#])])
         store.send("Hello")

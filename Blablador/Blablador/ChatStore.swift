@@ -2085,6 +2085,10 @@ final class ChatStore: ObservableObject {
                 if !calls.isEmpty { updateMessage(replyID) { $0.content = prefix } }
                 continue
             }
+            // Out of continuations (or in the final or checking round) and still cut off: say so under the reply.
+            // A later round that ends normally clears it.
+            let notice = finishReason == "length" ? Self.cutOffNotice : nil
+            if message(replyID)?.notice != notice { updateMessage(replyID) { $0.notice = notice } }
             if finishReason == "length", !calls.isEmpty {
                 // Out of retries, or in the final or checking round: a cut-off call still never runs.
                 calls = []
@@ -2170,6 +2174,7 @@ final class ChatStore: ObservableObject {
 
     /// Same wording and limits as Android's ReplyEnd.
     static let maxCutOffRetries = 2
+    static let cutOffNotice = "The reply was cut off at the model's output limit."
     static let cutOffNote = "Your reply was cut off because it was too long, and any tool call in it was not run. Continue exactly where you stopped. If you were writing a tool call, send it again with shorter arguments or split the work into smaller steps."
     static let emptyReplyNote = "Your reply was empty. Answer the user now, or call a tool if you need one."
 
