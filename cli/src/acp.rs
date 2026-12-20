@@ -104,7 +104,10 @@ struct AcpUi<'a> {
     pending: &'a Pending,
     session: String,
     calls: u64,
-    open: Vec<String>,
+    /// Open tool calls as (toolCallId, tool name): parallel reads start together and end in the same order.
+    open: Vec<(String, String)>,
+    /// Whether text went out since the last reply ended, so replies get a blank line between them.
+    reply_open: bool,
 }
 
 impl AcpUi<'_> {
@@ -117,12 +120,20 @@ impl AcpUi<'_> {
 
 impl Ui for AcpUi<'_> {
     fn text(&mut self, text: &str) {
-        self.chunk("agent_message_chunk", text);
+        if !text.is_empty() {
+            self.chunk("agent_message_chunk", text);
+            self.reply_open = true;
+        }
     }
     fn thinking(&mut self, text: &str) {
         self.chunk("agent_thought_chunk", text);
     }
-    fn end_reply(&mut self) {}
+    fn end_reply(&mut self) {
+        if self.reply_open {
+            self.chunk("agent_message_chunk", "\n\n");
+            self.reply_open = false;
+        }
+    }
     fn tool_start(&mut self, name: &str, summary: &str) {
         self.calls += 1;
         let id = format!("call_{}", self.calls);
@@ -131,10 +142,11 @@ impl Ui for AcpUi<'_> {
             &self.session,
             json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": title, "kind": kind(name), "status": "in_progress", "rawInput": {"summary": summary}}),
         );
-        self.open.push(id);
+        self.open.push((id, name.to_string()));
     }
-    fn tool_end(&mut self, _name: &str, output: &ToolOutput) {
-        let Some(id) = self.open.pop() else { return };
+    fn tool_end(&mut self, name: &str, output: &ToolOutput) {
+        let Some(at) = self.open.iter().position(|(_, open)| open == name) else { return };
+        let (id, _) = self.open.remove(at);
         let status = if output.is_error { "failed" } else { "completed" };
         let text = crate::util::clip(&output.content, 4000);
         self.out.update(
@@ -297,7 +309,7 @@ pub fn serve(agent: &mut Agent) {
                 }
                 agent.cancel.store(false, Ordering::Relaxed);
                 let question = prompt_text(&params["prompt"]);
-                let mut ui = AcpUi { out: &out, pending: &pending, session: agent.session.id.clone(), calls: 0, open: Vec::new() };
+                let mut ui = AcpUi { out: &out, pending: &pending, session: agent.session.id.clone(), calls: 0, open: Vec::new(), reply_open: false };
                 let stop = prompt(agent, &question, &mut ui);
                 // A cancel's prompt ends with cancelled, never an error.
                 let stop = if agent.cancel.swap(false, Ordering::Relaxed) { "cancelled" } else { stop };
