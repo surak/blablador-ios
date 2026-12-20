@@ -643,11 +643,22 @@ impl App {
         }
     }
 
+    /// The server refused the key (expired, revoked, or pasted wrong): open Settings at the key, as when there is
+    /// none, instead of leaving an error to read.
+    fn ask_for_key(&mut self) {
+        self.show_settings = true;
+        self.settings_for_missing_key = true;
+        self.error = Some("Blablador didn't accept the API key. Paste a new one in Settings, or get one there.".into());
+    }
+
     fn handle_events(&mut self) {
         while let Ok(event) = self.receiver.try_recv() {
             match event {
                 Event::Reply { chat, message } => self.replace_message(chat, message),
                 Event::Done { chat, message } => {
+                    if message.error.as_deref().is_some_and(key_refused) {
+                        self.ask_for_key();
+                    }
                     if let (Some(model), Some(secs)) = (&message.model, message.first_token_secs) {
                         self.congestion.record(model, secs);
                     }
@@ -686,7 +697,13 @@ impl App {
                         self.settings.save();
                     }
                 }
-                Event::Models(Err(error)) => self.error = Some(format!("Couldn't load the models: {error}")),
+                Event::Models(Err(error)) => {
+                    if key_refused(&error) {
+                        self.ask_for_key();
+                    } else {
+                        self.error = Some(format!("Couldn't load the models: {error}"));
+                    }
+                }
                 Event::EffortWorked { model, level, index } => {
                     effort::remember(&model, level, index, &mut self.settings.effort_worked);
                     self.settings.save();
@@ -3058,5 +3075,21 @@ mod tests {
         assert_eq!(height(1), row + 4.0);
         assert_eq!(height(COMPOSER_MAX_ROWS), 6.0 * row + 4.0);
         assert_eq!(height(40), 6.0 * row + 4.0);
+    }
+}
+
+/// Whether an error is the server refusing the API key: a 401, or a message that says so.
+pub fn key_refused(error: &str) -> bool {
+    let lower = error.to_lowercase();
+    lower.contains("server returned 401") || lower.contains("invalid_api_key") || lower.contains("must provide a valid api key")
+}
+
+#[cfg(test)]
+mod key_tests {
+    #[test]
+    fn a_refused_key_is_told_apart() {
+        assert!(super::key_refused(r#"Server returned 401. {"error":{"message":"You must provide a valid API key.","type":"invalid_request_error","code":"invalid_api_key"}}"#));
+        assert!(!super::key_refused("Server returned 429. Rate limit reached"));
+        assert!(!super::key_refused("Server returned 500."));
     }
 }
