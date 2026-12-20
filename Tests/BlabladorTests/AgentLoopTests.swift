@@ -136,6 +136,42 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertEqual(store.current?.messages.last?.content, "Here.")
     }
 
+    static let searchCall = #"{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"c1","function":{"name":"search_chats","arguments":"{\"query\":\"zebra\"}"}}]}}]}"#
+
+    func testFinalRoundOfOnlyToolCallsIsAskedOnceMoreWithToolsRefused() async throws {
+        let bodies = serve(Array(repeating: Self.sse([Self.searchCall]), count: 9)
+            + [Self.sse([#"{"choices":[{"delta":{"content":"Found nothing."}}]}"#])])
+        store.send("Find the zebra chat")
+        try await waitUntilIdle()
+        let sent = bodies()
+        XCTAssertEqual(sent.count, 10)
+        XCTAssertEqual(sent.last?["tool_choice"] as? String, "none")
+        XCTAssertNil(sent.dropLast().last?["tool_choice"])
+        let last = try XCTUnwrap(sent.last?["messages"] as? [[String: Any]])
+        XCTAssertEqual((last.last?["content"] as? String)?.hasSuffix(ChatStore.finalAnswerNote), true)
+        let reply = try XCTUnwrap(store.current?.messages.last)
+        XCTAssertEqual(reply.content, "Found nothing.")
+        XCTAssertNil(reply.notice)
+    }
+
+    func testOutOfToolRoundsWithoutAnAnswerEndsWithANoticeAndContinues() async throws {
+        let bodies = serve([Self.sse([Self.searchCall])])
+        store.send("Find the zebra chat")
+        try await waitUntilIdle()
+        XCTAssertEqual(bodies().count, 10)
+        let reply = try XCTUnwrap(store.current?.messages.last)
+        XCTAssertFalse(reply.isError)
+        XCTAssertNotEqual(reply.content, "No response from the model.")
+        XCTAssertEqual(reply.notice, #"Stopped after 8 rounds of tools without writing an answer. Say "continue" to go on."#)
+        // "continue" gets what the tools found so far.
+        store.send("continue")
+        try await waitUntilIdle()
+        let next = try XCTUnwrap(bodies()[10]["messages"] as? [[String: Any]])
+        let earlier = next.first { $0["role"] as? String == "assistant" }?["content"] as? String ?? ""
+        XCTAssertTrue(earlier.contains("search_chats"), earlier)
+        XCTAssertTrue(earlier.contains("zebra"), earlier)
+    }
+
     func testToolCallsWrittenAsTextAreRun() async throws {
         let written = #"Let me plan.\n<tool_call>\n{\"name\": \"update_plan\", \"arguments\": {\"steps\": [{\"step\": \"Look\", \"status\": \"done\"}]}}\n</tool_call>"#
         let bodies = serve([Self.sse([#"{"choices":[{"delta":{"content":""#  + written + #""}}]}"#]), Self.sse([#"{"choices":[{"delta":{"content":"Done."}}]}"#])])

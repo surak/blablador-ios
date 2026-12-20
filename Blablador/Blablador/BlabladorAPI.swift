@@ -390,7 +390,8 @@ struct BlabladorAPI {
     /// Streams a chat completion. `messages` are OpenAI wire-format dictionaries.
     /// With `effort`, asks the model to think that hard, trying the ways of saying it the model may understand
     /// (see ReasoningEffort.candidates) until one is accepted.
-    func streamChat(model: String, messages: [[String: Any]], tools: [[String: Any]] = [], effort: ReasoningEffort? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
+    /// `toolChoice` ("none", "auto"…) is sent only with tools.
+    func streamChat(model: String, messages: [[String: Any]], tools: [[String: Any]] = [], effort: ReasoningEffort? = nil, toolChoice: String? = nil) -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
             let task = Task {
                 do {
@@ -404,6 +405,7 @@ struct BlabladorAPI {
                     var carried = Self.reasoningRejected ? Self.withoutReasoning(messages) : messages
                     var body: [String: Any] = ["model": model, "messages": carried, "stream": true]
                     if !tools.isEmpty { body["tools"] = tools }
+                    if !tools.isEmpty, let toolChoice { body["tool_choice"] = toolChoice }
                     if let sampling = Self.sampling(for: model, thinking: effort != .off) { body.merge(sampling.fields) { $1 } }
                     let candidates = effort.map { ReasoningEffort.candidates(for: model, $0) } ?? [[:]]
                     // Ask for token counts at the end of the stream; a server that rejects the option gets every

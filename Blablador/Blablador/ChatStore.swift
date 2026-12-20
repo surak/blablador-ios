@@ -1665,7 +1665,7 @@ final class ChatStore: ObservableObject {
                 for index in message.trace?.calls.indices ?? 0..<0 where message.trace?.calls[index].state == .running {
                     message.trace?.calls[index].state = .failed
                 }
-                if message.content.isEmpty, message.images.isEmpty, message.audio.isEmpty, message.videos.isEmpty, message.steps.isEmpty, !cancelled {
+                if message.content.isEmpty, message.images.isEmpty, message.audio.isEmpty, message.videos.isEmpty, message.steps.isEmpty, message.notice == nil, !cancelled {
                     message.content = "No response from the model."
                     message.isError = true
                 }
@@ -1971,6 +1971,8 @@ final class ChatStore: ObservableObject {
         // Replies cut off at the length limit, and empty replies, get a note and another round, a few times.
         var cutOff = 0
         var emptyNudged = false
+        // The final round answered with nothing but tool calls: asked once more, firmly and with tools refused.
+        var finalRetried = false
 
         while true {
             let hasPlan = message(replyID)?.plan.isEmpty == false
@@ -1981,7 +1983,7 @@ final class ChatStore: ObservableObject {
             let isFinalRound = round >= (voiceConversation ? min(maxRounds, 3) : maxRounds)
             AppLog.model.info("round \(round + 1) of \(maxRounds) on \(model, privacy: .public)\(isFinalRound ? " (final: tools off)" : "", privacy: .public)")
             round += 1
-            if isFinalRound {
+            if isFinalRound, !finalRetried {
                 // Keep the tools declared (removing them makes DeepSeek print raw tool markup),
                 // but tell the model to answer with what it has.
                 Self.addNote(&messages, "Stop using tools now and write the final answer using the results above.")
@@ -2025,7 +2027,7 @@ final class ChatStore: ObservableObject {
                 if round == 1 { ModelLatency.shared.record(wait, model: model) }
             }
             do {
-                for try await event in api.streamChat(model: model, messages: Self.pruned(messages), tools: tools, effort: ReasoningEffort.level(for: model)) {
+                for try await event in api.streamChat(model: model, messages: Self.pruned(messages), tools: tools, effort: ReasoningEffort.level(for: model), toolChoice: finalRetried ? "none" : nil) {
                     switch event {
                     case let .content(delta):
                         arrived()
@@ -2110,10 +2112,22 @@ final class ChatStore: ObservableObject {
                 }
                 return outsideContent
             }
+            if isFinalRound, answer.isEmpty, !finalRetried {
+                // Out of rounds and still only tool calls, markup or thinking: ask once more, firmly.
+                finalRetried = true
+                if !calls.isEmpty || Self.containsToolMarkup(text) { updateMessage(replyID) { $0.content = prefix } }
+                Self.addNote(&messages, Self.finalAnswerNote)
+                continue
+            }
             if isFinalRound || (calls.isEmpty && Self.containsToolMarkup(text)) {
                 // Model still wants to use tools; nothing more to run.
                 if Self.stripToolMarkup(text).isEmpty {
                     updateMessage(replyID) { $0.content = prefix }
+                }
+                if isFinalRound, answer.isEmpty {
+                    // Still nothing: not an error, the work so far stays and "continue" picks it up.
+                    let rounds = round - (finalRetried ? 2 : 1)
+                    updateMessage(replyID) { $0.notice = Self.stoppedNotice(rounds: rounds) }
                 }
                 return outsideContent
             }
@@ -2176,6 +2190,11 @@ final class ChatStore: ObservableObject {
     static let maxCutOffRetries = 2
     static let cutOffNotice = "The reply was cut off at the model's output limit."
     static let cutOffNote = "Your reply was cut off because it was too long, and any tool call in it was not run. Continue exactly where you stopped. If you were writing a tool call, send it again with shorter arguments or split the work into smaller steps."
+    static let finalAnswerNote = "You have no tool calls left and must not call any tool. Write your final answer to the user now, in plain text, using the tool results above. If something is missing, say what."
+    /// Same wording as bla.
+    static func stoppedNotice(rounds: Int) -> String {
+        "Stopped after \(rounds) rounds of tools without writing an answer. Say \"continue\" to go on."
+    }
     static let emptyReplyNote = "Your reply was empty. Answer the user now, or call a tool if you need one."
 
     /// Some chat templates break on a user message between tool results, or on two user messages in a row. Notes
@@ -2489,6 +2508,11 @@ final class ChatStore: ObservableObject {
                 if !undone.isEmpty {
                     content += "\n[The user undid your changes to: " + Array(Set(undone)).sorted().joined(separator: ", ") + ". Those files are back as they were before.]"
                 }
+            }
+            if message.role == .assistant, message.notice?.hasPrefix("Stopped after") == true, let calls = message.trace?.calls, !calls.isEmpty {
+                // Stopped before answering: the next turn ("continue") needs what the tools found.
+                let results = calls.map { "- \($0.tool) \($0.arguments.prefix(300)): \($0.result.prefix(prunedLength))" }
+                content = (["[Tools used so far, without an answer yet:"] + results + ["]"]).joined(separator: "\n") + (content.isEmpty ? "" : "\n" + content)
             }
             return ["role": message.role.rawValue, "content": content]
         }

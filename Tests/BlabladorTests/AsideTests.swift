@@ -131,7 +131,8 @@ final class AsideTests: XCTestCase {
         await wait({ !card.answer.isEmpty }, timeout: 10)
         XCTAssertEqual(store.currentAsides.first?.answer, "JUPITER is a Booster partition.",
                        "answered while the long reply is still being written")
-        XCTAssertTrue(store.isStreaming || store.current?.messages.last?.content.isEmpty == false)
+        // Still writing, or ended: with an answer, or (out of tool rounds) with a notice saying so.
+        XCTAssertTrue(store.isStreaming || store.current?.messages.last?.content.isEmpty == false || store.current?.messages.last?.notice != nil)
         XCTAssertEqual(store.currentID, chat)
 
         await wait({ !store.isStreaming }, timeout: 20)
