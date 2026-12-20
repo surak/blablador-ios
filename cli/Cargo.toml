@@ -1,6 +1,6 @@
 [package]
 name = "bla"
-version = "3.26.1"
+version = "4.0.0"
 edition = "2021"
 rust-version = "1.90"
 description = "Blablador on the command line: a small, fast coding agent where everything is a plugin"
