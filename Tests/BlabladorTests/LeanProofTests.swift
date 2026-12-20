@@ -17,10 +17,9 @@ final class LeanProofTests: XCTestCase {
         XCTAssertEqual(LeanProof.title("/paper Multiverses"), "Paper: Multiverses")
     }
 
-    func testApprovalLines() {
-        XCTAssertEqual(BlaLine.parse(#"{"type":"approval","name":"bash","summary":"cp paper.pdf ~/Downloads","reason":"outside"}"#),
-                       .approval(name: "bash", summary: "cp paper.pdf ~/Downloads", reason: "outside"))
-        XCTAssertEqual(BlaLine.parse(#"{"type":"denied","name":"bash","summary":"x","reason":"no"}"#), .denied(name: "bash", summary: "x", reason: "no"))
+    func testAcpPermission() {
+        XCTAssertEqual(AcpLine.parse(#"{"jsonrpc":"2.0","id":7,"method":"session/request_permission","params":{"sessionId":"s","toolCall":{"toolCallId":"c","title":"bash cp paper.pdf ~/Downloads","kind":"execute","status":"pending","content":[{"type":"content","content":{"type":"text","text":"outside"}}]},"options":[]}}"#),
+                       .permission(id: 7, title: "bash cp paper.pdf ~/Downloads", reason: "outside"))
     }
 
     func testMadeFilesAreThisRunsPDFs() throws {
@@ -36,12 +35,26 @@ final class LeanProofTests: XCTestCase {
         XCTAssertEqual(LeanProof.madeFiles(in: folder, since: start).map(\.lastPathComponent), ["paper.pdf"])
     }
 
-    func testBlaLines() {
-        XCTAssertEqual(BlaLine.parse(#"{"type":"session","id":"20261210-1"}"#), .session("20261210-1"))
-        XCTAssertEqual(BlaLine.parse(#"{"type":"tool_end","name":"lean_verify","content":"Compiles.","is_error":false}"#),
-                       .toolEnd(name: "lean_verify", content: "Compiles.", isError: false))
-        XCTAssertEqual(BlaLine.parse(#"{"type":"reply_end"}"#), .replyEnd)
-        XCTAssertNil(BlaLine.parse("plain text"))
+    func testAcpLines() {
+        XCTAssertEqual(AcpLine.parse(#"{"jsonrpc":"2.0","id":2,"result":{"sessionId":"20261210-1"}}"#),
+                       .response(id: 2, sessionId: "20261210-1", error: nil))
+        XCTAssertEqual(AcpLine.parse(#"{"jsonrpc":"2.0","id":3,"error":{"code":-32000,"message":"no key"}}"#),
+                       .response(id: 3, sessionId: nil, error: "no key"))
+        XCTAssertEqual(AcpLine.parse(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"Proved."}}}}"#),
+                       .message("Proved."))
+        XCTAssertEqual(AcpLine.parse(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call","toolCallId":"c","title":"lean_run_code 4 lines","kind":"execute","status":"in_progress"}}}"#),
+                       .toolCall(title: "lean_run_code 4 lines"))
+        XCTAssertEqual(AcpLine.parse(#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s","update":{"sessionUpdate":"tool_call_update","toolCallId":"c","status":"completed","content":[{"type":"content","content":{"type":"text","text":"Compiles."}}]}}}"#),
+                       .toolResult(content: "Compiles.", failed: false))
+        XCTAssertNil(AcpLine.parse("plain text"))
+    }
+
+    func testToolTitlesSplit() {
+        let split = splitToolTitle("bash cp paper.pdf ~/Downloads")
+        XCTAssertEqual(split.0, "bash")
+        XCTAssertEqual(split.1, "cp paper.pdf ~/Downloads")
+        XCTAssertEqual(splitToolTitle("ls").0, "ls")
+        XCTAssertEqual(splitToolTitle("ls").1, "")
     }
 
     func testTheAppsWordsBecomeBlas() {

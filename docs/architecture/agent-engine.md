@@ -81,32 +81,37 @@ provide Rust audit, proof or Telegram setup events. A fresh terminal build does 
 stdin and stdout): the apps and editors start one bla process and use `session/new`, `session/load`,
 `session/prompt` and `session/cancel`; events stream as `session/update`, and approvals arrive as
 `session/request_permission` (allow once, allow always or reject). Slash commands such as `/proof` and
-`/paper` work in a prompt. Nothing else may write to stdout while it runs. The Mac and Rust desktop apps are
-moving their bla jobs (proofs first, then audits, then the rest) onto ACP; until a job has moved, the
-`--json` paths below still apply.
+`/paper` work in a prompt. Nothing else may write to stdout while it runs. The Mac and Rust desktop apps
+run proofs and papers over ACP; audits and the remaining bla jobs still use the `--json` paths below.
 
 ```mermaid
 sequenceDiagram
     actor User
     participant App as Native Mac or Rust desktop
-    participant CLI as bla subprocess
+    participant CLI as bla acp subprocess
     User->>App: /proof statement
-    App->>CLI: Start with --json and the request
-    CLI-->>App: session event with id
+    App->>CLI: initialize, then session/new (or session/load with the chat's id)
+    CLI-->>App: sessionId
     App->>App: Store id on the proof chat
-    loop Output lines
-        CLI-->>App: Reply text or tool events
+    App->>CLI: session/prompt with the request
+    loop session/update
+        CLI-->>App: Reply text, thinking and tool calls
         App-->>User: Update the chat
     end
+    CLI-->>App: session/request_permission
+    App-->>CLI: allow once, allow always or reject
+    CLI-->>App: response with stopReason
     User->>App: Follow-up in the same chat
-    App->>CLI: Start again with -r and saved id
-    CLI-->>App: Events for the resumed session
+    App->>CLI: session/load, then session/prompt
 ```
 
 - **Proofs.** [LeanProof.swift](../../Blablador/Blablador/LeanProof.swift) and
-  [proof.rs](../../desktop/src/proof.rs) use `--json --quiet --mode accept-edits` with `BLA_JSON_APPROVALS=1` (bla's approval questions become the app's command cards, answered on bla's stdin) in a dedicated proof work
-  directory. The GUI forwards its key and endpoint in the subprocess environment. A session ID survives the
-  process. The apps' `/proof` runs bla's [`/proof` recipe](../../cli/recipes/proof/SKILL.md); their
+  [proof.rs](../../desktop/src/proof.rs) run `bla acp` (the Agent Client Protocol, see above) in a dedicated proof
+  work directory: `initialize`, `session/new` for a chat's first message or `session/load` with its saved session id,
+  then `session/prompt`. Text, thinking and tool calls arrive as `session/update`; a command that needs approval is a
+  `session/request_permission` answered with allow once, allow always or reject (the app's command card), and stopping
+  sends `session/cancel`. The GUI forwards its key and endpoint in the subprocess environment. A session ID survives
+  the process. The apps' `/proof` runs bla's [`/proof` recipe](../../cli/recipes/proof/SKILL.md); their
   `/proof setup` is bla's `/lean setup` and `/proof paper` its `/proof-paper`, told the user's name. The
   [lean plugin](../../cli/src/plugins/lean.rs) only gives Lean tools (compiling sandboxed where it can, so a
   reviewer that may only read can compile) and installs Lean and Mathlib when asked; `BLA_PROOF_HOME` relocates

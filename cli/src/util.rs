@@ -513,7 +513,8 @@ mod tests {
     }
 }
 
-/// Whether this process speaks JSON lines (`bla --json`): how the Mac and desktop apps run it, one process per message.
+/// Whether this process speaks JSON lines (`bla --json`): how scripts and the apps' remaining `--json` jobs run it,
+/// one process per message.
 static JSON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn set_json(on: bool) {

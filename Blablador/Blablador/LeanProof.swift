@@ -1,49 +1,75 @@
 #if os(macOS)
 import Foundation
 
-/// One JSON line of `bla --json`: what the agent says, thinks and does.
-enum BlaLine: Equatable {
-    case session(String)
-    case text(String)
-    case thinking(String)
-    case replyEnd
-    case toolStart(name: String, summary: String)
-    case toolEnd(name: String, content: String, isError: Bool)
-    case notice(String)
-    case error(String)
-    /// bla asks to run something (`BLA_JSON_APPROVALS`) and waits for one line on its stdin.
-    case approval(name: String, summary: String, reason: String)
-    case denied(name: String, summary: String, reason: String)
+/// One JSON-RPC message from `bla acp`: a response to one of our requests, or a notification or request from bla.
+enum AcpLine: Equatable {
+    /// A response to one of our requests: an error, and the session id a `session/new` gave.
+    case response(id: Int, sessionId: String?, error: String?)
+    /// `session/update`: text of the answer, thinking, a tool call or its result.
+    case message(String)
+    case thought(String)
+    case toolCall(title: String)
+    case toolResult(content: String, failed: Bool)
+    /// `session/request_permission`: bla asks to run something and waits for our answer.
+    case permission(id: Int, title: String, reason: String)
+    case other
 
-    static func parse(_ line: String) -> BlaLine? {
+    static func parse(_ line: String) -> AcpLine? {
         guard let data = line.trimmingCharacters(in: .whitespaces).data(using: .utf8),
-              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              let type = o["type"] as? String else { return nil }
-        let text = o["text"] as? String ?? ""
-        switch type {
-        case "session": return .session(o["id"] as? String ?? "")
-        case "text": return .text(text)
-        case "thinking": return .thinking(text)
-        case "reply_end": return .replyEnd
-        case "tool_start": return .toolStart(name: o["name"] as? String ?? "", summary: o["summary"] as? String ?? "")
-        case "tool_end": return .toolEnd(name: o["name"] as? String ?? "", content: o["content"] as? String ?? "", isError: o["is_error"] as? Bool ?? false)
-        case "notice": return .notice(text)
-        case "error": return .error(text)
-        case "approval": return .approval(name: o["name"] as? String ?? "", summary: o["summary"] as? String ?? "", reason: o["reason"] as? String ?? "")
-        case "denied": return .denied(name: o["name"] as? String ?? "", summary: o["summary"] as? String ?? "", reason: o["reason"] as? String ?? "")
-        default: return nil
+              let o = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { return nil }
+        if let method = o["method"] as? String {
+            let params = o["params"] as? [String: Any] ?? [:]
+            switch method {
+            case "session/update":
+                let u = params["update"] as? [String: Any] ?? [:]
+                let kind = u["sessionUpdate"] as? String ?? ""
+                let text = (u["content"] as? [String: Any])?["text"] as? String ?? ""
+                switch kind {
+                case "agent_message_chunk": return .message(text)
+                case "agent_thought_chunk": return .thought(text)
+                case "tool_call": return .toolCall(title: u["title"] as? String ?? "")
+                case "tool_call_update":
+                    let status = u["status"] as? String ?? ""
+                    guard status == "completed" || status == "failed" else { return .other }
+                    let first = (u["content"] as? [[String: Any]])?.first
+                    let inner = first?["content"] as? [String: Any]
+                    return .toolResult(content: inner?["text"] as? String ?? "", failed: status == "failed")
+                default: return .other
+                }
+            case "session/request_permission":
+                let tool = params["toolCall"] as? [String: Any] ?? [:]
+                let first = (tool["content"] as? [[String: Any]])?.first
+                let reason = ((first?["content"] as? [String: Any])?["text"] as? String) ?? ""
+                return .permission(id: o["id"] as? Int ?? 0, title: tool["title"] as? String ?? "", reason: reason)
+            default: return .other
+            }
         }
+        guard let id = o["id"] as? Int else { return nil }
+        if let err = o["error"] as? [String: Any] {
+            return .response(id: id, sessionId: nil, error: err["message"] as? String ?? "bla failed")
+        }
+        let result = o["result"] as? [String: Any] ?? [:]
+        return .response(id: id, sessionId: result["sessionId"] as? String, error: nil)
     }
 }
 
+/// A tool call title ("bash cp …") split into the tool's name and its summary.
+func splitToolTitle(_ title: String) -> (String, String) {
+    if let space = title.firstIndex(of: " ") {
+        return (String(title[..<space]), String(title[title.index(after: space)...]))
+    }
+    return (title, "")
+}
+
 /// `/proof`: theorems proved in Lean 4 by the bundled `bla` (its `/proof` recipe), answered in a chat of the app.
-/// The first `/proof` starts a bla session; every later message in that chat goes to the same session (`bla -r`),
-/// so confirming the statement or "continue" are just replies. The app's own words go to bla's: `/proof setup`
-/// installs Lean and Mathlib (`/lean setup`), `/proof status` and `list` report (`/lean`), and `/proof paper` writes a
-/// paper (`/proof-paper`) with the user as its author.
+/// The app starts `bla acp` (the Agent Client Protocol on stdin and stdout) and drives it over JSON-RPC: `initialize`,
+/// `session/new` or `session/load`, then `session/prompt`. Updates and approval requests arrive as `session/update`
+/// and `session/request_permission`. The app's own words go to bla's: `/proof setup` installs Lean and Mathlib
+/// (`/lean setup`), `/proof status` and `list` report (`/lean`), and `/proof paper` writes a paper (`/proof-paper`)
+/// with the user as its author.
 @MainActor
 final class LeanProof: ObservableObject {
-    /// bla's stdin, where answers to its approval questions go.
+    /// bla's stdin, where answers to its questions and a cancel go.
     private var input: FileHandle?
     /// When this run started, to find the files it made.
     private var startedAt: Date?
@@ -58,6 +84,15 @@ final class LeanProof: ObservableObject {
     private var text = ""
     private var steps: [String] = []
     private var error: String?
+
+    private enum Stage { case idle, initialize, session, prompt }
+    private var stage: Stage = .idle
+    private var nextID = 1
+    private var initializeID = 0
+    private var sessionID = 0
+    private var promptID = 0
+    private var currentSession: String?
+    private var promptText = ""
 
     /// Where bla works: its own folder, so the chat's project files never land in the user's.
     nonisolated static var workDir: URL {
@@ -83,7 +118,23 @@ final class LeanProof: ObservableObject {
     }
 
     func stop() {
-        process?.interrupt()
+        if let session = currentSession, stage == .prompt {
+            send(["jsonrpc": "2.0", "method": "session/cancel", "params": ["sessionId": session]])
+            Task { @MainActor [weak self] in
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
+                if self?.process?.isRunning == true { self?.process?.interrupt() }
+            }
+        } else {
+            process?.interrupt()
+        }
+    }
+
+    /// Writes one JSON-RPC message to bla's stdin.
+    private func send(_ message: [String: Any]) {
+        guard let input, let data = try? JSONSerialization.data(withJSONObject: message) else { return }
+        var line = data
+        line.append(0x0A)
+        try? input.write(contentsOf: line)
     }
 
     private func run(_ request: String, store: ChatStore, newChat: Bool) {
@@ -95,17 +146,20 @@ final class LeanProof: ObservableObject {
         chat = started.chat
         answer = started.message
         text = ""; steps = []; error = nil; buffer = Data()
+        stage = .idle
+        nextID = 1
+        initializeID = 0; sessionID = 0; promptID = 0
+        currentSession = store.conversations.first(where: { $0.id == started.chat })?.blaSession
+        promptText = Self.blaRequest(request, author: store.userName)
         guard let bla = SecurityAudit.executable else {
             error = "This build has no bla; install it from the releases."
             show(finished: true)
             return
         }
         try? FileManager.default.createDirectory(at: Self.workDir, withIntermediateDirectories: true)
-        var arguments = ["--json", "--quiet", "--mode", "accept-edits"]
+        var arguments = ["acp", "--quiet", "--mode", "accept-edits"]
         // The default model (DeepSeek at HZDR) on Blablador: fast for drafting, whatever bla's own settings say.
         if BlabladorAPI.endpoint == BlabladorAPI.defaultEndpoint { arguments += ["-m", BlabladorAPI.defaultModel] }
-        if let session = store.conversations.first(where: { $0.id == started.chat })?.blaSession { arguments += ["-r", session] }
-        arguments.append(Self.blaRequest(request, author: store.userName))
         let process = Process()
         process.executableURL = bla
         process.arguments = arguments
@@ -116,7 +170,6 @@ final class LeanProof: ObservableObject {
         self.input = input.fileHandleForWriting
         startedAt = Date()
         var environment = ProcessInfo.processInfo.environment
-        environment["BLA_JSON_APPROVALS"] = "1"
         if !store.apiKey.isEmpty { environment["BLABLADOR_API_KEY"] = store.apiKey }
         environment["BLABLADOR_ENDPOINT"] = BlabladorAPI.endpoint
         // Homebrew's and elan's folders: an app started from the Dock has a bare PATH.
@@ -147,6 +200,11 @@ final class LeanProof: ObservableObject {
             self.process = process
             running = true
             show(finished: false)
+            let id = nextID
+            nextID += 1
+            initializeID = id
+            stage = .initialize
+            send(["jsonrpc": "2.0", "id": id, "method": "initialize", "params": ["protocolVersion": 1, "clientCapabilities": [:] as [String: Any]]])
         } catch {
             self.error = error.localizedDescription
             show(finished: true)
@@ -191,40 +249,107 @@ final class LeanProof: ObservableObject {
     }
 
     func handle(_ line: String) {
-        guard let parsed = BlaLine.parse(line) else { return }
+        guard let parsed = AcpLine.parse(line) else { return }
         switch parsed {
-        case let .session(id):
-            if let chat, !id.isEmpty { store?.setBlaSession(chat, id) }
-        case let .text(t): text += t
-        case let .thinking(t): steps.append(t)
-        case .replyEnd: if !text.isEmpty, !text.hasSuffix("\n\n") { text += "\n\n" }
-        case let .toolStart(name, summary): steps.append("▸ **\(name)** \(summary)")
-        case let .toolEnd(_, content, isError):
+        case let .response(id, sessionId, error):
+            if id == initializeID, stage == .initialize {
+                if let error { fail(error); return }
+                requestSession()
+            } else if id == sessionID, stage == .session {
+                if let error {
+                    if currentSession != nil {
+                        // The saved session is gone: start a new one instead of failing the chat.
+                        currentSession = nil
+                        requestSession()
+                        return
+                    }
+                    fail(error)
+                    return
+                }
+                if let sessionId {
+                    currentSession = sessionId
+                    if let chat { store?.setBlaSession(chat, sessionId) }
+                }
+                requestPrompt()
+            } else if id == promptID, stage == .prompt {
+                if let error { self.error = error }
+                stage = .idle
+                try? input?.close()
+                input = nil
+            }
+        case let .message(t):
+            guard stage == .prompt else { return }
+            text += t
+            show(finished: false)
+        case let .thought(t):
+            guard stage == .prompt else { return }
+            if !t.isEmpty { steps.append(t) }
+            show(finished: false)
+        case let .toolCall(title):
+            guard stage == .prompt else { return }
+            let (name, summary) = splitToolTitle(title)
+            steps.append(summary.isEmpty ? "▸ **\(name)**" : "▸ **\(name)** \(summary)")
+            show(finished: false)
+        case let .toolResult(content, failed):
+            guard stage == .prompt else { return }
             let first = content.split(separator: "\n").prefix(6).joined(separator: "\n")
-            steps.append((isError ? "✗ " : "✓ ") + first)
-        case let .notice(t): steps.append(t)
-        case let .error(t): error = t
-        case let .approval(name, summary, reason):
-            steps.append("? **\(name)** \(summary)")
-            ask(name: name, summary: summary, reason: reason)
-        case let .denied(name, summary, reason):
-            steps.append("✗ **\(name)** \(summary) — \(reason)")
+            steps.append((failed ? "✗ " : "✓ ") + first)
+            show(finished: false)
+        case let .permission(id, title, reason):
+            guard stage == .prompt else { return }
+            steps.append("? **\(title)**")
+            let (name, summary) = splitToolTitle(title)
+            ask(id: id, name: name, summary: summary, reason: reason)
+            show(finished: false)
+        case .other:
+            return
         }
-        show(finished: false)
     }
 
-    /// Puts bla's question to the user as a card and writes the answer back on bla's stdin.
-    private func ask(name: String, summary: String, reason: String) {
-        guard let store, let chat, let input else { return }
+    private func requestSession() {
+        let id = nextID
+        nextID += 1
+        sessionID = id
+        stage = .session
+        if let session = currentSession {
+            send(["jsonrpc": "2.0", "id": id, "method": "session/load", "params": ["sessionId": session, "cwd": Self.workDir.path, "mcpServers": []]])
+        } else {
+            send(["jsonrpc": "2.0", "id": id, "method": "session/new", "params": ["cwd": Self.workDir.path, "mcpServers": []]])
+        }
+    }
+
+    private func requestPrompt() {
+        guard let session = currentSession else {
+            fail("bla gave no session.")
+            return
+        }
+        let id = nextID
+        nextID += 1
+        promptID = id
+        stage = .prompt
+        send(["jsonrpc": "2.0", "id": id, "method": "session/prompt", "params": ["sessionId": session, "prompt": [["type": "text", "text": promptText]]]])
+    }
+
+    private func fail(_ message: String) {
+        if error == nil { error = message }
+        stage = .idle
+        show(finished: false)
+        try? input?.close()
+        input = nil
+    }
+
+    /// Puts bla's question to the user as a card and writes the JSON-RPC answer back.
+    private func ask(id: Int, name: String, summary: String, reason: String) {
+        guard let store, let chat, input != nil else { return }
         Task { @MainActor in
             let choice = await store.approveForBla(chat: chat, name: name, summary: summary, reason: reason)
-            let word: String
+            let option: String
             switch choice {
-            case .always: word = "always"
-            case .deny: word = "no"
-            default: word = "yes"
+            case .always: option = "allow-always"
+            case .deny: option = "reject-once"
+            default: option = "allow-once"
             }
-            try? input.write(contentsOf: Data((word + "\n").utf8))
+            send(["jsonrpc": "2.0", "id": id, "result": ["outcome": ["outcome": "selected", "optionId": option]]])
         }
     }
 
@@ -259,6 +384,7 @@ final class LeanProof: ObservableObject {
         process = nil
         try? input?.close()
         input = nil
+        stage = .idle
         if let startedAt {
             let files = Self.madeFiles(in: Self.workDir, since: startedAt)
             if !files.isEmpty {
