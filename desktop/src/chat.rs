@@ -1,17 +1,18 @@
-//! Writing a reply: the system prompt, knowledge search, streaming, and tool rounds. Runs on the tokio
-//! runtime and reports to the window through `Events`.
+//! Writing a reply: the system prompt, knowledge search, then bla's agent engine for the model and tool rounds (see
+//! agent.rs). Runs on the tokio runtime and reports to the window through `Events`.
 
-use crate::api::{self, Api, StreamEvent};
+use crate::api::Api;
 use crate::effort::Effort;
 use crate::knowledge::{self, KnowledgeBase};
-use crate::model::{Conversation, Message, MemoryStore, Role, Settings, Step, StepState};
+use crate::model::{Conversation, Message, MemoryStore, Role, Settings, Step};
 use crate::tools;
 use anyhow::Result;
 use serde_json::{json, Map, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 
 /// What a reply says while the model works, picked at random like a potato would.
 pub fn potato_verb() -> String {
@@ -33,10 +34,6 @@ pub fn potato_verb() -> String {
 use tokio::sync::oneshot;
 use uuid::Uuid;
 
-/// Tool rounds before the model is told to answer with what it has.
-const MAX_ROUNDS: usize = 8;
-/// The reply on screen is updated at most this often while it streams.
-const STREAM_INTERVAL: Duration = Duration::from_millis(80);
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Approval {
@@ -54,6 +51,8 @@ pub enum Ask {
     Command { command: String, folder: String },
     /// A web address that appears nowhere in a chat that has read outside content.
     Page { url: String },
+    /// A change to a file in the workspace (`write` or `edit`).
+    File { action: String, path: String, folder: String },
     /// Every tool of an MCP server; `tool` and `arguments` are the call that made it ask.
     Server { id: Uuid, name: String, tool: String, arguments: String },
 }
@@ -150,7 +149,7 @@ pub fn split_thinking(text: &str) -> (String, String) {
     }
 }
 
-fn joined(earlier: &str, new: &str) -> String {
+pub fn joined(earlier: &str, new: &str) -> String {
     if earlier.is_empty() { new.to_string() } else if new.is_empty() { earlier.to_string() } else { format!("{earlier}\n\n{new}") }
 }
 
@@ -169,144 +168,6 @@ pub fn wire(message: &Message) -> Value {
         }
     }
     json!({ "role": role, "content": content })
-}
-
-/// Times in a turn a reply cut off at the length limit is continued.
-const MAX_CONTINUATIONS: usize = 2;
-/// Said when a reply stopped at the length limit in the middle of a tool call; the call is not run.
-const CUT_CALL_NOTE: &str = "Your last reply hit the length limit before its tool call was complete, so the call was not run. Make it again with shorter arguments, or split the work into smaller steps.";
-/// Said when a reply stopped at the length limit in its text.
-const CUT_TEXT_NOTE: &str = "Your reply hit the length limit. Continue exactly where it stopped, without repeating anything.";
-/// Said once when a reply had neither text nor a tool call.
-const EMPTY_NOTE: &str = "Your reply was empty. Answer the question, or call a tool if you need one.";
-
-/// Tool calls a model wrote into its text because the server didn't parse them: `<tool_call>{"name": …,
-/// "arguments": …}</tool_call>` (Hermes, Qwen) or `<function=name><parameter=key>value</parameter></function>`
-/// (Qwen coder), with or without the `<tool_call>` wrapper. Returns the calls and the text without them, but only
-/// when every block is well formed and names a tool the model was given.
-pub fn text_calls(text: &str, known: &[&str]) -> Option<(Vec<api::ToolCall>, String)> {
-    let mut calls = Vec::new();
-    let mut rest = String::new();
-    let mut remaining = text;
-    loop {
-        let json_start = remaining.find("<tool_call>");
-        let xml_start = remaining.find("<function=");
-        let start = match (json_start, xml_start) {
-            (Some(a), Some(b)) => a.min(b),
-            (a, b) => a.or(b)?,
-        };
-        rest += &remaining[..start];
-        let block = &remaining[start..];
-        let (inner, length) = if let Some(body) = block.strip_prefix("<tool_call>") {
-            let end = body.find("</tool_call>")?;
-            (body[..end].trim(), "<tool_call>".len() + end + "</tool_call>".len())
-        } else {
-            let end = block.find("</function>")?;
-            (&block[..end + "</function>".len()], end + "</function>".len())
-        };
-        let (name, arguments) = if let Some(xml) = inner.strip_prefix("<function=") {
-            let (name, mut body) = xml.split_once('>')?;
-            let mut arguments = Map::new();
-            while let Some(at) = body.find("<parameter=") {
-                let (key, after) = body[at + "<parameter=".len()..].split_once('>')?;
-                let end = after.find("</parameter>")?;
-                let value = after[..end].trim_matches('\n');
-                arguments.insert(key.trim().to_string(), serde_json::from_str(value).ok().filter(|v: &Value| !v.is_string()).unwrap_or_else(|| json!(value)));
-                body = &after[end + "</parameter>".len()..];
-            }
-            (name.trim().to_string(), Value::Object(arguments))
-        } else {
-            let value: Value = serde_json::from_str(inner).ok()?;
-            let arguments = match &value["arguments"] {
-                Value::String(s) => serde_json::from_str(s).ok()?,
-                Value::Null => json!({}),
-                other => other.clone(),
-            };
-            (value["name"].as_str()?.to_string(), arguments)
-        };
-        if !known.contains(&name.as_str()) || !arguments.is_object() {
-            return None;
-        }
-        calls.push(api::ToolCall { id: format!("text_call_{}", Uuid::new_v4().simple()), name, arguments: arguments.to_string() });
-        remaining = &block[length..];
-        if !remaining.contains("<tool_call>") && !remaining.contains("<function=") {
-            rest += remaining;
-            break;
-        }
-    }
-    Some((calls, rest.trim().to_string()))
-}
-
-/// Adds a note from the app to the conversation without breaking the order of roles: after a tool result it goes
-/// inside that result, after a user message into that message, and only after the model's own text as a user
-/// message of its own. Chat templates often mishandle a user message between tool results.
-fn note(messages: &mut Vec<Value>, text: &str) {
-    match messages.last_mut() {
-        Some(last) if last["role"] == "tool" || last["role"] == "user" => {
-            let earlier = last["content"].as_str().unwrap_or("").to_string();
-            last["content"] = Value::String(if last["role"] == "tool" { format!("{earlier}\n\n[Note from the app: {text}]") } else { joined(&earlier, text) });
-        }
-        _ => messages.push(json!({ "role": "user", "content": text })),
-    }
-}
-
-/// Endpoint and model pairs (see [`reasoning_key`]) that refused the reasoning sent back with a tool call: a 400 with
-/// it, then success without it. It is left out for them while the app runs. One endpoint serves models with different
-/// chat templates, so one model's refusal does not turn it off for the others.
-fn reasoning_rejected() -> &'static Mutex<std::collections::HashSet<String>> {
-    static REJECTED: std::sync::OnceLock<Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
-    REJECTED.get_or_init(Default::default)
-}
-
-fn reasoning_key(api: &Api, model: &str) -> String {
-    format!("{}|{model}", api.endpoint)
-}
-
-/// The fields a thinking model's reasoning goes back in: `reasoning_content` (DeepSeek, Kimi, GLM, Qwen) and
-/// `reasoning` (vLLM), so it keeps its plan between tool calls.
-const REASONING_FIELDS: [&str; 2] = ["reasoning_content", "reasoning"];
-
-/// Takes the reasoning out of every message; returns whether there was any.
-fn strip_reasoning(messages: &mut [Value]) -> bool {
-    let mut found = false;
-    for message in messages.iter_mut().filter_map(Value::as_object_mut) {
-        for field in REASONING_FIELDS {
-            found |= message.remove(field).is_some();
-        }
-    }
-    found
-}
-
-/// The sampling fields for a request: the user's `sampling` setting, else the family's recommendation. Kept in step
-/// with `sampling_fields` in bla's `config.rs`.
-pub fn sampling_fields(setting: &Value, model: &str, effort: Option<Effort>) -> Map<String, Value> {
-    match setting {
-        Value::Object(fields) => fields.clone(),
-        Value::Bool(false) => Map::new(),
-        _ => {
-            let mut out = Map::new();
-            if let Some((temperature, top_p)) = blablador_models::recommended_sampling(model, effort != Some(Effort::Off)) {
-                out.insert("temperature".into(), temperature.into());
-                if let Some(p) = top_p {
-                    out.insert("top_p".into(), p.into());
-                }
-            }
-            out
-        }
-    }
-}
-
-/// The extra request fields to try in order: the effort's candidates (see effort.rs), each with the sampling unless
-/// the candidate sets it itself.
-fn request_fields(turn: &Turn) -> Vec<Map<String, Value>> {
-    let mut candidates = if turn.effort.is_some() { turn.candidates.clone() } else { vec![Map::new()] };
-    let sampling = sampling_fields(&turn.settings.sampling, &turn.model, turn.effort);
-    for candidate in &mut candidates {
-        for (key, value) in &sampling {
-            candidate.entry(key.clone()).or_insert_with(|| value.clone());
-        }
-    }
-    candidates
 }
 
 pub async fn run(mut turn: Turn, events: Events) {
@@ -362,7 +223,8 @@ async fn learn(api: &Api, model: &str, exchange: &str, memory: &Arc<Mutex<Memory
     }
 }
 
-/// Returns whether the reply read outside content (web pages, files, command output).
+/// Writes the reply on bla's agent engine (see agent.rs); returns whether it read outside content (web pages, files,
+/// command output, a server's answer).
 async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> Result<bool> {
     let chat = turn.chat;
     let question = turn.history.last().map(|m| m.content.clone()).unwrap_or_default();
@@ -393,6 +255,14 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
             memory.system_prompt(&question)
         });
     }
+    // Agent mode: a workspace and commands turned on.
+    let workspace = turn.settings.workspace.clone().map(PathBuf::from).filter(|f| f.is_dir() && turn.settings.commands);
+    if let Some(folder) = &workspace {
+        system += &crate::agent::workspace_prompt(folder);
+    }
+    if let Some(rules) = blablador_engine::prompt::family_guidance(&turn.model) {
+        system += &format!("\n\n{rules}");
+    }
     if !turn.knowledge.is_empty() {
         reply.status = Some("Searching knowledge…".into());
         events.send(Event::Reply { chat, message: reply.clone() });
@@ -421,397 +291,122 @@ async fn write_reply(turn: &mut Turn, reply: &mut Message, events: &Events) -> R
     }
     seen.read |= !reply.citations.is_empty();
 
-    let mut messages = vec![json!({ "role": "system", "content": &system })];
-    messages.extend(turn.history.iter().filter(|m| m.error.is_none() || m.role == Role::User).map(wire));
-
-    let mut tool_list = Vec::new();
-    if turn.settings.web_search {
-        tool_list.extend([tools::web_search_tool(), tools::read_page_tool()]);
-    }
-    if turn.settings.memory {
-        tool_list.extend([tools::remember_tool(), tools::forget_tool()]);
-    }
-    if turn.settings.search_chats {
-        tool_list.push(tools::search_chats_tool());
-    }
-    if draws {
-        tool_list.push(tools::generate_image_tool());
-    }
     let connected = turn.mcp.available().await;
     if !connected.is_empty() {
-        tool_list.extend(connected.iter().map(|t| t.definition()));
-        messages[0]["content"] = Value::String(system + crate::mcp::PROMPT);
+        system += crate::mcp::PROMPT;
     }
-    let folder = turn.settings.workspace.clone().map(PathBuf::from).filter(|f| f.is_dir());
-    if turn.settings.commands && folder.is_some() {
-        tool_list.push(tools::run_command_tool());
-    }
+    let handle = tokio::runtime::Handle::current();
+    let shared = Arc::new(Mutex::new(reply.clone()));
+    let tool_list = crate::agent::app_tools(
+        &handle,
+        &turn.api,
+        &turn.settings,
+        draws,
+        &turn.memory,
+        std::mem::take(&mut turn.other_chats),
+        &connected,
+        &turn.mcp,
+        workspace.as_ref(),
+        &shared,
+        &question,
+        events,
+    );
+    let mut schemas: Vec<Value> = tool_list.iter().map(|t| json!({"type": "function", "function": {"name": t.name(), "description": t.description(), "parameters": t.parameters()}})).collect();
     if turn.spoken {
         // Ending the conversation is said in the user's own words, so the model decides it (as in bla).
-        tool_list.push(json!({
+        schemas.push(json!({
             "type": "function",
             "function": {"name": crate::audio::END_TOOL, "description": crate::audio::END_TOOL_DESCRIPTION, "parameters": {"type": "object", "properties": {}}}
         }));
     }
 
-    let mut round = 0;
-    // Set while a round is asked again without reasoning; the refusal is recorded only if that works, so an unrelated
-    // 400 (context length, a broken tool call) does not turn reasoning off.
-    let mut without_reasoning = false;
-    let mut stop_asked = false;
-    let reasoning_key = reasoning_key(&turn.api, &turn.model);
-    let (mut continuations, mut nudged) = (0, false);
-    // Output tokens and seconds of streaming after the first token, over every model request of the turn.
-    let (mut out_tokens, mut streaming_secs) = (0u64, 0f64);
-    loop {
-        round += 1;
-        let final_round = round > MAX_ROUNDS;
-        if final_round && !stop_asked {
-            // Once only: a round asked again without reasoning is still the final round.
-            stop_asked = true;
-            // Keep the tools declared (removing them makes some models print raw tool markup),
-            // but tell the model to answer with what it has.
-            note(&mut messages, "Stop using tools now and write the final answer using the results above.");
-        }
-        // Questions asked aside meanwhile: not for this answer, and not a reason to abandon it.
-        for question in turn.aside_questions.lock().unwrap().remove(&chat).unwrap_or_default() {
-            note(&mut messages, &crate::aside::resume_note(&question));
-        }
-        let prefix = reply.content.clone();
-        let reasoning_prefix = reply.reasoning.clone();
-        let mut text = String::new();
-        let mut reasoning = String::new();
-        let mut calls = Vec::new();
-        let mut shown = Instant::now() - STREAM_INTERVAL;
-        let mut show = |reply: &mut Message, text: &str, reasoning: &str, force: bool| {
-            if !force && shown.elapsed() < STREAM_INTERVAL {
-                return;
-            }
-            shown = Instant::now();
-            let (thinking, answer) = split_thinking(text);
-            reply.status = None;
-            reply.content = prefix.clone() + &answer;
-            reply.reasoning = joined(&reasoning_prefix, &(reasoning.to_string() + &thinking));
-            events.send(Event::Reply { chat, message: reply.clone() });
-        };
-        let requested = Instant::now();
-        let mut first: Option<Instant> = None;
-        let mut round_completion: Option<u64> = None;
-        let mut finish: Option<String> = None;
-        let candidates = request_fields(turn);
-        let streamed = turn
-            .api
-            .stream_chat(&turn.model, &messages, &tool_list, &candidates, |event| match event {
-                StreamEvent::Content(delta) => {
-                    first.get_or_insert_with(Instant::now);
-                    text += &delta;
-                    show(reply, &text, &reasoning, false);
-                }
-                StreamEvent::Reasoning(delta) => {
-                    first.get_or_insert_with(Instant::now);
-                    reasoning += &delta;
-                    show(reply, &text, &reasoning, false);
-                }
-                StreamEvent::ToolCalls(found) => calls = found,
-                StreamEvent::Finish(reason) => finish = Some(reason),
-                StreamEvent::Usage { prompt, completion } => {
-                    let (p, c) = reply.tokens.unwrap_or((0, 0));
-                    reply.tokens = Some((p + prompt, c + completion));
-                    round_completion = Some(round_completion.unwrap_or(0) + completion);
-                }
-            })
-            .await;
-        match streamed {
-            Ok(index) => {
-                if std::mem::take(&mut without_reasoning) {
-                    reasoning_rejected().lock().unwrap().insert(reasoning_key.clone());
-                }
-                if let Some(level) = turn.effort {
-                    if index > 0 {
-                        events.send(Event::EffortWorked { model: turn.model.clone(), level, index });
-                        // The accepted way goes first from now on.
-                        let accepted = turn.candidates.remove(index);
-                        turn.candidates.insert(0, accepted);
-                    }
-                }
-            }
-            Err(error) => {
-                let body = error.downcast_ref::<api::HttpError>().map(|e| e.body.to_lowercase()).unwrap_or_default();
-                if api::http_status(&error) == Some(400) && !without_reasoning && strip_reasoning(&mut messages) {
-                    // Perhaps a server that won't take the reasoning back: the same round again without it.
-                    without_reasoning = true;
-                    round -= 1;
-                    continue;
-                }
-                if api::http_status(&error) == Some(400) && !tool_list.is_empty() && round == 1 && !body.contains("image") {
-                    // A model without tool support: answer without tools.
-                    tool_list.clear();
-                    continue;
-                }
-                return Err(error);
-            }
-        }
-        if let Some(first) = first {
-            if reply.first_token_secs.is_none() {
-                reply.first_token_secs = Some(first.duration_since(requested).as_secs_f64());
-            }
-            streaming_secs += first.elapsed().as_secs_f64();
-            out_tokens += round_completion.unwrap_or_else(|| crate::timing::estimate_tokens(text.chars().count() + reasoning.chars().count()));
-            reply.tokens_per_sec = crate::timing::tokens_per_sec(out_tokens, streaming_secs);
-        }
-        show(reply, &text, &reasoning, true);
-
-        if calls.is_empty() && finish.as_deref() != Some("length") {
-            // A server whose tool parser failed leaves the calls in the text: they run as if sent properly.
-            let known: Vec<&str> = tool_list.iter().filter_map(|t| t["function"]["name"].as_str()).collect();
-            if let Some((found, rest)) = text_calls(&text, &known) {
-                calls = found;
-                text = rest;
-                reply.content = prefix.clone() + &split_thinking(&text).1;
-            }
-        }
-        // The model's own message for this round, with its reasoning (see `REASONING_FIELDS`).
-        let assistant = |calls: &[api::ToolCall]| {
-            let mut message = json!({ "role": "assistant", "content": if text.is_empty() { Value::Null } else { Value::String(text.clone()) } });
-            if !calls.is_empty() {
-                message["tool_calls"] = calls.iter().map(|c| c.wire()).collect();
-            }
-            if !reasoning.trim().is_empty() && !reasoning_rejected().lock().unwrap().contains(&reasoning_key) {
-                for field in REASONING_FIELDS {
-                    message[field] = Value::String(reasoning.clone());
-                }
-            }
-            message
-        };
-        if finish.as_deref() == Some("length") {
-            // A call cut off half-way would run with broken arguments: it never runs.
-            if !calls.is_empty() {
-                reply.content = prefix;
-            }
-            if final_round || continuations >= MAX_CONTINUATIONS {
-                if !calls.is_empty() {
-                    anyhow::bail!("The reply hit the model's length limit in the middle of a tool call.");
-                }
-                return Ok(outside);
-            }
-            continuations += 1;
-            if !text.is_empty() {
-                messages.push(assistant(&[]));
-            }
-            note(&mut messages, if calls.is_empty() { CUT_TEXT_NOTE } else { CUT_CALL_NOTE });
-            continue;
-        }
-        if calls.is_empty() && split_thinking(&text).1.trim().is_empty() && !nudged && !final_round {
-            // An empty reply (often thinking with no answer) gets one more chance.
-            nudged = true;
-            note(&mut messages, EMPTY_NOTE);
-            continue;
-        }
-        if calls.is_empty() || final_round {
-            return Ok(outside);
-        }
-        messages.push(assistant(&calls));
-        // Preambles like "Let me look that up" are status, not part of the answer.
-        reply.content = prefix;
-
-        for call in calls {
-            let arguments: Value = serde_json::from_str(&call.arguments).unwrap_or(json!({}));
-            let step_id = Uuid::new_v4();
-            reply.steps.push(Step { id: step_id, tool: call.name.clone(), arguments: call.arguments.clone(), result: String::new(), state: StepState::Running });
-            reply.status = Some(status(&call.name, &arguments));
-            events.send(Event::Reply { chat, message: reply.clone() });
-
-            let (output, state) = if call.name == "generate_image" {
-                // The picture goes into the reply itself, shown above the answer and kept with the chat.
-                let prompt = arguments["prompt"].as_str().unwrap_or("").trim().to_string();
-                match crate::media::generate_image(&turn.api, if prompt.is_empty() { &question } else { &prompt }).await {
-                    Ok(bytes) => {
-                        reply.images.push(crate::media::save(&bytes, crate::media::picture_extension(&bytes)));
-                        ("The image was created and is shown to the user with your answer. Say in a sentence what it shows; don't describe how to make it.".to_string(), StepState::Done)
-                    }
-                    Err(error) => (format!("Error: {error:#}"), StepState::Failed),
-                }
-            } else if let Some(tool) = connected.iter().find(|t| t.qualified == call.name) {
-                reply.status = Some(format!("Using {}: {}…", tool.server_name, tool.name));
-                events.send(Event::Reply { chat, message: reply.clone() });
-                call_connected(&turn.mcp, chat, tool, &arguments, &mut outside, events).await
-            } else {
-                execute(turn, &call.name, &arguments, folder.as_ref(), &mut outside, &seen, events).await
-            };
-            seen.call(&call.name, &call.arguments);
-            seen.result(&call.name, &call.arguments, &output);
-            if connected.iter().any(|t| t.qualified == call.name) {
-                seen.read = true;
-            }
-            if let Some(step) = reply.steps.iter_mut().find(|s| s.id == step_id) {
-                step.result = output.chars().take(4_000).collect();
-                step.state = state;
-            }
-            messages.push(json!({ "role": "tool", "tool_call_id": call.id, "content": output }));
-        }
-        reply.status = Some(potato_verb());
-        events.send(Event::Reply { chat, message: reply.clone() });
+    let cancel = Arc::new(AtomicBool::new(false));
+    let accepted = Arc::new(Mutex::new(None));
+    let candidates = if turn.effort.is_some() { turn.candidates.clone() } else { Vec::new() };
+    let transport = crate::agent::DesktopTransport { api: turn.api.clone(), handle: handle.clone(), candidates, accepted: accepted.clone(), cancel: cancel.clone() };
+    // The effort's own fields are the transport's (see effort.rs); the engine still hears the level, for the sampling.
+    let provider: Arc<dyn blablador_engine::llm::Provider> =
+        Arc::new(blablador_engine::openai::OpenAi::new(Box::new(transport)).with_sampling(turn.settings.sampling.clone()).with_learned(crate::agent::learned(&turn.api.endpoint)).without_effort_fields());
+    let mut messages = crate::agent::history(&turn.history);
+    if messages.is_empty() {
+        messages.push(blablador_engine::llm::Message::user(question.clone()));
     }
-}
-
-fn status(tool: &str, arguments: &Value) -> String {
-    let text = |key: &str| arguments[key].as_str().unwrap_or("").to_string();
-    match tool {
-        "web_search" => format!("Searching the web for “{}”…", text("query")),
-        "read_page" => format!("Reading {}…", text("url")),
-        "remember" => "Remembering…".into(),
-        "forget" => "Forgetting…".into(),
-        "search_chats" => "Looking through earlier chats…".into(),
-        "run_command" => format!("Running {}…", text("command")),
-        "generate_image" => format!("Creating image with {}…", crate::media::image_model()),
-        _ => format!("Using {tool}…"),
-    }
-}
-
-/// Runs a tool of an MCP server. Its first call asks for the whole server: for this session, or always.
-async fn call_connected(library: &crate::mcp::Library, chat: Uuid, tool: &crate::mcp::Tool, arguments: &Value, outside: &mut bool, events: &Events) -> (String, StepState) {
-    if !library.is_allowed(tool.server) {
-        let (sender, receiver) = oneshot::channel();
-        let ask = Ask::Server {
-            id: tool.server,
-            name: tool.server_name.clone(),
-            tool: tool.name.clone(),
-            arguments: serde_json::to_string_pretty(arguments).unwrap_or_default(),
-        };
-        events.send(Event::Approval { chat, ask, reply: sender });
-        match receiver.await.unwrap_or(Approval::Deny) {
-            Approval::AllowForSession => library.allow_for_session(tool.server),
-            Approval::AllowAlways => library.set_always(tool.server, true),
-            Approval::Allow | Approval::AllowForChat => {}
-            Approval::Deny => return ("The user declined this tool call. Ask what to do instead or continue without it.".into(), StepState::Denied),
-        }
-    }
-    *outside = true;
-    match library.call(tool, arguments).await {
-        Ok((text, failed)) => (text, if failed { StepState::Failed } else { StepState::Done }),
-        Err(error) => (format!("Error: {error:#}"), StepState::Failed),
-    }
-}
-
-async fn execute(turn: &mut Turn, tool: &str, arguments: &Value, folder: Option<&PathBuf>, outside: &mut bool, seen: &blablador_models::outside::Seen, events: &Events) -> (String, StepState) {
-    let result = match tool {
-        "web_search" => {
-            *outside = true;
-            tools::web_search(arguments).await
-        }
-        "read_page" => {
-            let url = arguments["url"].as_str().unwrap_or("").trim().to_string();
-            if seen.read && turn.settings.ask_mode != "yolo" && !seen.knows(&url) {
-                let (sender, receiver) = oneshot::channel();
-                events.send(Event::Approval { chat: turn.chat, ask: Ask::Page { url }, reply: sender });
-                if receiver.await.unwrap_or(Approval::Deny) == Approval::Deny {
-                    return ("The user declined to open this page. Go on without it.".into(), StepState::Denied);
-                }
-            }
-            *outside = true;
-            tools::read_page(arguments).await
-        }
-        "remember" | "forget" if *outside => {
-            // Text from the web or a file could otherwise plant memories.
-            events.send(Event::MemoryRefused { chat: turn.chat });
-            return ("Memory is locked in this chat because it read web pages, files or command output. Ask the user to tell you directly, or to unlock memory for this chat above the message box.".into(), StepState::Denied);
-        }
-        "remember" => {
-            let fact = arguments["fact"].as_str().unwrap_or("");
-            let added = turn.memory.lock().unwrap().add(fact);
-            events.send(Event::MemoriesChanged);
-            Ok(if added { format!("Remembered: {fact}") } else { "Already remembered.".into() })
-        }
-        "forget" => {
-            let number = arguments["number"].as_u64().or_else(|| arguments["number"].as_str().and_then(|s| s.parse().ok())).unwrap_or(0);
-            let removed = turn.memory.lock().unwrap().forget(number as usize);
-            events.send(Event::MemoriesChanged);
-            Ok(removed.map_or(format!("There is no memory number {number}."), |m| format!("Forgot: {}", m.text)))
-        }
-        name if name == crate::audio::END_TOOL => {
-            // Only a spoken answer can end talking, and only in its own chat.
-            if turn.spoken {
-                events.send(Event::EndTalk(turn.chat, turn.talk));
-            }
-            Ok("Talking ends when this answer has been said. Say a one-line goodbye, nothing more.".to_string())
-        }
-        "search_chats" => Ok(tools::search_chats(arguments["query"].as_str().unwrap_or(""), &turn.other_chats)),
-        "run_command" => {
-            let (Some(folder), true) = (folder, turn.settings.commands) else {
-                return ("Running commands is turned off.".into(), StepState::Denied);
-            };
-            let command = arguments["command"].as_str().unwrap_or("").to_string();
-            // The same rules as bla: default asks only before what can't be undone, careful lets only looking through.
-            // Once the chat has read outside content, default asks like careful.
-            let yolo = turn.settings.ask_mode == "yolo";
-            let dangerous = !yolo && blablador_models::shell::dangerous(&command, folder);
-            let changes = !yolo && (turn.settings.ask_mode == "careful" || seen.read) && !blablador_models::shell::looks_only(&command, folder, false);
-            // "Allow for this chat" never covers what can't be undone.
-            if dangerous || (changes && !turn.commands_allowed) {
-                let (sender, receiver) = oneshot::channel();
-                events.send(Event::Approval { chat: turn.chat, ask: Ask::Command { command: command.clone(), folder: folder.display().to_string() }, reply: sender });
-                match receiver.await.unwrap_or(Approval::Deny) {
-                    Approval::Deny => return ("The user declined to run this command.".into(), StepState::Denied),
-                    Approval::AllowForChat if !dangerous => turn.commands_allowed = true,
-                    _ => {}
-                }
-            }
-            *outside = true;
-            tools::run_command(&command, folder).await
-        }
-        _ => Err(anyhow::anyhow!("There is no tool called {tool}.")),
+    let mut seat = crate::agent::Seat {
+        chat,
+        events: events.clone(),
+        reply: shared.clone(),
+        messages,
+        tools: tool_list,
+        cwd: workspace.clone().unwrap_or_else(std::env::temp_dir),
+        workspace,
+        ask_mode: turn.settings.ask_mode.clone(),
+        commands_allowed: turn.commands_allowed,
+        seen,
+        outside,
+        mcp: turn.mcp.clone(),
+        connected,
+        spoken: turn.spoken,
+        talk: turn.talk,
+        aside_questions: turn.aside_questions.clone(),
+        provider: provider.clone(),
+        model: turn.model.clone(),
+        measured: None,
+        out_tokens: 0,
+        streaming_secs: 0.0,
+        gave_up_at: 0,
     };
-    match result {
-        Ok(output) => (output, StepState::Done),
-        Err(error) => (format!("Error: {error:#}"), StepState::Failed),
+    let mut screen = crate::agent::Screen::new(chat, events.clone(), shared.clone(), cancel.clone());
+    let model = turn.model.clone();
+    let effort = turn.effort.map(|e| e.raw());
+    // Stopping the reply drops this future: the engine on its thread is told to stop too.
+    struct StopOnDrop(Arc<AtomicBool>);
+    impl Drop for StopOnDrop {
+        fn drop(&mut self) {
+            self.0.store(true, Ordering::Relaxed);
+        }
     }
+    let _stop = StopOnDrop(cancel.clone());
+    let (result, seat) = tokio::task::spawn_blocking(move || {
+        let settings = blablador_engine::turn::Turn {
+            provider: provider.as_ref(),
+            model: &model,
+            system: &system,
+            effort,
+            schemas: &schemas,
+            budget: blablador_engine::turn::MAX_STEPS,
+            max_continuations: blablador_engine::turn::MAX_CONTINUATIONS,
+            cancel: &cancel,
+        };
+        let result = blablador_engine::turn::run(&settings, &mut seat, &mut screen);
+        (result, seat)
+    })
+    .await?;
+    let mut done = shared.lock().unwrap().clone();
+    done.status = None;
+    *reply = done;
+    turn.commands_allowed = seat.commands_allowed;
+    if let (Some(level), Some(index)) = (turn.effort, *accepted.lock().unwrap()) {
+        if index > 0 {
+            events.send(Event::EffortWorked { model: turn.model.clone(), level, index });
+            // The accepted way goes first from now on.
+            let accepted = turn.candidates.remove(index);
+            turn.candidates.insert(0, accepted);
+        }
+    }
+    result.map_err(|e| anyhow::anyhow!(e))?;
+    Ok(seat.outside)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::StepState;
 
     #[test]
     fn splits_thinking() {
         assert_eq!(split_thinking("<think>hm</think>\n\nYes"), ("hm".into(), "Yes".into()));
         assert_eq!(split_thinking("<think>still"), ("still".into(), String::new()));
         assert_eq!(split_thinking("Plain"), (String::new(), "Plain".into()));
-    }
-
-    /// Calls the fake server's tool, answering each question with the next of `answers`; returns the states and
-    /// whether the reply then counts as having read outside content.
-    #[cfg(unix)]
-    async fn ask_server(library: &crate::mcp::Library, answers: Vec<Approval>, calls: usize) -> (Vec<StepState>, bool, usize) {
-        let tool = library.available().await.remove(0);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let events = Events { sender, context: Default::default() };
-        let asked = std::thread::spawn(move || {
-            let mut answers = answers.into_iter();
-            let mut asked = 0;
-            while let Ok(event) = receiver.recv() {
-                if let Event::Approval { ask: Ask::Server { .. }, reply, .. } = event {
-                    asked += 1;
-                    let _ = reply.send(answers.next().expect("asked too often"));
-                }
-            }
-            asked
-        });
-        let (mut states, mut outside) = (vec![], false);
-        for _ in 0..calls {
-            states.push(call_connected(library, Uuid::new_v4(), &tool, &json!({}), &mut outside, &events).await.1);
-        }
-        drop(events);
-        (states, outside, asked.join().unwrap())
-    }
-
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn a_server_is_allowed_once_for_all_its_calls() {
-        let library = crate::mcp::Library::with(vec![crate::mcp::Server { name: "x".into(), command: crate::mcp::tests::FAKE.into(), ..Default::default() }]);
-        assert_eq!(ask_server(&library, vec![Approval::Deny], 1).await, (vec![StepState::Denied], false, 1));
-        // Asked again after a no; then never again, in any chat.
-        assert_eq!(ask_server(&library, vec![Approval::AllowForSession], 3).await, (vec![StepState::Done; 3], true, 1));
-        assert_eq!(ask_server(&library, vec![], 1).await.2, 0);
     }
 
     /// A made-up model: answers each request with the next of `replies`, either the stream's chunks or an HTTP
@@ -860,27 +455,55 @@ mod tests {
         json!({ "choices": [{ "delta": delta }] })
     }
 
-    /// Runs a turn against the made-up model; returns the finished reply.
-    #[cfg_attr(not(unix), allow(dead_code))]
-    pub(crate) async fn finished(turn: Turn) -> Message {
+    fn finish(reason: &str) -> Value {
+        json!({ "choices": [{ "delta": {}, "finish_reason": reason }] })
+    }
+
+    /// Runs a turn against the made-up model, giving the next of `answers` to each question; returns the finished
+    /// reply, every event, and how many questions were asked.
+    async fn answered(turn: Turn, answers: Vec<Approval>) -> (Message, Vec<Event>, usize) {
         let (sender, receiver) = std::sync::mpsc::channel();
+        let user = std::thread::spawn(move || {
+            let mut answers = answers.into_iter();
+            let (mut asked, mut seen) = (0, Vec::new());
+            while let Ok(event) = receiver.recv() {
+                match event {
+                    Event::Approval { reply, .. } => {
+                        asked += 1;
+                        let _ = reply.send(answers.next().expect("asked too often"));
+                    }
+                    other => seen.push(other),
+                }
+            }
+            (seen, asked)
+        });
         run(turn, Events { sender, context: Default::default() }).await;
-        receiver.try_iter().find_map(|e| if let Event::Done { message, .. } = e { Some(message) } else { None }).unwrap()
+        let (events, asked) = user.join().unwrap();
+        let done = events.iter().find_map(|e| if let Event::Done { message, .. } = e { Some(message.clone()) } else { None }).unwrap();
+        (done, events, asked)
+    }
+
+    async fn finished(turn: Turn) -> Message {
+        answered(turn, vec![]).await.0
+    }
+
+    fn last_content(request: &Value) -> String {
+        request["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap_or_default().to_string()
     }
 
     /// A reply cut off at the length limit is continued, its text kept; a call cut off half-way never runs (#195).
     #[cfg(unix)]
     #[tokio::test]
     async fn a_reply_cut_off_for_length_goes_on() {
-        let cut = |delta: Value| Ok(vec![chunk(delta), json!({ "choices": [{ "delta": {}, "finish_reason": "length" }] })]);
+        let cut = |delta: Value| Ok(vec![chunk(delta), finish("length")]);
         let half_call = json!({ "tool_calls": [{ "index": 0, "id": "c1", "function": { "name": "x__echo", "arguments": "{\"a\": \"" } }] });
         let (endpoint, model) = fake_model(vec![cut(json!({ "content": "The first half, " })), cut(half_call), Ok(vec![chunk(json!({ "content": "the second half." }))])]);
         let done = finished(test_turn(Api::new(&endpoint, "k", 1), echo_library())).await;
         assert_eq!(done.content, "The first half, the second half.");
         assert!(done.steps.is_empty(), "the half-written call never ran");
         let asked = model.join().unwrap();
-        let last = |i: usize| asked[i]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().to_string();
-        assert!(last(1).ends_with(CUT_TEXT_NOTE) && last(2).ends_with(CUT_CALL_NOTE));
+        assert_eq!(last_content(&asked[1]), blablador_engine::turn::CUT_TEXT);
+        assert!(last_content(&asked[2]).starts_with(blablador_engine::turn::CUT_CALLS));
     }
 
     /// An empty reply is nudged once, then the turn ends with the usual error (#195).
@@ -893,24 +516,8 @@ mod tests {
         assert_eq!(finished(test_turn(api.clone(), echo_library())).await.content, "Here.");
         assert!(finished(test_turn(api, echo_library())).await.error.is_some());
         let asked = model.join().unwrap();
-        assert!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"].as_str().unwrap().ends_with(EMPTY_NOTE));
+        assert!(last_content(&asked[1]).ends_with(blablador_engine::turn::EMPTY_REPLY));
         assert_eq!(asked.len(), 4);
-    }
-
-    #[test]
-    fn reads_tool_calls_written_as_text() {
-        let known = ["web_search", "x__echo"];
-        let (calls, rest) = text_calls("Let me look.\n<tool_call>\n{\"name\": \"web_search\", \"arguments\": {\"query\": \"Jülich\"}}\n</tool_call>", &known).unwrap();
-        assert_eq!((calls[0].name.as_str(), calls[0].arguments.as_str(), rest.as_str()), ("web_search", r#"{"query":"Jülich"}"#, "Let me look."));
-        let xml = "<tool_call>\n<function=web_search>\n<parameter=query>\nrust egui\n</parameter>\n<parameter=count>\n3\n</parameter>\n</function>\n</tool_call>";
-        let (calls, _) = text_calls(xml, &known).unwrap();
-        assert_eq!(serde_json::from_str::<Value>(&calls[0].arguments).unwrap(), json!({"query": "rust egui", "count": 3}));
-        let two = "<tool_call>{\"name\": \"x__echo\", \"arguments\": \"{}\"}</tool_call><tool_call>{\"name\": \"web_search\", \"arguments\": {}}</tool_call>";
-        assert_eq!(text_calls(two, &known).unwrap().0.len(), 2);
-        assert!(text_calls("<tool_call>{\"name\": \"rm_rf\", \"arguments\": {}}</tool_call>", &known).is_none(), "unknown tool");
-        assert!(text_calls("<tool_call>{\"name\": \"web_search\", \"arg", &known).is_none(), "not well formed");
-        assert!(text_calls("Write `<tool_call>` tags like this.", &known).is_none());
-        assert!(text_calls("Plain answer", &known).is_none());
     }
 
     /// A call the server left in the text runs like a real one (#197).
@@ -925,37 +532,6 @@ mod tests {
         let messages = asked[1]["messages"].as_array().unwrap();
         assert_eq!(messages.last().unwrap()["role"], "tool");
         assert_eq!(messages[messages.len() - 2]["tool_calls"][0]["function"]["name"], "x__echo");
-    }
-
-    #[test]
-    fn notes_keep_the_roles_in_turn() {
-        let mut messages = vec![json!({ "role": "user", "content": "Q" })];
-        note(&mut messages, "one");
-        assert_eq!(messages, vec![json!({ "role": "user", "content": "Q\n\none" })]);
-        messages.push(json!({ "role": "assistant", "content": "Half" }));
-        note(&mut messages, "two");
-        assert_eq!(messages.last().unwrap(), &json!({ "role": "user", "content": "two" }));
-        messages.push(json!({ "role": "tool", "tool_call_id": "c", "content": "out" }));
-        note(&mut messages, "three");
-        assert_eq!((messages.len(), messages[3]["content"].as_str().unwrap()), (4, "out\n\n[Note from the app: three]"));
-    }
-
-    /// After the last tool round, the request to answer goes inside the tool result, not as a user message (#200).
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn the_last_round_keeps_the_roles_in_turn() {
-        let mut replies: Vec<Result<Vec<Value>, u16>> = (0..MAX_ROUNDS).map(|_| Ok(vec![echo_call()])).collect();
-        replies.push(Ok(vec![chunk(json!({ "content": "All done" }))]));
-        let (endpoint, model) = fake_model(replies);
-        assert_eq!(finished(test_turn(Api::new(&endpoint, "k", 1), echo_library())).await.content, "All done");
-        let asked = model.join().unwrap();
-        for request in &asked {
-            let roles: Vec<&str> = request["messages"].as_array().unwrap().iter().map(|m| m["role"].as_str().unwrap()).collect();
-            assert_eq!(roles.iter().filter(|r| **r == "user").count(), 1, "{roles:?}");
-        }
-        let last = asked.last().unwrap()["messages"].as_array().unwrap().last().unwrap().clone();
-        assert_eq!(last["role"], "tool");
-        assert!(last["content"].as_str().unwrap().contains("Stop using tools now"));
     }
 
     #[cfg(unix)]
@@ -973,18 +549,29 @@ mod tests {
     #[tokio::test]
     async fn a_reply_uses_a_connected_tool() {
         let (endpoint, model) = fake_model(vec![Ok(vec![echo_call()]), Ok(vec![chunk(json!({ "content": "All done" }))])]);
-        let (sender, receiver) = std::sync::mpsc::channel();
-        let turn = test_turn(Api::new(&endpoint, "k", 1), echo_library());
-        run(turn, Events { sender, context: Default::default() }).await;
-        let events: Vec<Event> = receiver.try_iter().collect();
-        let done = events.iter().find_map(|e| if let Event::Done { message, .. } = e { Some(message) } else { None }).unwrap();
+        let (done, events, _) = answered(test_turn(Api::new(&endpoint, "k", 1), echo_library()), vec![]).await;
         assert_eq!((done.content.as_str(), done.error.as_deref()), ("All done", None));
         assert_eq!((done.steps[0].tool.as_str(), done.steps[0].state), ("x__echo", StepState::Done));
         assert!(events.iter().any(|e| matches!(e, Event::MemoryLocked { .. })), "what a server says is outside content");
         let asked = model.join().unwrap();
         assert!(asked[0]["messages"][0]["content"].as_str().unwrap().ends_with(crate::mcp::PROMPT));
         assert!(asked[0]["tools"].as_array().unwrap().iter().any(|t| t["function"]["name"] == "x__echo"));
-        assert_eq!(asked[1]["messages"].as_array().unwrap().last().unwrap()["content"], "key=[]");
+        assert_eq!(last_content(&asked[1]), "key=[]");
+    }
+
+    /// A server's first call asks for the whole server; a no is asked again next time, then never again (#mcp).
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_server_is_allowed_once_for_all_its_calls() {
+        let library = crate::mcp::Library::with(vec![crate::mcp::Server { name: "x".into(), command: crate::mcp::tests::FAKE.into(), ..Default::default() }]);
+        let answer = || Ok(vec![chunk(json!({ "content": "All done" }))]);
+        let (endpoint, _model) = fake_model(vec![Ok(vec![echo_call()]), answer(), Ok(vec![echo_call()]), Ok(vec![echo_call()]), answer(), Ok(vec![echo_call()]), answer()]);
+        let api = Api::new(&endpoint, "k", 1);
+        let (done, _, asked) = answered(test_turn(api.clone(), library.clone()), vec![Approval::Deny]).await;
+        assert_eq!((done.steps[0].state, asked), (StepState::Denied, 1));
+        let (done, _, asked) = answered(test_turn(api.clone(), library.clone()), vec![Approval::AllowForSession]).await;
+        assert_eq!((done.steps.iter().map(|s| s.state).collect::<Vec<_>>(), asked), (vec![StepState::Done; 2], 1));
+        assert_eq!(answered(test_turn(api, library), vec![]).await.2, 0);
     }
 
     /// A thinking model gets its reasoning back with its tool call (#187).
@@ -1001,74 +588,111 @@ mod tests {
         assert_eq!(call["reasoning"], "Echo first, then answer.");
     }
 
-    /// A server that refuses the reasoning gets the same round again without it, and never again (#187).
+    /// A server that refuses the reasoning gets the same request again without it, and never again (#187).
     #[cfg(unix)]
     #[tokio::test]
     async fn reasoning_is_dropped_for_a_server_that_refuses_it() {
         let think = chunk(json!({ "reasoning": "Echo it." }));
         let answer = || Ok(vec![chunk(json!({ "content": "All done" }))]);
-        let (endpoint, model) = fake_model(vec![Ok(vec![think.clone(), echo_call()]), Err(400), Err(400), answer(), Ok(vec![think, echo_call()]), answer()]);
+        let (endpoint, model) = fake_model(vec![Ok(vec![think.clone(), echo_call()]), Err(400), answer(), Ok(vec![think, echo_call()]), answer()]);
         let api = Api::new(&endpoint, "k", 1);
         assert_eq!(finished(test_turn(api.clone(), echo_library())).await.content, "All done");
         assert_eq!(finished(test_turn(api, echo_library())).await.content, "All done");
         let asked = model.join().unwrap();
         let assistant = |request: &Value| request["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").cloned().unwrap();
         assert!(assistant(&asked[1]).get("reasoning").is_some());
-        // The second 400 is stream_chat's own retry without token counts.
-        assert!(assistant(&asked[3]).get("reasoning").is_none() && assistant(&asked[3]).get("reasoning_content").is_none());
-        assert!(assistant(&asked[5]).get("reasoning").is_none(), "learned for the endpoint");
+        assert!(assistant(&asked[2]).get("reasoning").is_none() && assistant(&asked[2]).get("reasoning_content").is_none());
+        assert!(assistant(&asked[4]).get("reasoning").is_none(), "learned for the endpoint's model");
     }
 
-    /// A 400 for something else: the round without reasoning fails too, and reasoning stays on for the endpoint.
+    /// A 400 for something else: the request without reasoning fails too, and reasoning stays on.
     #[cfg(unix)]
     #[tokio::test]
     async fn an_unrelated_400_keeps_reasoning() {
         let think = chunk(json!({ "reasoning": "Echo it." }));
         let answer = || Ok(vec![chunk(json!({ "content": "All done" }))]);
-        // Each refused request is two: stream_chat retries without token counts.
-        let (endpoint, model) = fake_model(vec![Ok(vec![think.clone(), echo_call()]), Err(400), Err(400), Err(400), Err(400), Ok(vec![think, echo_call()]), answer()]);
+        // With reasoning, without, without the optional fields, then without stream_options with and without it.
+        let mut replies = vec![Ok(vec![think.clone(), echo_call()])];
+        replies.extend((0..5).map(|_| Err(400)));
+        replies.extend([Ok(vec![think, echo_call()]), answer()]);
+        let (endpoint, model) = fake_model(replies);
         let api = Api::new(&endpoint, "k", 1);
         assert!(finished(test_turn(api.clone(), echo_library())).await.error.is_some());
         assert_eq!(finished(test_turn(api, echo_library())).await.content, "All done");
         let asked = model.join().unwrap();
-        let assistant = asked[6]["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").cloned().unwrap();
+        let assistant = asked[7]["messages"].as_array().unwrap().iter().find(|m| m["role"] == "assistant").cloned().unwrap();
         assert_eq!(assistant["reasoning"], "Echo it.");
     }
 
-    /// A refusal in the final round: asked again without reasoning, with the instruction to stop only once.
+    /// Recommended sampling per family unless the user chose; the effort's own fields are tried in turn (#199).
     #[cfg(unix)]
     #[tokio::test]
-    async fn the_final_round_asked_again_says_stop_once() {
-        let think = chunk(json!({ "reasoning": "Echo again." }));
-        let mut replies = vec![Ok(vec![think.clone(), echo_call()]); MAX_ROUNDS];
-        replies.extend([Err(400), Err(400), Ok(vec![chunk(json!({ "content": "All done" }))])]);
-        let (endpoint, model) = fake_model(replies);
-        assert_eq!(finished(test_turn(Api::new(&endpoint, "k", 1), echo_library())).await.content, "All done");
-        let asked = model.join().unwrap();
-        let stops = asked.last().unwrap()["messages"].as_array().unwrap().iter().filter_map(|m| m["content"].as_str()).map(|c| c.matches("Stop using tools now").count()).sum::<usize>();
-        assert_eq!(stops, 1);
-    }
-
-    /// Recommended sampling per family unless the user chose, on every effort candidate (#199).
-    #[test]
-    fn requests_carry_the_family_sampling() {
-        let mut turn = test_turn(Api::new("http://127.0.0.1:9", "k", 1), crate::mcp::Library::with(vec![]));
+    async fn requests_carry_the_family_sampling_and_the_effort_fields() {
+        let answer = || Ok(vec![chunk(json!({ "content": "Hi" }))]);
+        let (endpoint, model) = fake_model(vec![answer(), Err(400), answer(), answer()]);
+        let api = Api::new(&endpoint, "k", 1);
+        let mut turn = test_turn(api.clone(), crate::mcp::Library::with(vec![]));
         turn.model = "Qwen3-32B".into();
-        assert_eq!(request_fields(&turn), vec![json!({"temperature": 0.6, "top_p": 0.95}).as_object().unwrap().clone()]);
+        finished(turn).await;
+        let mut turn = test_turn(api.clone(), crate::mcp::Library::with(vec![]));
+        turn.model = "Qwen3-32B".into();
         turn.effort = Some(Effort::Off);
         turn.candidates = vec![json!({"reasoning_effort": "none"}).as_object().unwrap().clone(), json!({"temperature": 0.1}).as_object().unwrap().clone()];
-        assert_eq!(request_fields(&turn)[0], *json!({"reasoning_effort": "none", "temperature": 0.7, "top_p": 0.8}).as_object().unwrap());
-        assert_eq!(request_fields(&turn)[1]["temperature"], 0.1, "a candidate's own value stays");
-        turn.settings.sampling = json!(false);
-        assert_eq!(request_fields(&turn)[0], *json!({"reasoning_effort": "none"}).as_object().unwrap());
+        let (sender, receiver) = std::sync::mpsc::channel();
+        run(turn, Events { sender, context: Default::default() }).await;
+        assert!(receiver.try_iter().any(|e| matches!(e, Event::EffortWorked { index: 1, .. })), "the second way was the one taken");
+        let mut turn = test_turn(api, crate::mcp::Library::with(vec![]));
         turn.settings.sampling = json!({"temperature": 0.2});
-        assert_eq!(request_fields(&turn)[0]["temperature"], 0.2);
-        turn.settings.sampling = Value::Null;
-        turn.model = "alias-code".into();
-        turn.effort = None;
-        assert_eq!(request_fields(&turn), vec![Map::new()], "unknown family: the server decides");
-        let saved: Settings = serde_json::from_value(json!({"sampling": {"top_p": 0.9}})).unwrap();
-        assert_eq!(saved.sampling, json!({"top_p": 0.9}));
+        finished(turn).await;
+        let asked = model.join().unwrap();
+        assert_eq!((asked[0]["temperature"].as_f64(), asked[0]["top_p"].as_f64()), (Some(0.6), Some(0.95)));
+        assert_eq!((asked[1]["reasoning_effort"].as_str(), asked[1]["temperature"].as_f64()), (Some("none"), Some(0.7)));
+        assert!(asked[1].get("chat_template_kwargs").is_none(), "the engine leaves the effort to the app");
+        assert_eq!(asked[2]["temperature"], 0.1, "a candidate's own value wins");
+        assert_eq!(asked[3]["temperature"], 0.2, "the user's choice");
+    }
+
+    /// Agent mode: the model reads a file in the workspace, edits it and answers; a path out of the workspace is refused.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_agent_turn_reads_and_edits_in_the_workspace() {
+        let folder = std::env::temp_dir().join(format!("blablador-agent-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("notes.txt"), "colour: red\n").unwrap();
+        let call = |id: &str, name: &str, args: Value| chunk(json!({ "tool_calls": [{ "index": 0, "id": id, "function": { "name": name, "arguments": args.to_string() } }] }));
+        let (endpoint, model) = fake_model(vec![
+            Ok(vec![call("1", "read", json!({"path": "notes.txt"}))]),
+            Ok(vec![call("2", "read", json!({"path": "/etc/hosts"}))]),
+            Ok(vec![call("3", "edit", json!({"path": "notes.txt", "old_text": "red", "new_text": "blue"}))]),
+            Ok(vec![call("4", "bash", json!({"command": "cat notes.txt"}))]),
+            Ok(vec![chunk(json!({ "content": "Changed it to blue." }))]),
+        ]);
+        let mut turn = test_turn(Api::new(&endpoint, "k", 1), crate::mcp::Library::with(vec![]));
+        turn.settings.workspace = Some(folder.display().to_string());
+        turn.settings.commands = true;
+        let (done, events, asked) = answered(turn, vec![]).await;
+        assert_eq!(done.content, "Changed it to blue.");
+        assert_eq!(asked, 0, "default mode: reading, editing in the workspace and looking need no question");
+        let states: Vec<(&str, StepState)> = done.steps.iter().map(|s| (s.tool.as_str(), s.state)).collect();
+        assert_eq!(states, [("read", StepState::Done), ("read", StepState::Denied), ("edit", StepState::Done), ("bash", StepState::Done)]);
+        assert_eq!(std::fs::read_to_string(folder.join("notes.txt")).unwrap(), "colour: blue\n");
+        assert!(events.iter().any(|e| matches!(e, Event::MemoryLocked { .. })), "the workspace's files are outside content");
+        let requests = model.join().unwrap();
+        assert!(requests[0]["messages"][0]["content"].as_str().unwrap().contains(&folder.display().to_string()));
+        assert!(last_content(&requests[2]).contains("outside the workspace"));
+        assert!(last_content(&requests[4]).contains("colour: blue"));
+        let _ = std::fs::remove_dir_all(folder);
+    }
+
+    /// Earlier answers go back with the tool steps they took.
+    #[test]
+    fn history_keeps_the_tool_steps() {
+        let mut answer = Message::new(Role::Assistant, "It says hi.");
+        answer.steps.push(Step { id: Uuid::new_v4(), tool: "read".into(), arguments: "{\"path\":\"a\"}".into(), result: "hi".into(), state: StepState::Done });
+        let history = crate::agent::history(&[Message::new(Role::User, "Read a"), answer, Message::new(Role::User, "And?")]);
+        let roles: Vec<&str> = history.iter().map(|m| m.role.as_str()).collect();
+        assert_eq!(roles, ["user", "assistant", "tool", "assistant", "user"]);
+        assert_eq!((history[1].tool_calls[0].name.as_str(), history[2].content.as_str()), ("read", "hi"));
     }
 
     fn test_turn(api: Api, mcp: crate::mcp::Library) -> Turn {
@@ -1095,42 +719,112 @@ mod tests {
         }
     }
 
-    /// After outside content, a command that changes something and an address nobody wrote ask; "Allow for this chat"
-    /// covers the first and never what can't be undone.
-    #[tokio::test]
-    async fn outside_content_makes_the_next_calls_ask() {
-        let folder = std::env::temp_dir();
-        let mut turn = test_turn(Api::new("http://127.0.0.1:9", "k", 1), crate::mcp::Library::with(vec![]));
-        turn.settings.commands = true;
-        let mut seen = blablador_models::outside::Seen::default();
-        // Runs one call, giving `answer` if it asks; returns whether it asked and how it ended.
-        async fn call(turn: &mut Turn, seen: &blablador_models::outside::Seen, tool: &str, arguments: Value, answer: Approval) -> (bool, StepState) {
-            let folder = std::env::temp_dir();
-            let (sender, receiver) = std::sync::mpsc::channel();
-            let user = std::thread::spawn(move || {
-                let mut asked = false;
-                for event in receiver {
-                    if let Event::Approval { reply, .. } = event {
-                        asked = true;
-                        let _ = reply.send(answer);
-                    }
+    /// The permission rules, call by call: after outside content a command that changes something, an address nobody
+    /// wrote and a file change ask; "Allow for this chat" covers changes and never what can't be undone; the file tools
+    /// never leave the workspace, not even through a link.
+    #[cfg(unix)]
+    #[test]
+    fn outside_content_makes_the_next_calls_ask() {
+        use blablador_engine::tool::Decision;
+        use blablador_engine::turn::Harness;
+        let folder = std::env::temp_dir().join(format!("blablador-rules-{}", Uuid::new_v4()));
+        std::fs::create_dir_all(&folder).unwrap();
+        std::os::unix::fs::symlink("/etc", folder.join("out")).unwrap();
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let events = Events { sender, context: Default::default() };
+        let reply = Arc::new(Mutex::new(Message::new(Role::Assistant, "")));
+        let settings = Settings { memory: false, web_search: true, ..Default::default() };
+        let tools = crate::agent::app_tools(runtime.handle(), &Api::new("http://127.0.0.1:9", "k", 1), &settings, false, &Default::default(), vec![], &[], &crate::mcp::Library::with(vec![]), Some(&folder), &reply, "", &events);
+        let provider: Arc<dyn blablador_engine::llm::Provider> = Arc::new(blablador_engine::openai::OpenAi::new(Box::new(crate::agent::DesktopTransport {
+            api: Api::new("http://127.0.0.1:9", "k", 1),
+            handle: runtime.handle().clone(),
+            candidates: vec![],
+            accepted: Default::default(),
+            cancel: Default::default(),
+        })));
+        let mut seat = crate::agent::Seat {
+            chat: Uuid::new_v4(),
+            events,
+            reply,
+            messages: vec![],
+            tools,
+            cwd: folder.clone(),
+            workspace: Some(folder.clone()),
+            ask_mode: "default".into(),
+            commands_allowed: false,
+            seen: Default::default(),
+            outside: false,
+            mcp: crate::mcp::Library::with(vec![]),
+            connected: vec![],
+            spoken: false,
+            talk: 0,
+            aside_questions: Default::default(),
+            provider,
+            model: "m".into(),
+            measured: None,
+            out_tokens: 0,
+            streaming_secs: 0.0,
+            gave_up_at: 0,
+        };
+        let answers = std::thread::spawn(move || {
+            let mut asked = Vec::new();
+            let mut answers = [Approval::Deny, Approval::Allow, Approval::AllowForChat, Approval::Deny].into_iter();
+            for event in receiver {
+                if let Event::Approval { reply, ask, .. } = event {
+                    asked.push(match ask {
+                        Ask::Command { command, .. } => command,
+                        Ask::Page { url } => url,
+                        Ask::File { path, .. } => path,
+                        Ask::Server { name, .. } => name,
+                    });
+                    let _ = reply.send(answers.next().unwrap());
                 }
-                asked
-            });
-            let events = Events { sender, context: Default::default() };
-            let (_, state) = execute(turn, tool, &arguments, Some(&folder), &mut false, seen, &events).await;
-            drop(events);
-            (user.join().unwrap(), state)
+            }
+            asked
+        });
+        let tool = |name: &str| seat.tools.iter().find(|t| t.name() == name).unwrap().clone();
+        let (bash, page, read, write) = (tool("bash"), tool("read_page"), tool("read"), tool("write"));
+        let decide = |seat: &mut crate::agent::Seat, t: &Arc<dyn blablador_engine::tool::Tool>, args: Value| seat.pre_tool(t.as_ref(), &mut args.clone());
+        let make = json!({"command": "mkdir -p made"});
+        let remove = json!({"command": "rm -r made"});
+        assert_eq!(decide(&mut seat, &bash, make.clone()), Decision::Allow);
+        assert_eq!(decide(&mut seat, &write, json!({"path": "a.txt"})), Decision::Allow, "default mode: changes in the workspace");
+        assert!(matches!(decide(&mut seat, &read, json!({"path": "out/hosts"})), Decision::Deny(_)), "a link out of the workspace");
+        assert!(matches!(decide(&mut seat, &read, json!({"path": "../x"})), Decision::Deny(_)));
+        seat.seen.call("web_search", "{}");
+        let mut screen = Vec::<String>::new();
+        struct Nobody<'a>(&'a mut Vec<String>);
+        impl blablador_engine::turn::Events for Nobody<'_> {
+            fn text(&mut self, _: &str) {}
+            fn thinking(&mut self, _: &str) {}
+            fn end_reply(&mut self) {}
+            fn tool_start(&mut self, _: &str, _: &str) {}
+            fn tool_end(&mut self, _: &str, _: &blablador_engine::tool::ToolOutput) {}
+            fn approve(&mut self, _: &str, _: &str, _: &str) -> blablador_engine::turn::Approval {
+                blablador_engine::turn::Approval::No
+            }
+            fn notice(&mut self, text: &str) {
+                self.0.push(text.into());
+            }
         }
-        let make = json!({"command": "mkdir -p bla-outside-test"});
-        let remove = json!({"command": "rm -r bla-outside-test"});
-        assert_eq!(call(&mut turn, &seen, "run_command", make.clone(), Approval::Deny).await, (false, StepState::Done));
-        seen.call("web_search", "{}");
-        assert_eq!(call(&mut turn, &seen, "run_command", make.clone(), Approval::Deny).await, (true, StepState::Denied));
-        assert_eq!(call(&mut turn, &seen, "read_page", json!({"url": "https://example.org/?q=secret"}), Approval::Deny).await, (true, StepState::Denied));
-        assert_eq!(call(&mut turn, &seen, "run_command", make.clone(), Approval::AllowForChat).await.0, true);
-        assert_eq!(call(&mut turn, &seen, "run_command", make, Approval::Deny).await, (false, StepState::Done));
-        assert_eq!(call(&mut turn, &seen, "run_command", remove, Approval::Deny).await, (true, StepState::Denied));
-        let _ = std::fs::remove_dir_all(folder.join("bla-outside-test"));
+        let mut ui = Nobody(&mut screen);
+        assert!(matches!(decide(&mut seat, &bash, make.clone()), Decision::Ask(_)));
+        assert!(!seat.ask(bash.as_ref(), &make, "", &mut ui), "declined");
+        let url = json!({"url": "https://example.org/?q=secret"});
+        assert!(matches!(decide(&mut seat, &page, url.clone()), Decision::Ask(_)));
+        assert!(seat.ask(page.as_ref(), &url, "", &mut ui));
+        let change = json!({"path": "a.txt"});
+        assert!(matches!(decide(&mut seat, &write, change.clone()), Decision::Ask(_)), "after outside content a change asks");
+        assert!(seat.ask(write.as_ref(), &change, "", &mut ui));
+        assert!(seat.commands_allowed, "allowed for this chat");
+        assert_eq!(decide(&mut seat, &bash, make), Decision::Allow);
+        assert_eq!(decide(&mut seat, &write, json!({"path": "a.txt"})), Decision::Allow);
+        assert!(matches!(decide(&mut seat, &bash, remove.clone()), Decision::Ask(_)), "never what can't be undone");
+        assert!(!seat.ask(bash.as_ref(), &remove, "", &mut ui));
+        drop(seat);
+        let asked = answers.join().unwrap();
+        assert_eq!(asked, ["mkdir -p made", "https://example.org/?q=secret", "a.txt", "rm -r made"]);
+        let _ = std::fs::remove_dir_all(folder);
     }
 }

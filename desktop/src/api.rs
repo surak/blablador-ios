@@ -79,6 +79,9 @@ impl ToolCall {
     }
 }
 
+/// What `stream_chat` reports. Chat replies stream through the agent engine; only an aside (and `complete`) read
+/// these now, and not every field.
+#[allow(dead_code)]
 pub enum StreamEvent {
     Content(String),
     Reasoning(String),
@@ -180,6 +183,28 @@ impl Api {
         }
         let body: String = response.text().await.unwrap_or_default().chars().take(500).collect();
         Err(HttpError { status: status.as_u16(), body }.into())
+    }
+
+    /// The request timeout the settings ask for; 0 minutes waits a week.
+    pub fn reply_timeout(&self) -> Duration {
+        if self.timeout_minutes == 0 { Duration::from_secs(7 * 24 * 3600) } else { Duration::from_secs(self.timeout_minutes * 60) }
+    }
+
+    /// A streamed POST, answered as it is: the agent engine reads the status and the stream itself.
+    pub async fn send_streaming(&self, path: &str, body: &Value) -> Result<reqwest::Response> {
+        Ok(self.post(path, body, self.reply_timeout())?.header("Accept", "text/event-stream").send().await?)
+    }
+
+    /// A GET under the endpoint, as JSON (the whole model list, for the agent engine).
+    pub async fn get_json(&self, path: &str) -> Result<Value> {
+        if let Some(error) = &self.error {
+            return Err(anyhow!("{error}"));
+        }
+        if self.key.is_empty() {
+            return Err(anyhow!("No API key set. Add your Blablador API key in Settings."));
+        }
+        let response = self.client.get(self.url(path)).bearer_auth(&self.key).timeout(Duration::from_secs(30)).send().await?;
+        Ok(Self::checked(response).await?.json().await?)
     }
 
     /// Chat model ids, sorted. `/models` lists embedders, image and video models and the molecular job APIs

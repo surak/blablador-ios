@@ -36,8 +36,10 @@ pub fn sampling_fields(setting: &Value, model: &str, effort: Option<&str>) -> Va
     }
 }
 
-pub struct OpenAi {
-    transport: Box<dyn Transport>,
+/// What a provider found out about each model's server by being refused, so the wasted round-trip happens once.
+/// Shared between providers for the same endpoint with [OpenAi::with_learned].
+#[derive(Default)]
+pub struct Learned {
     /// Models that answered 400 or 422 while an effort was attached, and went through without it. Noted
     /// so the wasted round-trip happens once rather than on every request, and so the pages can say the
     /// effort is being ignored instead of showing a level that never leaves the machine.
@@ -46,6 +48,11 @@ pub struct OpenAi {
     pub blind: std::sync::Mutex<std::collections::HashSet<String>>,
     /// Models whose server refused a request carrying earlier reasoning and took it without: it is left out for them.
     pub no_reasoning: std::sync::Mutex<std::collections::HashSet<String>>,
+}
+
+pub struct OpenAi {
+    transport: Box<dyn Transport>,
+    learned: std::sync::Arc<Learned>,
     /// The endpoint's model list and when it was read, kept a minute: the context window and the real model behind an
     /// alias both come from it, and both are asked for at the start and at every /model.
     listing: std::sync::Mutex<Option<(std::time::Instant, Value)>>,
@@ -58,20 +65,18 @@ pub struct OpenAi {
 
 impl OpenAi {
     pub fn new(transport: Box<dyn Transport>) -> OpenAi {
-        OpenAi {
-            transport,
-            no_effort: Default::default(),
-            blind: Default::default(),
-            no_reasoning: Default::default(),
-            listing: Default::default(),
-            sampling: Value::Null,
-            send_effort: true,
-        }
+        OpenAi { transport, learned: Default::default(), listing: Default::default(), sampling: Value::Null, send_effort: true }
     }
 
     /// The same, with the user's `sampling` setting in place of the recommended one.
     pub fn with_sampling(mut self, sampling: Value) -> OpenAi {
         self.sampling = sampling;
+        self
+    }
+
+    /// The same, sharing what is learned with other providers for this endpoint (the desktop app makes one a turn).
+    pub fn with_learned(mut self, learned: std::sync::Arc<Learned>) -> OpenAi {
+        self.learned = learned;
         self
     }
 
@@ -281,6 +286,13 @@ impl StreamState {
             usage: self.usage,
             finish: self.finish,
         }
+    }
+}
+
+impl std::ops::Deref for OpenAi {
+    type Target = Learned;
+    fn deref(&self) -> &Learned {
+        &self.learned
     }
 }
 

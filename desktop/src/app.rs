@@ -2416,6 +2416,7 @@ impl App {
         let heading = match &pending.ask {
             Ask::Command { .. } => "Run this command?".to_string(),
             Ask::Page { .. } => "Open this page?".to_string(),
+            Ask::File { action, .. } => format!("{} this file?", if action == "write" { "Write" } else { "Edit" }),
             Ask::Server { name, .. } => format!("Allow MCP calls to {name}?"),
         };
         egui::Window::new(heading).id(egui::Id::unique("approval")).collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0]).show(ctx, |ui| {
@@ -2428,6 +2429,11 @@ impl App {
                     } else {
                         &[("Allow", Approval::Allow), ("Allow for this chat", Approval::AllowForChat), ("Don't allow", Approval::Deny)]
                     },
+                ),
+                Ask::File { action, path, folder } => (
+                    format!("Blablador wants to {action} a file for “{title}” in {folder}:"),
+                    path,
+                    &[("Allow", Approval::Allow), ("Allow for this chat", Approval::AllowForChat), ("Don't allow", Approval::Deny)],
                 ),
                 Ask::Page { url } => (
                     format!("“{title}” has read content from outside, and this address appears nowhere in it. Opening it can tell that site something from the chat:"),
