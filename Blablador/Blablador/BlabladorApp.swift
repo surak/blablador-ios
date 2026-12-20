@@ -204,6 +204,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // New windows join the current window as tabs.
         UserDefaults.standard.set("always", forKey: "AppleWindowTabbingMode")
         NSWindow.allowsAutomaticWindowTabbing = true
+        // macOS 26 puts an icon not drawn on its rounded-square template in a grey square. In the Dock, show the
+        // face on its own, as the desktop app does.
+        if let icon = NSImage(named: "DockIcon") { NSApp.applicationIconImage = icon }
         monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
             let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
             // ⌘V with an image (or image/PDF files) on the clipboard attaches it instead of pasting text.
