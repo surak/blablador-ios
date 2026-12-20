@@ -2861,6 +2861,25 @@ const PICTURE_PENDING: &str = "(looking at the picture…)";
 /// The system's own fonts behind egui's, for what egui's lack: answers are full of ⁻¹, ≈, α, → and the like, which
 /// showed as boxes. Only fallbacks, so the look stays the same; a font that isn't there is skipped.
 fn add_system_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
+}
+
+/// Noto Emoji 3.002 (OFL, monochrome, cut to its regular weight with no layout tables). egui's own copy is from
+/// Emoji 8 and lacks about 500 of the emoji models write, 🥔 and 🫠 among them; system emoji fonts are colour
+/// bitmaps egui can't draw (Apple Color Emoji, Noto Color Emoji) or absent, so it's bundled, after egui's fonts.
+const EMOJI_FONT: &[u8] = include_bytes!("../fonts/NotoEmoji-Regular.ttf");
+
+/// egui's fonts and the bundled emoji, the same on every machine.
+fn bundled_fonts() -> egui::FontDefinitions {
+    let mut fonts = egui::FontDefinitions::default();
+    fonts.font_data.insert("noto-emoji-3".into(), std::sync::Arc::new(egui::FontData::from_static(EMOJI_FONT)));
+    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+        fonts.families.entry(family).or_default().push("noto-emoji-3".into());
+    }
+    fonts
+}
+
+fn font_definitions() -> egui::FontDefinitions {
     let candidates: &[&str] = if cfg!(windows) {
         // Emoji (drawn in one colour) and Chinese, Japanese and Korean, which egui's own fonts have none of.
         &["C:\\Windows\\Fonts\\segoeui.ttf", "C:\\Windows\\Fonts\\seguisym.ttf", "C:\\Windows\\Fonts\\cambria.ttc",
@@ -2871,7 +2890,7 @@ fn add_system_fonts(ctx: &egui::Context) {
         &["/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
           "/usr/share/fonts/noto/NotoSans-Regular.ttf", "/usr/share/fonts/TTF/DejaVuSans.ttf"]
     };
-    let mut fonts = egui::FontDefinitions::default();
+    let mut fonts = bundled_fonts();
     for (index, path) in candidates.iter().enumerate() {
         let Ok(bytes) = std::fs::read(path) else { continue };
         let name = format!("system-{index}");
@@ -2880,7 +2899,7 @@ fn add_system_fonts(ctx: &egui::Context) {
             fonts.families.entry(family).or_default().push(name.clone());
         }
     }
-    ctx.set_fonts(fonts);
+    fonts
 }
 
 #[cfg(test)]
@@ -2903,6 +2922,7 @@ mod tests {
     #[test]
     fn every_symbol_the_window_shows_has_a_glyph() {
         let ctx = egui::Context::default();
+        ctx.set_fonts(bundled_fonts());
         ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
         let sources = [include_str!("api.rs"), include_str!("app.rs"), include_str!("aside.rs"), include_str!("audio.rs"), include_str!("audit.rs"), include_str!("chat.rs"), include_str!("clipboard.rs"), include_str!("commands.rs"), include_str!("effort.rs"), include_str!("extract.rs"), include_str!("handoff.rs"), include_str!("ideas.rs"), include_str!("knowledge.rs"), include_str!("mapper.rs"), include_str!("markdown.rs"), include_str!("mcp.rs"), include_str!("media.rs"), include_str!("model.rs"), include_str!("proof.rs"), include_str!("proteins.rs"), include_str!("storage.rs"), include_str!("telegram.rs"), include_str!("timing.rs"), include_str!("tools.rs"), include_str!("update.rs")];
         let symbols: std::collections::BTreeSet<char> = sources
@@ -2920,6 +2940,24 @@ mod tests {
             symbols.iter().filter(|&&c| !f.has_glyph(&egui::FontId::proportional(14.0), c)).collect()
         });
         assert!(missing.is_empty(), "no glyph for: {missing}");
+    }
+
+    /// Models write any emoji, not only the window's own. Each must come out as glyphs, never the box, in both fonts and
+    /// with no system font at all, including variation selectors, joiners, skin tones, flags and keycaps.
+    #[test]
+    fn emoji_from_a_model_have_glyphs() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(bundled_fonts());
+        ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+        // ✕ after the potato is a dingbat, not an emoji: it comes from the system fonts.
+        let sample = "Nope — not a potato. 🥔 🫠 🧑\u{200D}💻 ❤\u{FE0F} 🇩🇪 🇯🇵 👍🏽 🏳\u{FE0F}\u{200D}🌈 \
+            👨\u{200D}👩\u{200D}👧 1\u{FE0F}\u{20E3} #\u{FE0F}\u{20E3} ☺\u{FE0E} 🦀 🥲 🫶 🪿 🫎 🩷 🛜 🪼 🫨 🤌 🥹 🧌 \
+            🦩 🧋 🛝 🪬 🫡 🙂\u{200D}↔\u{FE0F} ⛓\u{FE0F}\u{200D}💥 🐦\u{200D}🔥 ✅ ❌ ⚠\u{FE0F} ✨ 🔥 🚀 💡 📌 🎉 🤔 😅 🙏";
+        for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
+            let font = egui::FontId::new(14.0, family.clone());
+            let missing: String = ctx.fonts_mut(|f| sample.chars().filter(|&c| !f.has_glyph(&font, c)).collect());
+            assert!(missing.is_empty(), "{family:?} has no glyph for: {missing:?}");
+        }
     }
 
     /// Lays the text out at `width` and counts the rows, as the composer does while it decides its height.
