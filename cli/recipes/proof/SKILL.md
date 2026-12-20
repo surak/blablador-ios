@@ -5,6 +5,10 @@ argument-hint: "[statement to prove]"
 metadata:
   work: team
 ---
+First make sure it is mathematics: a statement that can be written as a theorem. If the request is something else (a
+research question, an essay, a comparison, a report), say so in one sentence, do not write Lean or a paper about it,
+and suggest /paper TOPIC, which researches and writes a checked research paper, then stop.
+
 Prove the statement in Lean 4 with Mathlib, or disprove it. Use the Lean tools you have: the lean_ tools
 (lean_run_code, lean_diagnostic_messages, lean_multi_attempt, lean_local_search, lean_verify), another Lean server's,
 or `lake env lean FILE` with bash in a Mathlib project. Keep the files in the work folder named below.

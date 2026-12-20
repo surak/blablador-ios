@@ -5,7 +5,7 @@ argument-hint: "[folder of a finished proof]"
 ---
 Write a short mathematical paper about a verified result: the proof the user names, else the newest finished /proof in
 this conversation (its work folder holds Statement.lean and Attempt.lean; `/jobs` lists them under Work). A proof that
-did not pass its check gets no paper: say so. The result is settled, so do not change its Lean files, only read them.
+did not pass its check gets no paper: say so. Neither does a request that is not about a proof: suggest /paper. The result is settled, so do not change its Lean files, only read them.
 Put the paper in a `paper` folder inside that work folder.
 
 1. Draft it yourself now, without a team: paper/paper.tex, a LaTeX article with title, abstract, introduction, the

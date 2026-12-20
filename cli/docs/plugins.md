@@ -27,7 +27,7 @@ in a new chat; `--yes` installs without asking, for a script that means it.
 | context | `~/.bla/AGENTS.md`, then `AGENTS.md` or `CLAUDE.md` per directory from the project root to the working folder (40 KiB per file), the git branch and `@file` |
 | permissions | rules and modes (Shift+Tab, `/yolo`, `/safe`) |
 | hooks | shell hooks in the common agent hook format |
-| skills | `SKILL.md` skills and [recipes](#recipes) from `~/.bla/skills`, `~/.claude/skills` and `~/.agents/skills` plus the corresponding project folders when trusted, and the built-in ones (the recipes `review`, `proof` and `proof-paper`, and the skills `swarm` and `extend-bla`); the agent saves new ones; `/skills`, `/NAME task`, several stacked as `/a /b task` |
+| skills | `SKILL.md` skills and [recipes](#recipes) from `~/.bla/skills`, `~/.claude/skills` and `~/.agents/skills` plus the corresponding project folders when trusted, and the built-in ones (the recipes `review`, `proof`, `proof-paper` and `paper`, and the skills `swarm` and `extend-bla`); the agent saves new ones; `/skills`, `/NAME task`, several stacked as `/a /b task` |
 | memory | the long-term memory shared with the Blablador apps (on the Mac through the app, `Blablador --memory`, for the bla built into the app; on Linux and Windows the desktop app's encrypted `memories.json`), frozen into each session's prompt; `/memory` opens them in a window, where `k` forgets one, or all of them, in the apps too (asked twice). Facts in the old `~/.bla/memory` are moved over once |
 | checkpoints | `/undo` |
 | compaction | summarises long conversations; `/compact` |

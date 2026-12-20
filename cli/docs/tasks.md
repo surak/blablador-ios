@@ -19,6 +19,7 @@ as [lean-lsp-mcp](https://github.com/oOo0oOo/lean-lsp-mcp) added as an [MCP serv
 /proof carry on with the odd sums one          # back to earlier work
 /swarm /proof STATEMENT                        # a team: several strategies at once
 /proof-paper                                   # a refereed LaTeX paper about the proof
+/paper TOPIC                                   # a research paper: checked sources and claims, refereed
 ```
 
 How a proof goes:

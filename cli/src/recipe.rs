@@ -911,6 +911,7 @@ fn read_files(text: &str, team: Option<&str>, folder_name: &str) -> Option<Resul
 pub const BUILT_IN_FILES: &[(&str, &str, Option<&str>)] = &[
     ("extend-bla", include_str!("../recipes/extend-bla/SKILL.md"), None),
     ("proof", include_str!("../recipes/proof/SKILL.md"), None),
+    ("paper", include_str!("../recipes/paper/SKILL.md"), None),
     ("proof-paper", include_str!("../recipes/proof-paper/SKILL.md"), None),
     ("review", include_str!("../recipes/review/SKILL.md"), Some(include_str!("../recipes/review/team.json"))),
     ("swarm", include_str!("../recipes/swarm/SKILL.md"), None),
