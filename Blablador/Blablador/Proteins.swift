@@ -184,6 +184,7 @@ extension Molecular {
         request.httpMethod = "POST"
         request.timeoutInterval = actionTimeout
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue(BlabladorAPI.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("no-store", forHTTPHeaderField: "Cache-Control")
         // `input` is a JSON string, not an object, and these models never stream.

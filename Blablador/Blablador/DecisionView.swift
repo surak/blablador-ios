@@ -166,6 +166,7 @@ extension BlabladorAPI {
         var request = URLRequest(url: Self.baseURL.appendingPathComponent("systemone"))
         guard !apiKey.isEmpty else { throw BlabladorAPIError.missingAPIKey }
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue(BlabladorAPI.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpMethod = "POST"
         request.timeoutInterval = 60

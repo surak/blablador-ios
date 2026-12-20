@@ -37,7 +37,7 @@ android {
     testOptions { unitTests.isReturnDefaultValues = true }
     // Exact resolved versions in gradle.lockfile, so CI can check them against advisories.
     dependencies { dependencyLocking { lockAllConfigurations() } }
-    buildFeatures { compose = true }
+    buildFeatures { compose = true; buildConfig = true }
     packaging { resources.excludes += "/META-INF/{AL2.0,LGPL2.1}" }
 }
 

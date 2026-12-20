@@ -64,7 +64,12 @@ fn forget_key() {
 }
 
 fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder().timeout_global(Some(TIMEOUT)).build().into()
+    // Who is asking, for the service's usage counts: app, version and platform, never the person.
+    ureq::Agent::config_builder()
+        .timeout_global(Some(TIMEOUT))
+        .user_agent(concat!("Blablador-Xbox/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .into()
 }
 
 fn ask(key: String, history: Vec<Value>) -> Result<String, String> {

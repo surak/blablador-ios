@@ -121,7 +121,7 @@ pub fn endpoint_error(endpoint: &str) -> Option<String> {
 impl Api {
     pub fn new(endpoint: &str, key: &str, timeout_minutes: u64) -> Api {
         let client = reqwest::Client::builder()
-            .user_agent(concat!("Blablador-desktop/", env!("CARGO_PKG_VERSION")))
+            .user_agent(crate::api::user_agent())
             .connect_timeout(Duration::from_secs(30))
             // Something between here and Blablador forgets a connection that is quiet for about a minute, and a
             // video is minutes of quiet while it is made: the request then hung or failed with "timed out". Pings
@@ -444,4 +444,10 @@ impl Api {
 fn usage_rejected() -> &'static std::sync::Mutex<std::collections::HashSet<String>> {
     static REJECTED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<String>>> = std::sync::OnceLock::new();
     REJECTED.get_or_init(Default::default)
+}
+
+/// Who is asking, for the service's usage counts: app, version and platform, never the person.
+/// "Blablador-Desktop/4.0.0 (macos)", "(windows)", "(linux)".
+pub fn user_agent() -> String {
+    format!("Blablador-Desktop/{} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)
 }

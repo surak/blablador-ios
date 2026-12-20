@@ -79,10 +79,26 @@ struct BlabladorAPI {
         }
     }
 
+    /// Who is asking, for the service's usage counts: app, version and platform, never the person.
+    /// Each app names itself, so the counts tell them apart: "Blablador-Mac/4.0.0 (macOS 26.2)",
+    /// "Blablador-iPhone/4.0.0 (iOS 26.1)", "Blablador-iPad/4.0.0 (iPadOS 26.1)".
+    static let userAgent: String = {
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        let os = ProcessInfo.processInfo.operatingSystemVersion
+        let number = "\(os.majorVersion).\(os.minorVersion)"
+#if os(macOS)
+        return "Blablador-Mac/\(version) (macOS \(number))"
+#else
+        let pad = UIDevice.current.userInterfaceIdiom == .pad
+        return pad ? "Blablador-iPad/\(version) (iPadOS \(number))" : "Blablador-iPhone/\(version) (iOS \(number))"
+#endif
+    }()
+
     private func request(path: String) throws -> URLRequest {
         guard !apiKey.isEmpty else { throw BlabladorAPIError.missingAPIKey }
         var request = URLRequest(url: Self.baseURL.appendingPathComponent(path))
         request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        request.setValue(Self.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         return request
     }
@@ -135,6 +151,7 @@ struct BlabladorAPI {
         guard !apiKey.isEmpty else { throw BlabladorAPIError.missingAPIKey }
         var tokenRequest = URLRequest(url: URL(string: "\(Self.tokenGenerator)/api/v1/user")!)
         tokenRequest.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+        tokenRequest.setValue(BlabladorAPI.userAgent, forHTTPHeaderField: "User-Agent")
         if let (data, response) = try? await URLSession.shared.data(for: tokenRequest),
            (response as? HTTPURLResponse)?.statusCode == 200, let name = Self.tokenUserName(data) {
             return name

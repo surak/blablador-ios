@@ -119,7 +119,12 @@ class BlabladorApi(private val apiKey: String) {
             .connectTimeout(30, TimeUnit.SECONDS)
             .readTimeout(300, TimeUnit.SECONDS)
             .writeTimeout(120, TimeUnit.SECONDS)
+            // Who is asking, for the service's usage counts: app, version and platform, never the person.
+            .addInterceptor { chain -> chain.proceed(chain.request().newBuilder().header("User-Agent", USER_AGENT).build()) }
             .build()
+
+        /// "Blablador-Android/4.0.0 (Android 15)".
+        val USER_AGENT: String = "Blablador-Android/${de.fz_juelich.blablador.BuildConfig.VERSION_NAME} (Android ${android.os.Build.VERSION.RELEASE})"
 
         private val JSON_TYPE = "application/json".toMediaType()
     }
