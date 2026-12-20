@@ -98,6 +98,9 @@ pub struct Message {
     /// "Searching the web…" and the like while the reply is being written; not saved.
     #[serde(skip)]
     pub status: Option<String>,
+    /// How the reply ended when that is worth knowing: cut off at the model's output limit, or out of steps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
 }
 
 impl Message {
@@ -124,6 +127,7 @@ impl Message {
             task: None,
             request: None,
             status: None,
+            notice: None,
         }
     }
 

@@ -304,6 +304,10 @@ impl EngineEvents for Screen {
     }
 
     fn notice(&mut self, text: &str) {
+        // "↻ …" is progress, shown while it lasts; any other notice says how the reply ended, and stays with it.
+        if !text.starts_with('↻') {
+            self.reply.lock().unwrap().notice = Some(text.to_string());
+        }
         self.reply.lock().unwrap().status = Some(text.to_string());
         self.show(true);
     }

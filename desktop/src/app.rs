@@ -2619,6 +2619,9 @@ fn assistant_message(ui: &mut egui::Ui, message: &Message, cache: &mut CommonMar
             ui.weak(status);
         });
     }
+    if let (Some(notice), None) = (&message.notice, &message.status) {
+        ui.weak(notice);
+    }
     if let Some(error) = &message.error {
         ui.colored_label(Color32::from_rgb(220, 80, 70), error);
     }

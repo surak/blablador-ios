@@ -506,6 +506,20 @@ mod tests {
         assert!(last_content(&asked[2]).starts_with(blablador_engine::turn::CUT_CALLS));
     }
 
+    /// A reply still cut off after every continuation says so once it is done: the engine's last notice was a status
+    /// line that disappeared with the reply's spinner, so the user saw a text ending mid-sentence and nothing else.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_reply_cut_off_for_good_says_so() {
+        let cut = || Ok(vec![chunk(json!({ "content": "More, " })), finish("length")]);
+        let (endpoint, model) = fake_model(vec![cut(); blablador_engine::turn::MAX_CONTINUATIONS + 1]);
+        let done = finished(test_turn(Api::new(&endpoint, "k", 1), echo_library())).await;
+        model.join().unwrap();
+        assert!(done.content.starts_with("More, "));
+        assert_eq!(done.notice.as_deref(), Some("The reply was cut off at the model's output limit."));
+        assert!(done.error.is_none(), "the text is kept for the next question");
+    }
+
     /// An empty reply is nudged once, then the turn ends with the usual error (#195).
     #[cfg(unix)]
     #[tokio::test]
