@@ -225,7 +225,7 @@ log-sim:
 # $(DEVICE) if it was given, else the connected iPhone/iPad — never a simulator.
 phone_udid = $(shell if [ -n "$(DEVICE)" ]; then echo "$(DEVICE)"; else \
 	xcrun devicectl list devices 2>/dev/null | grep physical | grep -v unavailable | \
-		sed -n 's/.*(\([0-9A-F-]\{20,\}\)) (UDID).*/\1/p' | head -1; fi)
+		sed -n 's/^.*[[:space:]]\([0-9A-F-]\{20,\}\) (UDID).*/\1/p' | head -1; fi)
 
 deploy: phone
 
